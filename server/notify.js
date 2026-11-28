@@ -109,6 +109,15 @@ export async function createNotification({
   let emailStatus = "skipped";
   let pushStatus = "skipped";
 
+  /* Notification links are stored app-relative ("/dashboard?tab=live…") for the
+     in-app centre. An email client needs an absolute URL, so the same link is
+     resolved against APP_URL before it is put in a message. */
+  const emailLink = link
+    ? /^https?:\/\//i.test(link)
+      ? link
+      : `${String(env.appUrl || "").replace(/\/$/, "")}${link}`
+    : "";
+
   if (notify && prefs.email) {
     try {
       const { to } = await ownerEmail(userId);
@@ -118,7 +127,7 @@ export async function createNotification({
           {
             title,
             text: emailText || body,
-            link: link ? `${link}` : "",
+            link: emailLink,
             businessName: user?.business_name || "",
           },
           to
@@ -138,14 +147,14 @@ export async function createNotification({
       if (!devices.length) {
         pushStatus = "no-devices";
       } else {
-        const absoluteLink = link && /^https?:\/\//i.test(link) ? link : `${env.appUrl}${link || "/dashboard"}`;
+        const absolutePushLink = emailLink || `${String(env.appUrl || "").replace(/\/$/, "")}/dashboard`;
         const result = await sendPush(
           devices.map((device) => device.token),
           {
             title,
             /* Never put visitor content on a lock screen. */
             body: pushBody || body,
-            link: absoluteLink,
+            link: absolutePushLink,
             tag: tag || `sbd-${kind}`,
             data: {
               kind,

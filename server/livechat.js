@@ -105,6 +105,16 @@ export async function notifyHumanRequest({ conversation, assistant }) {
   const title = "New Human Support Request";
   const body = "A visitor is requesting assistance from your business.";
   const stamp = new Date(conversation.human_requested_at || Date.now()).toISOString().slice(0, 19);
+  /* The email has to be useful on a phone: who is asking, how to reach them and
+     what they last said, not just "a visitor needs help". */
+  const last = await one(
+    `select content from messages
+      where conversation_id = $1 and role = 'user'
+      order by created_at desc limit 1`,
+    [conversation.id]
+  );
+  const preview = String(last?.content || "").trim().slice(0, 400);
+  const reference = `CHAT-${String(conversation.id).slice(0, 8).toUpperCase()}`;
   return createNotification({
     userId: conversation.user_id,
     kind: "human_request",
@@ -114,13 +124,17 @@ export async function notifyHumanRequest({ conversation, assistant }) {
     link: `/dashboard?tab=live&conversation=${conversation.id}`,
     conversationId: conversation.id,
     dedupeKey: `human-request:${conversation.id}:${stamp}`,
-    emailSubject: `${title} — ${assistant?.name || "website chat"}`,
+    emailSubject: `${title} — ${assistant?.name || "website chat"} (${reference})`,
     emailText: [
-      `${body}`,
-      conversation.visitor_name ? `Visitor: ${conversation.visitor_name}` : "",
+      body,
+      `Reference: ${reference}`,
+      `Time: ${new Date(conversation.human_requested_at || Date.now()).toLocaleString("en-GB")}`,
+      conversation.visitor_name ? `Visitor: ${conversation.visitor_name}` : "Visitor: name not given yet",
       conversation.visitor_email ? `Email: ${conversation.visitor_email}` : "",
       conversation.visitor_phone ? `Phone: ${conversation.visitor_phone}` : "",
-      "Open Live Chat in your dashboard to take over the conversation.",
+      conversation.visitor_service ? `Needs: ${conversation.visitor_service}` : "",
+      preview ? `Last message from the visitor: "${preview}"` : "",
+      "Open the conversation, take it over and reply from Live Chat in your dashboard.",
     ]
       .filter(Boolean)
       .join("\n"),

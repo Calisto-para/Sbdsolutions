@@ -44,10 +44,15 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const [notice, setNotice] = useState("");
   const [mobileView, setMobileView] = useState(initialConversationId ? "thread" : "list");
   const [live, setLive] = useState("connecting");
+  const [loading, setLoading] = useState(false);
   const transcriptRef = useRef(null);
   const sourceRef = useRef(null);
+  /* The live-update handlers are registered once, so they read the latest
+     loadList/open through this ref instead of a stale closure. The ref is
+     filled after those callbacks exist — reading them here in the render
+     body would throw before their declarations are initialised. */
   const refreshRef = useRef({ loadList: null, open: null });
-  refreshRef.current = { loadList, open: openConversation };
+  const openedRef = useRef("");
 
   const loadList = useCallback(
     async (next = {}) => {
@@ -68,14 +73,39 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
     if (!id) return;
     setSelectedId(id);
     setMobileView("thread");
+    setError("");
+    setLoading(true);
     try {
       const data = await api(`/live/conversations/${id}`);
       setDetail(data);
-      setError("");
     } catch (err) {
-      setError(err.message);
+      /* A deleted or foreign id must not leave another thread's messages on
+         screen: clear the detail and say what happened. */
+      setDetail(null);
+      setError(
+        err.status === 404
+          ? "That conversation is no longer available. It may have been deleted or belong to another account."
+          : err.message
+      );
+    } finally {
+      setLoading(false);
     }
   }, []);
+
+  /* Selecting a thread also puts it in the URL, so a refresh or a trip to
+     another dashboard tab keeps the same conversation open. */
+  const selectConversation = useCallback(
+    (id) => {
+      openedRef.current = id;
+      openConversation(id);
+      if (onNavigate) onNavigate({ tab: "live", conversation: id });
+    },
+    [openConversation, onNavigate]
+  );
+
+  useEffect(() => {
+    refreshRef.current = { loadList, open: openConversation };
+  }, [loadList, openConversation]);
 
   useEffect(() => {
     loadList({ filter: "all", query: "" }).catch((err) => setError(err.message));
@@ -85,7 +115,12 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   }, []);
 
   useEffect(() => {
-    if (initialConversationId) openConversation(initialConversationId);
+    if (!initialConversationId) return;
+    /* Deep links (email, notification, refresh) open the thread once; the
+       click handler already opened it in the same tab. */
+    if (openedRef.current === initialConversationId) return;
+    openedRef.current = initialConversationId;
+    openConversation(initialConversationId);
   }, [initialConversationId, openConversation]);
 
   /* Live updates: one SSE connection per dashboard tab. The poll below is only
@@ -307,7 +342,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                 <button
                   type="button"
                   className={selectedId === item.id ? "is-active" : ""}
-                  onClick={() => openConversation(item.id)}
+                  onClick={() => selectConversation(item.id)}
                 >
                   <span className={`live-avatar live-avatar--${item.status}`}>
                     {initial(item.visitorName)}
@@ -342,7 +377,11 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
               <button
                 type="button"
                 className="live-back"
-                onClick={() => setMobileView("list")}
+                onClick={() => {
+                  setMobileView("list");
+                  /* Back to the list drops the open thread from the URL too. */
+                  if (onNavigate) onNavigate({ tab: "live", conversation: "" });
+                }}
                 aria-label="Back to conversations"
               >
                 ←
@@ -473,6 +512,16 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
               </div>
             )}
           </>
+        ) : loading ? (
+          <div className="live-empty">
+            <h3>Opening conversation…</h3>
+            <p>Loading the full message history.</p>
+          </div>
+        ) : selectedId ? (
+          <div className="live-empty">
+            <h3>This conversation could not be opened</h3>
+            <p>It may have been deleted, or it belongs to another account. Pick another conversation from the list.</p>
+          </div>
         ) : (
           <div className="live-empty">
             <h3>Select a conversation</h3>

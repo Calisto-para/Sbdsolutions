@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import Overview from "./Overview";
@@ -35,6 +35,14 @@ export default function Dashboard() {
   const [params, setParams] = useSearchParams();
   const [menuOpen, setMenuOpen] = useState(false);
 
+  /* The open inbox thread is part of the URL, and it is also remembered here so
+     switching to another dashboard tab and back reopens the same conversation. */
+  const conversationParam = params.get("conversation") || "";
+  const [lastConversation, setLastConversation] = useState(conversationParam);
+  useEffect(() => {
+    if (conversationParam) setLastConversation(conversationParam);
+  }, [conversationParam]);
+
   if (status === "loading") {
     return <div className="dash-loading">Loading your dashboard…</div>;
   }
@@ -45,12 +53,20 @@ export default function Dashboard() {
 
   const requestedTab = params.get("tab") || "overview";
   /* The old Conversations screen duplicated the inbox; old links land on the
-     single unified inbox instead. */
-  const tab = requestedTab === "conversations" ? "live" : requestedTab;
+     single unified inbox instead. An unknown tab falls back to the overview so
+     a stale or mistyped deep link can never render an empty dashboard body. */
+  const normalizedTab = requestedTab === "conversations" ? "live" : requestedTab;
+  const tab =
+    normalizedTab === "assistant" ||
+    normalizedTab === "business" ||
+    SECTIONS.some((section) => section.key === normalizedTab)
+      ? normalizedTab
+      : "overview";
   const assistantId = params.get("id") || "";
 
   const go = (next) => {
     setMenuOpen(false);
+    if (next && "conversation" in next) setLastConversation(next.conversation || "");
     setParams(next);
     window.scrollTo(0, 0);
   };
@@ -143,7 +159,7 @@ export default function Dashboard() {
           {tab === "usage" ? <Usage onNavigate={go} /> : null}
           {tab === "live" ? (
             <LiveChat
-              initialConversationId={params.get("conversation") || ""}
+              initialConversationId={conversationParam || lastConversation}
               onNavigate={go}
             />
           ) : null}

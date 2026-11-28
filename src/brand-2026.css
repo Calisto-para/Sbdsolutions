@@ -372,3 +372,75 @@ h4 {
     height: 40px;
   }
 }
+
+/* Enquiry form select controls ------------------------------------------- */
+
+/* Native selects keep the operating system's arrow, height and font, which is
+   why the service and budget menus looked like a third-party control inside the
+   enquiry card. These rules give every select the same surface, radius, spacing
+   and chevron as the text inputs, and keep the option list readable. */
+.form-card select,
+.contact-form select,
+.field select,
+.project-form select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 40px 12px 14px;
+  border: 1px solid #d9e4f3;
+  border-radius: 10px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230b1f3a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 14px 14px;
+  color: #0b1f3a;
+  font-family: var(--font-body);
+  font-size: 0.94rem;
+  line-height: 1.35;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.form-card select:hover,
+.contact-form select:hover,
+.field select:hover {
+  border-color: #c3d5ee;
+}
+
+.form-card select:focus,
+.contact-form select:focus,
+.field select:focus {
+  border-color: var(--brand-blue);
+  box-shadow: 0 0 0 3px rgba(26, 86, 240, 0.14);
+  outline: none;
+}
+
+.form-card select option,
+.contact-form select option,
+.field select option {
+  color: #0b1f3a;
+  background: #fff;
+  font-family: var(--font-body);
+  font-size: 0.94rem;
+  padding: 10px;
+}
+
+/* An open option list must never be clipped by the card that holds it. */
+.form-card,
+.form-card--wide,
+.project-form,
+.form-grid {
+  overflow: visible;
+}
+
+/* On small screens a long service label must not force the card to scroll. */
+@media (max-width: 560px) {
+  .form-card select,
+  .contact-form select,
+  .field select {
+    font-size: 0.9rem;
+  }
+}

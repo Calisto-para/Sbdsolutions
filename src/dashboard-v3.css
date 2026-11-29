@@ -2332,3 +2332,49 @@
 .dash-stack .form-grid > label > .sbd-select {
   width: 100%;
 }
+
+/* Custom requests form controls ----------------------------------------- */
+
+/* These fields live directly in a .form-grid (not in .dash-form or .field),
+   so they were falling back to the browser's own input styling. Give them the
+   same surface, radius, padding and focus ring as every other dashboard and
+   website field. */
+.dash-stack .form-grid > label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dash-stack .form-grid > label input,
+.dash-stack .form-grid > label textarea {
+  width: 100%;
+  padding: 11px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.dash-stack .form-grid > label textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.dash-stack .form-grid > label input::placeholder,
+.dash-stack .form-grid > label textarea::placeholder {
+  color: var(--muted-light, #8b9ab0);
+}
+
+.dash-stack .form-grid > label input:focus,
+.dash-stack .form-grid > label textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(26, 86, 240, 0.14);
+  outline: none;
+}

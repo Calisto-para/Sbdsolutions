@@ -160,6 +160,12 @@ app.get("/api/health", (req, res) => {
     },
     /* Whether automatic phone push is available. Booleans only. */
     push: { configured: pushConfigured() },
+    /* Website knowledge scheduler state and whether an explicit owning account
+       is configured. No address, no tenant data. */
+    websiteSync: {
+      scheduler: env.websiteSync.scheduler,
+      targetAccountConfigured: Boolean(env.websiteSync.accountEmail),
+    },
     /* Webhook signing is configured per provider (booleans only). */
     paymentWebhooks: {
       paystack: Boolean(env.payments.paystack.webhookSecret),

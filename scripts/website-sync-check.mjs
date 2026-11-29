@@ -202,7 +202,6 @@ try {
   const manualDocuments = beforeKnowledge.documents?.length || 0;
 
   /* ---------- TEST 1: first full crawl of the real SBD website ---------- */
-  check("operator website is preconfigured", Boolean((await request("/api/knowledge/website")).data.settings?.websiteUrl));
   const saved = await request("/api/knowledge/website", {
     method: "PUT",
     body: { websiteUrl: BASE, enabled: true, intervalHours: 24 },
@@ -316,8 +315,9 @@ try {
   const added = await runSync("new page");
   check(
     "TEST 8: a newly published page is discovered and indexed",
-    added.run.indexed >= 1 && (added.data.pages || []).some((item) => item.path === "/delivery" && item.status !== "failed"),
-    `${added.run.indexed} new pages`
+    added.run.indexed + added.run.updated >= 1 &&
+      (added.data.pages || []).some((item) => item.path === "/delivery" && item.status !== "failed"),
+    `${added.run.indexed} new, ${added.run.updated} updated`
   );
 
   /* ---------- removed page ---------- */

@@ -766,38 +766,98 @@ export function stopWebsiteSyncScheduler() {
   schedulerTimer = null;
 }
 
-/* Give the platform's own operator accounts a ready-to-run configuration for
-   the public site, so the SBD Solutions assistant learns the website without
-   anyone having to click anything after a deploy. Client accounts are never
-   touched: their sync starts only when they enable it. */
-export async function seedOwnerWebsiteSync() {
-  const url = env.websiteSync.autoStartUrl;
-  if (!url) return [];
-  let target;
-  try {
-    target = validateUrlShape(url, { allowPrivate: env.websiteSync.allowPrivateHosts });
-  } catch {
+/* Website knowledge belongs to the customer account that represents the
+   business, never to an operator account by default.
+
+   Configuration is explicit: WEBSITE_SYNC_ACCOUNT_EMAIL names the one existing
+   account that owns the platform's own website knowledge. The account is found
+   by exact email and is never created, guessed or inferred from a role. If the
+   variable is unset, nobody is configured automatically — each customer turns
+   synchronisation on in its own dashboard.
+
+   Accounts left configured by the earlier role-based seeding are paused here
+   (settings disabled and their website knowledge deactivated, rows kept), so an
+   operator account cannot silently hold or answer from website knowledge that
+   belongs to the customer account. */
+export async function retireOperatorWebsiteKnowledge(keepUserId = "") {
+  const operators = await query(
+    `select u.id from users u
+      join website_sync_settings s on s.user_id = u.id
+      where u.role = 'admin'
+        and ($1::uuid is null or u.id <> $1::uuid)
+        and (s.enabled = true or exists (
+          select 1 from knowledge_items k
+           where k.user_id = u.id and k.source = 'website' and k.disabled_at is null
+        ))`,
+    [keepUserId || null]
+  );
+  for (const operator of operators) {
+    await query(
+      "update website_sync_settings set enabled = false, last_status = 'paused', updated_at = now() where user_id = $1",
+      [operator.id]
+    );
+    await query(
+      `update knowledge_items set disabled_at = now(), updated_at = now()
+        where user_id = $1 and source = 'website' and disabled_at is null`,
+      [operator.id]
+    );
+    await query(
+      "update website_pages set status = 'removed', updated_at = now() where user_id = $1 and status <> 'removed'",
+      [operator.id]
+    );
+  }
+  return operators.length;
+}
+
+export async function configureWebsiteSyncTarget() {
+  const email = env.websiteSync.accountEmail;
+  const target = email
+    ? await one("select id, email, role from users where lower(email) = $1", [email])
+    : null;
+
+  if (email && !target) {
+    console.warn(
+      `[website-sync] WEBSITE_SYNC_ACCOUNT_EMAIL=${email} does not match any account — no website was configured and no account was created.`
+    );
+  }
+
+  const retired = await retireOperatorWebsiteKnowledge(target?.id || "");
+  if (retired) {
+    console.log(
+      `[website-sync] paused website knowledge on ${retired} operator account(s): the website belongs to the customer account.`
+    );
+  }
+
+  if (!target) return [];
+
+  const existing = await one("select * from website_sync_settings where user_id = $1", [target.id]);
+  if (existing) {
+    /* The owner's own dashboard choice always wins. Re-running the server must
+       not overwrite a URL, a schedule or a paused state. */
+    console.log(
+      `[website-sync] ${email} already manages its own synchronisation (${existing.website_url || "no website"}); left unchanged.`
+    );
     return [];
   }
-  const owners = await query(
-    `select u.id from users u
-      left join website_sync_settings s on s.user_id = u.id
-      where u.role = 'admin' and u.suspended_at is null and s.user_id is null`
+
+  let url;
+  try {
+    url = validateUrlShape(env.websiteSync.autoStartUrl, {
+      allowPrivate: env.websiteSync.allowPrivateHosts,
+    });
+  } catch (error) {
+    console.warn(`[website-sync] no valid public website to queue for ${email}: ${error.message}`);
+    return [];
+  }
+
+  await query(
+    `insert into website_sync_settings (user_id, website_url, enabled, next_sync_at)
+     values ($1, $2, true, now())
+     on conflict (user_id) do nothing`,
+    [target.id, url.href]
   );
-  const seeded = [];
-  for (const owner of owners) {
-    await query(
-      `insert into website_sync_settings (user_id, website_url, enabled, next_sync_at)
-       values ($1, $2, true, now())
-       on conflict (user_id) do nothing`,
-      [owner.id, target.href]
-    );
-    seeded.push(owner.id);
-  }
-  if (seeded.length) {
-    console.log(`[website-sync] queued ${target.href} for ${seeded.length} operator account(s)`);
-  }
-  return seeded;
+  console.log(`[website-sync] queued ${url.href} for ${email}`);
+  return [target.id];
 }
 
 /* Entry point for an external cron (Render Cron Job) or the built-in

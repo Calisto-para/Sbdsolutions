@@ -226,6 +226,11 @@ export const emailConfigured = Boolean(
 export const websiteSync = {
   scheduler: bool(process.env.WEBSITE_SYNC_SCHEDULER ?? "true"),
   autoStartUrl: trimUrl(process.env.WEBSITE_SYNC_URL) || publicAppUrl || "",
+  /* The exact account that owns the platform's own website knowledge. It is
+     matched by email and must already exist: no account is ever created and no
+     other account is configured implicitly. Unset means nobody is configured
+     automatically and each customer enables synchronisation in its dashboard. */
+  accountEmail: String(process.env.WEBSITE_SYNC_ACCOUNT_EMAIL || "").trim().toLowerCase(),
   allowPrivateHosts: bool(process.env.WEBSITE_SYNC_ALLOW_PRIVATE),
   cronSecret: process.env.CRON_SECRET || "",
 };

@@ -30,7 +30,7 @@ import notificationRoutes from "./routes/notifications.js";
 import { pushConfigured } from "./push.js";
 import crypto from "node:crypto";
 import {
-  seedOwnerWebsiteSync,
+  configureWebsiteSyncTarget,
   startWebsiteSyncScheduler,
   syncDueAccounts,
 } from "./website-sync.js";
@@ -457,9 +457,9 @@ async function connectDatabase(attempt = 1) {
     if (!websiteSyncStarted) {
       websiteSyncStarted = true;
       try {
-        await seedOwnerWebsiteSync();
+        await configureWebsiteSyncTarget();
       } catch (error) {
-        console.error(`[website-sync] could not queue the operator website: ${error.message}`);
+        console.error(`[website-sync] could not configure the website target: ${error.message}`);
       }
       startWebsiteSyncScheduler();
     }

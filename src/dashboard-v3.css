@@ -2313,3 +2313,22 @@
     grid-column: 1 / -1;
   }
 }
+
+/* Custom dropdown inside the client dashboard ---------------------------- */
+
+/* Same type scale, padding and radius as the dashboard's text inputs, so the
+   custom-request form reads as one control set. */
+.dash .sbd-select__button {
+  min-height: 44px;
+  padding: 11px 13px;
+  font-size: 0.92rem;
+  border-color: var(--line-strong);
+}
+
+.sbd-select__menu .sbd-select__option {
+  font-size: 0.9rem;
+}
+
+.dash-stack .form-grid > label > .sbd-select {
+  width: 100%;
+}

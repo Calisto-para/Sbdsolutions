@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../lib/api";
+import SelectField from "./SelectField";
 import { SERVICES, findService, startingPrice } from "../../shared/project-services";
 import { formatMoney } from "../../shared/currencies";
 
@@ -12,6 +13,19 @@ const BUDGETS = [
   "$700 – $1,500",
   "Above $1,500",
   "Not sure yet",
+];
+
+const SERVICE_OPTIONS = [
+  { value: "", label: "Select a service" },
+  ...SERVICES.map((service) => ({
+    value: service.slug,
+    label: `${service.name} — from ${formatMoney(startingPrice(service), "USD")}`,
+  })),
+];
+
+const BUDGET_OPTIONS = [
+  { value: "", label: "Select a budget range" },
+  ...BUDGETS.map((range) => ({ value: range, label: range })),
 ];
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -62,6 +76,14 @@ export default function ProjectForm({ initialService = "" }) {
 
   const update = (key) => (event) => {
     const value = event.target.value;
+    setForm((current) => ({ ...current, [key]: value }));
+    setErrors((current) => ({ ...current, [key]: undefined }));
+    if (status) setStatus(null);
+  };
+
+  /* Same state update as update(), for the custom dropdowns that hand back the
+     value directly instead of a DOM event. */
+  const updateValue = (key) => (value) => {
     setForm((current) => ({ ...current, [key]: value }));
     setErrors((current) => ({ ...current, [key]: undefined }));
     if (status) setStatus(null);
@@ -220,32 +242,28 @@ export default function ProjectForm({ initialService = "" }) {
 
         <div className="field">
           <label htmlFor="service">Selected Service *</label>
-          <select
+          <SelectField
             id="service"
-            name="service"
             value={form.service}
-            onChange={update("service")}
-            aria-invalid={Boolean(errors.service)}
-            required
-          >
-            <option value="">Select a service</option>
-            {SERVICES.map((service) => (
-              <option key={service.slug} value={service.slug}>
-                {service.name} — from {formatMoney(startingPrice(service), "USD")}
-              </option>
-            ))}
-          </select>
+            onChange={updateValue("service")}
+            options={SERVICE_OPTIONS}
+            placeholder="Select a service"
+            invalid={Boolean(errors.service)}
+            ariaLabel="Selected service"
+          />
           {errors.service ? <span className="field-error-text">{errors.service}</span> : null}
         </div>
 
         <div className="field">
           <label htmlFor="budget">Estimated Budget</label>
-          <select id="budget" name="estimatedBudget" value={form.estimatedBudget} onChange={update("estimatedBudget")}>
-            <option value="">Select a budget range</option>
-            {BUDGETS.map((range) => (
-              <option key={range} value={range}>{range}</option>
-            ))}
-          </select>
+          <SelectField
+            id="budget"
+            value={form.estimatedBudget}
+            onChange={updateValue("estimatedBudget")}
+            options={BUDGET_OPTIONS}
+            placeholder="Select a budget range"
+            ariaLabel="Estimated budget"
+          />
         </div>
 
         <div className="field field--full">

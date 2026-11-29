@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import SelectField from "../../components/SelectField";
+
+const KIND_OPTIONS = [
+  { value: "service", label: "One-off service or project" },
+  { value: "subscription", label: "Custom subscription" },
+];
+
+const PRODUCT_OPTIONS = ["Website chatbot", "WhatsApp messaging", "Website/chatbot + WhatsApp", "Other"].map(
+  (value) => ({ value, label: value })
+);
 
 const when = (value) => (value ? new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium" }) : "—");
 const empty = { kind: "service", product: "Website chatbot", title: "", requirements: "", expectedUsage: "", budget: "", billingPreference: "", websites: "", whatsappNumbers: "" };
@@ -69,15 +79,22 @@ export default function Requests({ user }) {
         {notice ? <div className="form-alert">{notice}</div> : null}
         <form className="form-grid" onSubmit={submit}>
           <label>Request type
-            <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
-              <option value="service">One-off service or project</option>
-              <option value="subscription">Custom subscription</option>
-            </select>
+            <SelectField
+              id="request-kind"
+              value={form.kind}
+              onChange={(value) => setForm({ ...form, kind: value })}
+              options={KIND_OPTIONS}
+              ariaLabel="Request type"
+            />
           </label>
           <label>Product
-            <select value={form.product} onChange={(e) => setForm({ ...form, product: e.target.value })}>
-              {["Website chatbot", "WhatsApp messaging", "Website/chatbot + WhatsApp", "Other"].map((v) => <option key={v}>{v}</option>)}
-            </select>
+            <SelectField
+              id="request-product"
+              value={form.product}
+              onChange={(value) => setForm({ ...form, product: value })}
+              options={PRODUCT_OPTIONS}
+              ariaLabel="Product"
+            />
           </label>
           <label>Title
             <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. 5 websites with 40k credits" />

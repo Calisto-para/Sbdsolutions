@@ -444,3 +444,131 @@ h4 {
     font-size: 0.9rem;
   }
 }
+
+/* Custom dropdown ------------------------------------------------------- */
+
+/* The trigger and the option list of the enquiry / custom-request selects.
+   The list is portalled to the body with fixed positioning, so no card,
+   panel or scroll container can clip it. */
+.sbd-select {
+  position: relative;
+  width: 100%;
+}
+
+.sbd-select__button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 14px;
+  border: 1px solid #d9e4f3;
+  border-radius: 10px;
+  background: #fff;
+  color: #0b1f3a;
+  font-family: var(--font-body);
+  font-size: 0.94rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.sbd-select__button:hover {
+  border-color: #c3d5ee;
+}
+
+.sbd-select.is-open .sbd-select__button,
+.sbd-select__button:focus-visible {
+  border-color: var(--brand-blue, #1a56f0);
+  box-shadow: 0 0 0 3px rgba(26, 86, 240, 0.14);
+  outline: none;
+}
+
+.sbd-select__button.is-invalid {
+  border-color: #d64545;
+}
+
+.sbd-select__button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sbd-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sbd-select__button.is-placeholder .sbd-select__value {
+  color: #7d8ba3;
+}
+
+.sbd-select__chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transition: transform 0.16s ease;
+}
+
+.sbd-select.is-open .sbd-select__chevron {
+  transform: rotate(180deg);
+}
+
+.sbd-select__menu {
+  position: fixed;
+  z-index: 1200;
+  padding: 6px;
+  border: 1px solid #e0e9f7;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 18px 44px rgba(11, 31, 58, 0.16), 0 2px 6px rgba(11, 31, 58, 0.06);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sbd-select__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #25374f;
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sbd-select__option + .sbd-select__option {
+  margin-top: 2px;
+}
+
+.sbd-select__option.is-active {
+  background: #eef4ff;
+  color: #0b1f3a;
+}
+
+.sbd-select__option[aria-selected="true"] {
+  color: #0b1f3a;
+  font-weight: 600;
+}
+
+.sbd-select__check {
+  flex: none;
+  color: var(--brand-blue, #1a56f0);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+@media (max-width: 560px) {
+  .sbd-select__button {
+    font-size: 0.9rem;
+  }
+}

@@ -1657,7 +1657,7 @@ a.card:hover .card-arrow::after {
   }
 }
 
-@media (max-width: 940px) {
+@media (max-width: 1080px) {
   .header-inner {
     gap: 18px;
   }
@@ -2309,7 +2309,7 @@ a.card:hover .card-arrow::after {
   }
 }
 
-@media (max-width: 940px) {
+@media (max-width: 1080px) {
   .nav {
     padding: 10px 24px 22px;
     background: #fff;

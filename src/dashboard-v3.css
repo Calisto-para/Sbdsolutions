@@ -2378,3 +2378,27 @@
   box-shadow: 0 0 0 3px rgba(26, 86, 240, 0.14);
   outline: none;
 }
+
+/* Accessibility ---------------------------------------------------------- */
+
+/* Keyboard users get a visible ring on every control; pointer users do not. */
+.dash button:focus-visible,
+.dash a:focus-visible,
+.dash summary:focus-visible,
+.dash [role="button"]:focus-visible {
+  outline: 2px solid var(--accent, #1a56f0);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Respect the operating system's reduced-motion preference. */
+@media (prefers-reduced-motion: reduce) {
+  .dash *,
+  .dash *::before,
+  .dash *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

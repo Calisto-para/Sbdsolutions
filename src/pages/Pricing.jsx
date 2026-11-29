@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
   SERVICES,
@@ -51,21 +52,23 @@ function ProjectPriceCard({ service }) {
           <span>What is included</span>
           <i aria-hidden="true" />
         </summary>
-        <ul className="hm-project-list">
-          {service.includes.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-        {excludes.length ? (
-          <>
-            <p className="hm-project-sub">Paid separately</p>
-            <ul className="hm-project-list hm-project-list--out">
-              {excludes.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </>
-        ) : null}
+        <div className="hm-project-scope-panel">
+          <ul className="hm-project-list">
+            {service.includes.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          {excludes.length ? (
+            <>
+              <p className="hm-project-sub">Paid separately</p>
+              <ul className="hm-project-list hm-project-list--out">
+                {excludes.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </div>
       </details>
       <p className="hm-project-note">Starting price · final quotation after review</p>
       <Link className="hm-btn hm-btn--ghost hm-btn--sm" to={`/start-a-project?service=${service.slug}`}>
@@ -76,6 +79,28 @@ function ProjectPriceCard({ service }) {
 }
 
 export default function Pricing() {
+  /* "What is included" opens as an overlay panel inside the price card, so it
+     can never push the other cards in the grid out of alignment. Clicking
+     outside it, or pressing Escape, closes it again. */
+  useEffect(() => {
+    const close = (event) => {
+      const open = document.querySelectorAll(".hm-project-scope[open]");
+      if (!open.length) return;
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      open.forEach((item) => {
+        if (event.type === "pointerdown" && item.contains(event.target)) return;
+        item.open = false;
+        if (event.type === "keydown") item.querySelector("summary")?.focus();
+      });
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, []);
+
   const example = findService("business-website");
   const deposit = Math.round((example.usd * PAYMENT_SPLIT.deposit) / 100);
   const final = Math.round((example.usd * PAYMENT_SPLIT.final) / 100);

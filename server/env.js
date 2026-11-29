@@ -219,6 +219,17 @@ export const env = {
 export const emailConfigured = Boolean(
   env.mail.brevo.apiKey || env.mail.resend.apiKey || env.mail.smtp.host
 );
+/* Website knowledge synchronisation. `autoStartUrl` is the public site the
+   operator's own assistant should learn from; it is only seeded for operator
+   accounts, never for clients. `allowPrivateHosts` exists for local testing of
+   the crawler and must stay off in production. */
+export const websiteSync = {
+  scheduler: bool(process.env.WEBSITE_SYNC_SCHEDULER ?? "true"),
+  autoStartUrl: trimUrl(process.env.WEBSITE_SYNC_URL) || publicAppUrl || "",
+  allowPrivateHosts: bool(process.env.WEBSITE_SYNC_ALLOW_PRIVATE),
+  cronSecret: process.env.CRON_SECRET || "",
+};
+env.websiteSync = websiteSync;
 export const aiConfigured = Boolean(env.openai.apiKey);
 export const dbConfigured = Boolean(env.databaseUrl);
 

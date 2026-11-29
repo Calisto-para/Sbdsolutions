@@ -102,16 +102,25 @@ async function knowledgeRows(userId, assistantId) {
     `select * from knowledge_items
       where user_id = $1
         and (assistant_id is null or assistant_id = $2)
+        and disabled_at is null
       order by created_at desc
-      limit 400`,
+      limit 500`,
     [userId, assistantId || null]
   );
 }
 
+/* Website pages live in knowledge_items as documents tagged source='website'.
+   They are kept in their own bucket so a large synced site can never crowd the
+   owner's own documents out of the assistant's context. */
+const isWebsiteItem = (row) => row.source === "website";
+
 /* Everything the assistant is allowed to read, plus the sources that were
    actually used, so the dashboard can show whether an answer was based on the
    customer's own saved information. */
-export async function loadKnowledgeBase(userId, { assistantId = null, question = "", documentBudget = 12000 } = {}) {
+export async function loadKnowledgeBase(
+  userId,
+  { assistantId = null, question = "", documentBudget = 12000, websiteBudget = 6000, includeWebsite = true } = {}
+) {
   const [business, offerings, rows] = await Promise.all([
     one("select * from businesses where user_id = $1", [userId]),
     query("select * from business_offerings where user_id = $1 order by created_at asc", [userId]),
@@ -119,8 +128,13 @@ export async function loadKnowledgeBase(userId, { assistantId = null, question =
   ]);
 
   const faqs = rows.filter((row) => row.kind === "faq");
-  const documents = rows.filter((row) => row.kind === "document");
-  const notes = rows.filter((row) => row.kind !== "faq" && row.kind !== "document");
+  const documents = rows.filter((row) => row.kind === "document" && !isWebsiteItem(row));
+  const websiteDocuments = includeWebsite
+    ? rows.filter((row) => row.kind === "document" && isWebsiteItem(row))
+    : [];
+  const notes = rows.filter(
+    (row) => row.kind !== "faq" && row.kind !== "document" && !isWebsiteItem(row)
+  );
 
   const knowledge = notes.map((row) => ({
     kind: row.kind,
@@ -154,6 +168,25 @@ export async function loadKnowledgeBase(userId, { assistantId = null, question =
     });
   }
 
+  /* Website knowledge is searched separately and appended after the owner's own
+     material, so approved information always comes first in the context. */
+  const websiteChunks = [];
+  for (const document of websiteDocuments) {
+    for (const chunk of chunkDocument(document.content)) {
+      websiteChunks.push({ ...chunk, document });
+    }
+  }
+  const websitePicked = websiteChunks.length
+    ? rankChunks(websiteChunks, question, websiteBudget, 5)
+    : [];
+  for (const chunk of websitePicked) {
+    knowledge.push({
+      kind: "website",
+      title: `${chunk.document.title || "Website page"} — ${chunk.document.source_url || ""}`.trim(),
+      content: chunk.text,
+    });
+  }
+
   const sources = [];
   if (business && (business.name || business.description)) sources.push("Business information");
   if (offerings.length) sources.push(`${offerings.length} product${offerings.length === 1 ? "" : "s"} and services`);
@@ -162,14 +195,30 @@ export async function loadKnowledgeBase(userId, { assistantId = null, question =
     const name = chunk.document.title || chunk.document.source_name || "Document";
     if (!sources.includes(`Document: ${name}`)) sources.push(`Document: ${name}`);
   }
+  for (const chunk of websitePicked) {
+    const name = chunk.document.title || chunk.document.source_url || "Website page";
+    if (!sources.includes(`Website: ${name}`)) sources.push(`Website: ${name}`);
+  }
+
+  let websiteSyncedAt = null;
+  if (websitePicked.length) {
+    const settings = await one("select last_success_at from website_sync_settings where user_id = $1", [userId]);
+    websiteSyncedAt = settings?.last_success_at || null;
+  }
 
   return {
     business,
     offerings,
     faqs,
     documents,
+    websiteDocuments,
     knowledge,
     businessContext: businessContextText(business, offerings),
+    website: {
+      pages: websiteDocuments.length,
+      pagesUsed: new Set(websitePicked.map((chunk) => chunk.document.id)).size,
+      lastSyncedAt: websiteSyncedAt,
+    },
     sources,
     grounded: sources.length > 0,
   };

@@ -20,6 +20,17 @@ import {
   loadKnowledgeBase,
   offeringApi,
 } from "../knowledge.js";
+import {
+  ensureSettings,
+  isSyncRunning,
+  pageApi,
+  retryPage,
+  runApi,
+  runWebsiteSync,
+  saveSettings,
+  settingsApi,
+  suggestedWebsiteUrl,
+} from "../website-sync.js";
 
 /* The customer's own knowledge base: business information, products and
    services, FAQs and uploaded documents. Everything on this router is scoped to
@@ -125,7 +136,9 @@ async function ownedAssistant(userId, assistantId) {
 
 router.get("/", requireAuth, async (req, res, next) => {
   try {
-    const base = await loadKnowledgeBase(req.user.id, { question: "" });
+    /* Website pages have their own dashboard section and are not listed as
+       uploaded documents. */
+    const base = await loadKnowledgeBase(req.user.id, { question: "", includeWebsite: false });
     const business = base.business
       ? businessApi(base.business)
       : businessApi({});
@@ -140,6 +153,7 @@ router.get("/", requireAuth, async (req, res, next) => {
         documents: base.documents.length,
         documentCharacters: base.documents.reduce((total, row) => total + String(row.content || "").length, 0),
         publishedAt: business.publishedAt,
+        websitePages: base.website?.pages || 0,
       },
     });
   } catch (error) {
@@ -339,6 +353,129 @@ router.delete("/documents/:id", requireAuth, async (req, res, next) => {
   }
 });
 
+/* ---------- automatic website knowledge synchronisation ---------- */
+
+/* Everything the Website sync tab needs: the current schedule, the pages that
+   were discovered, recent runs and any price conflicts that need a decision. */
+router.get("/website", requireAuth, async (req, res, next) => {
+  try {
+    const settings = await ensureSettings(req.user.id);
+    let siteOrigin = "";
+    try {
+      siteOrigin = settings?.website_url ? new URL(settings.website_url).origin : "";
+    } catch {
+      siteOrigin = "";
+    }
+    const [pages, runs, conflicts, statusCounts] = await Promise.all([
+      query(
+        `select * from website_pages
+          where user_id = $1 and ($2 = '' or site_origin = $2 or site_origin = '')
+          order by case status when 'failed' then 0 when 'indexed' then 1 when 'updated' then 2 when 'unchanged' then 3 else 4 end,
+                   path asc
+          limit 300`,
+        [req.user.id, siteOrigin]
+      ),
+      query("select * from website_sync_runs where user_id = $1 order by started_at desc limit 8", [req.user.id]),
+      query(
+        "select id, offering_id, message, detected_at from website_sync_conflicts where user_id = $1 and resolved_at is null order by detected_at desc",
+        [req.user.id]
+      ),
+      query(
+        "select status, count(*)::int as total from website_pages where user_id = $1 and ($2 = '' or site_origin = $2 or site_origin = '') group by status",
+        [req.user.id, siteOrigin]
+      ),
+    ]);
+
+    const counts = Object.fromEntries(statusCounts.map((row) => [row.status, Number(row.total)]));
+    res.json({
+      settings: settingsApi(settings),
+      suggestedUrl: settings?.website_url ? "" : await suggestedWebsiteUrl(req.user.id),
+      pages: pages.map((row) => pageApi(row)),
+      runs: runs.map(runApi),
+      conflicts,
+      stats: {
+        indexed: (counts.indexed || 0) + (counts.updated || 0) + (counts.unchanged || 0),
+        failed: counts.failed || 0,
+        removed: counts.removed || 0,
+        discovered: pages.length,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/website", requireAuth, async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        websiteUrl: z.string().trim().max(300).optional().default(""),
+        enabled: z.boolean().optional().default(true),
+        intervalHours: z.coerce.number().min(6).max(168).optional().default(24),
+      })
+      .parse(req.body);
+    const row = await saveSettings(req.user.id, body);
+    res.json({
+      settings: settingsApi(row),
+      message: row.enabled && row.website_url
+        ? "Synchronisation is on. The scheduler crawls the website automatically and the assistant uses the new knowledge immediately."
+        : "Synchronisation is paused. Existing website knowledge stays available to the assistant.",
+    });
+  } catch (error) {
+    if (error?.code === "INVALID_URL" || error?.code === "BLOCKED_HOST") {
+      return res.status(400).json({ error: error.message, code: error.code });
+    }
+    next(error);
+  }
+});
+
+/* Starting a run returns immediately: a real site can take a minute to read,
+   and the dashboard polls for progress instead of holding an HTTP request open
+   until a proxy times it out. */
+router.post("/website/sync", requireAuth, async (req, res, next) => {
+  try {
+    if (isSyncRunning(req.user.id)) {
+      return res.status(409).json({ error: "A synchronisation is already running.", code: "SYNC_RUNNING" });
+    }
+    const settings = await ensureSettings(req.user.id);
+    if (!settings?.website_url) {
+      return res.status(400).json({ error: "Add the website address to synchronise first.", code: "NO_WEBSITE" });
+    }
+    runWebsiteSync(req.user.id, { trigger: "manual" }).catch((error) => {
+      console.error(`[website-sync] manual run for ${req.user.id} failed: ${error.message}`);
+    });
+    res.status(202).json({ started: true, message: "Reading the website now. This page updates as pages are indexed." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/website/pages/:id/retry", requireAuth, async (req, res, next) => {
+  try {
+    const page = await retryPage(req.user.id, req.params.id);
+    res.json({ page, message: `${page.title} was read again and indexed.` });
+  } catch (error) {
+    if (error?.status === 404) return res.status(404).json({ error: error.message });
+    if (error?.code === "BLOCKED_HOST" || error?.code === "OFF_SITE") {
+      return res.status(400).json({ error: error.message, code: error.code });
+    }
+    next(error);
+  }
+});
+
+router.post("/website/conflicts/:id/resolve", requireAuth, async (req, res, next) => {
+  try {
+    const row = await one(
+      "update website_sync_conflicts set resolved_at = now() where id = $1 and user_id = $2 returning id",
+      [req.params.id, req.user.id]
+    );
+    if (!row) return res.status(404).json({ error: "That conflict was not found." });
+    res.json({ ok: true, message: "Marked as reviewed." });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /* ---------- test the assistant before publishing ---------- */
 
 router.post("/test", requireAuth, async (req, res, next) => {
@@ -347,6 +484,9 @@ router.post("/test", requireAuth, async (req, res, next) => {
       .object({
         assistantId: z.string().uuid().optional(),
         question: z.string().trim().min(2, "Type a question first.").max(600),
+        /* Preview what the assistant would read without calling the model or
+           spending credits — used by the synchronisation checks. */
+        dryRun: z.boolean().optional().default(false),
       })
       .parse(req.body);
 
@@ -366,6 +506,23 @@ router.post("/test", requireAuth, async (req, res, next) => {
       });
     }
 
+    /* A dry run is a read-only preview of the knowledge that would be used.
+       It calls no model and costs nothing, so it is not gated by the billing
+       check — the account owner is inspecting their own knowledge base. */
+    if (body.dryRun) {
+      const preview = await loadKnowledgeBase(req.user.id, {
+        assistantId: assistant.id,
+        question: body.question,
+      });
+      return res.json({
+        dryRun: true,
+        sources: preview.sources,
+        grounded: preview.sources.length > 0,
+        website: preview.website,
+        characters: preview.knowledge.reduce((total, item) => total + String(item.content || "").length, 0),
+      });
+    }
+
     try {
       await requireActiveAiAccount(req.user.id);
     } catch (accountError) {
@@ -376,11 +533,13 @@ router.post("/test", requireAuth, async (req, res, next) => {
       assistantId: assistant.id,
       question: body.question,
     });
+
     const system = buildSystemPrompt({
       assistant,
       business: context.business,
       knowledge: context.knowledge,
       businessContext: context.businessContext,
+      website: context.website,
     });
 
     const result = await complete({ system, messages: [{ role: "user", content: body.question }] });

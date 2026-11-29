@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /api/
+Disallow: /widget.js
+
+Sitemap: https://sbdaisolutions.onrender.com/sitemap.xml

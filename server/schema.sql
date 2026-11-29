@@ -586,3 +586,96 @@ alter table custom_offers add column if not exists zero_cost boolean not null de
 alter table custom_offers add column if not exists assistant_limit integer;
 alter table subscriptions add column if not exists custom_activated_at timestamptz;
 alter table subscriptions add column if not exists custom_previous_plan_id text;
+
+/* ---------- automatic website knowledge synchronisation ---------- */
+
+/* One configuration per tenant. next_sync_at + locked_at make the schedule
+   durable and safe across restarts; nothing lives only in memory. */
+create table if not exists website_sync_settings (
+  user_id uuid primary key references users(id) on delete cascade,
+  website_url text not null default '',
+  enabled boolean not null default true,
+  interval_hours integer not null default 24,
+  last_run_at timestamptz,
+  last_success_at timestamptz,
+  next_sync_at timestamptz not null default now(),
+  last_status text not null default 'pending',
+  last_error text not null default '',
+  locked_at timestamptz,
+  pages_discovered integer not null default 0,
+  pages_indexed integer not null default 0,
+  pages_updated integer not null default 0,
+  pages_failed integer not null default 0,
+  pages_removed integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists website_sync_due_idx on website_sync_settings (enabled, next_sync_at);
+
+/* Every discovered page, its extracted text, and the hash used to detect real
+   changes. The knowledge item id links it to the row the assistant reads. */
+create table if not exists website_pages (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  url text not null,
+  path text not null default '/',
+  title text not null default '',
+  category text not null default 'other',
+  description text not null default '',
+  headings text not null default '',
+  content text not null default '',
+  content_hash text not null default '',
+  characters integer not null default 0,
+  http_status integer not null default 0,
+  last_modified text not null default '',
+  status text not null default 'pending',
+  error text not null default '',
+  knowledge_item_id uuid references knowledge_items(id) on delete set null,
+  last_crawled_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, url)
+);
+create index if not exists website_pages_user_idx on website_pages (user_id, status);
+/* Which configured website a page came from, so changing the address retires
+   the old site's knowledge instead of treating its pages as removed. */
+alter table website_pages add column if not exists site_origin text not null default '';
+create index if not exists website_pages_origin_idx on website_pages (user_id, site_origin);
+
+/* A short audit trail per run, shown in the dashboard. */
+create table if not exists website_sync_runs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  trigger text not null default 'manual',
+  status text not null default 'running',
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  pages_discovered integer not null default 0,
+  pages_indexed integer not null default 0,
+  pages_updated integer not null default 0,
+  pages_unchanged integer not null default 0,
+  pages_failed integer not null default 0,
+  pages_removed integer not null default 0,
+  error text not null default ''
+);
+create index if not exists website_sync_runs_user_idx on website_sync_runs (user_id, started_at desc);
+
+/* Conflicting prices found between the owner's saved offerings and the
+   synchronised website. Never resolved automatically. */
+create table if not exists website_sync_conflicts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  offering_id uuid references business_offerings(id) on delete cascade,
+  message text not null,
+  detected_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+
+/* Website knowledge is stored in knowledge_items, but tagged so it can be told
+   apart from what the owner typed, and deactivated (never silently deleted)
+   when a page disappears. */
+alter table knowledge_items add column if not exists source text not null default 'manual';
+alter table knowledge_items add column if not exists source_url text not null default '';
+alter table knowledge_items add column if not exists source_hash text not null default '';
+alter table knowledge_items add column if not exists disabled_at timestamptz;
+create index if not exists knowledge_source_idx on knowledge_items (user_id, source, disabled_at);

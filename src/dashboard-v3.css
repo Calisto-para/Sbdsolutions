@@ -2379,6 +2379,264 @@
   outline: none;
 }
 
+/* Website knowledge synchronisation ------------------------------------- */
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: #eef2f9;
+  color: #43556f;
+  border: 1px solid #dde5f3;
+  white-space: nowrap;
+}
+
+.sync-pill.is-succeeded {
+  background: #eafaf0;
+  color: #126b3d;
+  border-color: #c7ecd6;
+}
+
+.sync-pill.is-running {
+  background: #eef4ff;
+  color: #1745a8;
+  border-color: #d5e2ff;
+}
+
+.sync-pill.is-failed {
+  background: #fff1f0;
+  color: #a52a20;
+  border-color: #ffd8d4;
+}
+
+.sync-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.sync-status > div {
+  border: 1px solid #e6ecf8;
+  border-radius: 12px;
+  background: #fbfdff;
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.sync-status span {
+  display: block;
+  font-size: 0.74rem;
+  color: #5a6c88;
+  margin-bottom: 4px;
+}
+
+.sync-status strong {
+  font-size: 0.95rem;
+  color: #0b1f3a;
+  overflow-wrap: anywhere;
+}
+
+.sync-status strong.is-warning {
+  color: #b4451b;
+}
+
+.sync-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: #3c4d68;
+  padding: 9px 0;
+}
+
+.sync-toggle input {
+  width: auto;
+  flex: none;
+}
+
+.sync-note {
+  margin-top: 12px;
+}
+
+.sync-conflicts {
+  margin-top: 16px;
+  border: 1px solid #ffe0b8;
+  background: #fffaf1;
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.sync-conflicts h4 {
+  margin: 0 0 4px;
+  font-size: 0.92rem;
+  color: #8a5a06;
+}
+
+.sync-conflicts ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.sync-conflict {
+  border-top: 1px solid #ffe6c7;
+  padding-top: 8px;
+}
+
+.sync-conflict p {
+  margin: 0 0 6px;
+  font-size: 0.85rem;
+  color: #6b5312;
+  overflow-wrap: anywhere;
+}
+
+.sync-pages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.sync-page {
+  border: 1px solid #e6ecf8;
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #fff;
+  min-width: 0;
+}
+
+.sync-page.is-failed {
+  border-color: #ffd8d4;
+  background: #fffbfa;
+}
+
+.sync-page.is-removed {
+  opacity: 0.72;
+}
+
+.sync-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sync-page-head strong {
+  font-size: 0.9rem;
+  color: #0b1f3a;
+  overflow-wrap: anywhere;
+}
+
+.sync-page-url {
+  margin: 5px 0 0;
+  font-size: 0.78rem;
+  color: #5a6c88;
+  overflow-wrap: anywhere;
+}
+
+.sync-page-error {
+  margin: 6px 0 0;
+  font-size: 0.79rem;
+  color: #a52a20;
+  overflow-wrap: anywhere;
+}
+
+.sync-runs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.sync-runs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #eef2f9;
+  padding-top: 10px;
+  min-width: 0;
+}
+
+.sync-runs li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.sync-run-meta {
+  font-size: 0.79rem;
+  color: #5a6c88;
+  overflow-wrap: anywhere;
+}
+
+.badge--category {
+  background: #f1f4fa;
+  color: #4a5b76;
+}
+
+.badge--indexed {
+  background: #eafaf0;
+  color: #126b3d;
+}
+
+.badge--updated {
+  background: #eef4ff;
+  color: #1745a8;
+}
+
+.badge--unchanged,
+.badge--pending {
+  background: #f1f4fa;
+  color: #4a5b76;
+}
+
+.badge--failed {
+  background: #fff1f0;
+  color: #a52a20;
+}
+
+.badge--removed {
+  background: #f5f2ee;
+  color: #6b5a45;
+}
+
+@media (max-width: 620px) {
+  /* Six knowledge tabs fit by wrapping instead of scrolling sideways, so no
+     tab is hidden off-screen on a phone. */
+  .dash .tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 2px;
+  }
+
+  .dash .tabs button {
+    flex: 0 1 auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .sync-status {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sync-pill {
+    font-size: 0.7rem;
+  }
+
+  .sync-page {
+    padding: 11px 12px;
+  }
+}
+
 /* Accessibility ---------------------------------------------------------- */
 
 /* Keyboard users get a visible ring on every control; pointer users do not. */

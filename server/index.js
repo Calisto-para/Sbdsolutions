@@ -28,6 +28,12 @@ import liveRoutes from "./routes/live.js";
 import usageRoutes from "./routes/usage.js";
 import notificationRoutes from "./routes/notifications.js";
 import { pushConfigured } from "./push.js";
+import crypto from "node:crypto";
+import {
+  seedOwnerWebsiteSync,
+  startWebsiteSyncScheduler,
+  syncDueAccounts,
+} from "./website-sync.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -207,6 +213,27 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/custom-requests", customRequestRoutes);
 
+/* A Render Cron Job (or any scheduler) can drive website synchronisation with
+   a shared secret, instead of relying on the in-process scheduler. Both paths
+   read the same durable `next_sync_at`, so a run is never done twice. */
+app.post("/api/cron/website-sync", async (req, res) => {
+  const secret = env.websiteSync.cronSecret;
+  if (!secret) return res.status(404).json({ error: "Endpoint not found." });
+  const provided =
+    req.get("x-cron-secret") || String(req.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  const a = Buffer.from(String(provided || ""));
+  const b = Buffer.from(secret);
+  const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!match) return res.status(401).json({ error: "Unauthorized" });
+  try {
+    const results = await syncDueAccounts({ limit: 5 });
+    res.json({ ok: true, runs: results.length, results: results.map((entry) => entry.summary) });
+  } catch (error) {
+    console.error("[website-sync] cron run failed:", error.message);
+    res.status(500).json({ error: "A synchronisation run failed. Check the dashboard for details." });
+  }
+});
+
 app.use("/api", (req, res) => {
   res.status(404).json({ error: "Endpoint not found." });
 });
@@ -224,7 +251,9 @@ app.get("/widget.js", (req, res) => {
 /* Static site: the built app in dist/, with clean URLs mapped to the real
    prerendered .html files. */
 const DIST = path.resolve("dist");
-const APP_SHELL = "index.html";
+/* Public routes are prerendered; everything else boots the plain shell so the
+   client-side router decides what to show. */
+const APP_SHELL = fs.existsSync(path.join(DIST, "app-shell.html")) ? "app-shell.html" : "index.html";
 
 const hasBuild = fs.existsSync(path.join(DIST, "index.html"));
 const WEB_ROOT = hasBuild ? DIST : path.resolve(".");
@@ -357,6 +386,8 @@ server.on("error", (error) => {
   process.exit(1);
 });
 
+let websiteSyncStarted = false;
+
 async function runMigration() {
   const here = path.dirname(new URL(import.meta.url).pathname);
   const sqlPath = path.resolve(here, "schema.sql");
@@ -419,6 +450,19 @@ async function connectDatabase(attempt = 1) {
     dbState.ready = true;
     dbState.error = null;
     console.log(`[db] connection attempt ${attempt}: ready (${statements.length} statements)`);
+
+    /* Start the website knowledge scheduler only once the schema is ready.
+       It reads its due times from the database, so a restart resumes the
+       existing schedule instead of forgetting it. */
+    if (!websiteSyncStarted) {
+      websiteSyncStarted = true;
+      try {
+        await seedOwnerWebsiteSync();
+      } catch (error) {
+        console.error(`[website-sync] could not queue the operator website: ${error.message}`);
+      }
+      startWebsiteSyncScheduler();
+    }
   } catch (error) {
     dbState.ready = false;
     dbState.error = error.message;

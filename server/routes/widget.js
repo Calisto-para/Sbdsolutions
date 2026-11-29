@@ -392,6 +392,7 @@ router.post("/:key/chat", limiter, async (req, res, next) => {
       business: context.business,
       knowledge: context.knowledge,
       businessContext: context.businessContext,
+      website: context.website,
       channel: "widget",
     });
 

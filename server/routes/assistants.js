@@ -542,6 +542,7 @@ router.post("/:id/chat", requireAuth, async (req, res, next) => {
       business: context.business,
       knowledge: context.knowledge,
       businessContext: context.businessContext,
+      website: context.website,
     });
     const messages = [
       ...history.reverse().map((row) => ({ role: row.role, content: row.content })),

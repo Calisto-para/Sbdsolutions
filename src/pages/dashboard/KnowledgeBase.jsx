@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import WebsiteSync from "./WebsiteSync";
 
 const EMPTY_BUSINESS = {
   name: "",
@@ -25,6 +26,7 @@ const TABS = [
   ["offerings", "Products & services"],
   ["faqs", "FAQs"],
   ["documents", "Documents"],
+  ["website", "Website sync"],
   ["test", "Test your AI"],
 ];
 
@@ -127,6 +129,8 @@ export default function KnowledgeBase() {
       {tab === "test" ? (
         <TestAi assistants={assistants} setError={setError} setNotice={setNotice} />
       ) : null}
+
+      {tab === "website" ? <WebsiteSync setError={setError} setNotice={setNotice} /> : null}
     </div>
   );
 }

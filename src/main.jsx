@@ -9,20 +9,31 @@ import "./home-v2.css";
 import "./brand-2026.css";
 import "./dashboard-v3.css";
 import "./pwa.css";
+import {
+  listenForPushNavigation,
+  registerMessagingWorker,
+  startForegroundNotifications,
+} from "./lib/push";
 
-/* The installable app and Firebase push share one service worker. Register it
-   in production builds only, so the Vite dev server keeps its live reload. */
+/* The installable app and Firebase push share one service worker. It is always
+   registered with the public Firebase config (never a bare URL), so a page load
+   cannot disable background notifications. Production builds only, so the Vite
+   dev server keeps its live reload. */
 if (
   import.meta.env.PROD &&
   "serviceWorker" in navigator &&
   (window.location.protocol === "https:" || window.location.hostname === "localhost")
 ) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/firebase-messaging-sw.js").catch((error) => {
-      console.warn("[pwa] service worker registration failed", error);
-    });
+    registerMessagingWorker()
+      .then(() => startForegroundNotifications())
+      .catch((error) => {
+        console.warn("[pwa] service worker registration failed", error);
+      });
   });
 }
+
+listenForPushNavigation();
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

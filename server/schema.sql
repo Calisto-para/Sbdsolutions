@@ -679,3 +679,51 @@ alter table knowledge_items add column if not exists source_url text not null de
 alter table knowledge_items add column if not exists source_hash text not null default '';
 alter table knowledge_items add column if not exists disabled_at timestamptz;
 create index if not exists knowledge_source_idx on knowledge_items (user_id, source, disabled_at);
+
+/* ---------- Human support: business settings and queue timing ---------- */
+/* One row per business. The expected wait, availability and weekly schedule are
+   per-tenant: no business can read or change another's. */
+create table if not exists support_settings (
+  user_id uuid primary key references users(id) on delete cascade,
+  availability text not null default 'available',
+  expected_wait_minutes integer not null default 5,
+  schedule_open text not null default '09:00',
+  schedule_close text not null default '17:00',
+  available_days text not null default '1,2,3,4,5',
+  timezone text not null default 'UTC',
+  max_waiting integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+/* Server-owned waiting timestamps. The browser clock is never trusted: the
+   deadline is written here and every countdown is derived from it, so a refresh
+   cannot restart or extend the wait. */
+alter table conversations add column if not exists human_wait_minutes integer;
+alter table conversations add column if not exists human_request_seq integer not null default 0;
+alter table conversations add column if not exists human_expires_at timestamptz;
+alter table conversations add column if not exists human_expired_at timestamptz;
+alter table conversations add column if not exists human_accepted_at timestamptz;
+alter table conversations add column if not exists human_contact_at timestamptz;
+alter table conversations add column if not exists human_contact jsonb not null default '{}'::jsonb;
+create index if not exists conversations_support_queue_idx
+  on conversations (user_id, status, human_expires_at);
+
+/* Every push attempt is recorded, so an intermittent delivery can be traced
+   instead of guessed at. queued -> accepted (FCM took it) / failed / invalid. */
+create table if not exists push_events (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  notification_id uuid references notifications(id) on delete set null,
+  conversation_id uuid references conversations(id) on delete set null,
+  kind text not null default '',
+  status text not null default 'queued',
+  devices integer not null default 0,
+  accepted integer not null default 0,
+  failed integer not null default 0,
+  invalid integer not null default 0,
+  fcm_message_id text not null default '',
+  detail text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists push_events_user_idx on push_events (user_id, created_at desc);

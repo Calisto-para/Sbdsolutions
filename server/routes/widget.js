@@ -19,11 +19,19 @@ import {
   aiPaused,
   broadcastMessage,
   normalizeStatus,
+  notifyHumanContact,
   notifyHumanRequest,
   notifyVisitorMessage,
   readVisitorStreamToken,
+  supportState,
   visitorStreamToken,
 } from "../livechat.js";
+import {
+  availabilityNow,
+  expireWaitingRequests,
+  getSupportSettings,
+  waitingCount,
+} from "../support-settings.js";
 
 /* Public chatbot endpoints used by the embeddable widget. There is no session
    here: the assistant's public key identifies the business, and a conversation
@@ -808,6 +816,8 @@ router.get("/:key/conversation/:id", limiter, async (req, res, next) => {
       takeover: aiPaused(conversation),
       status: normalizeStatus(conversation.status),
       streamToken: visitorStreamToken(conversation),
+      support: supportState(conversation),
+      serverNow: new Date().toISOString(),
       messages: messages.map((row) => ({
         id: row.id,
         role: row.role,
@@ -863,8 +873,15 @@ router.post("/:key/conversation", limiter, async (req, res, next) => {
 
 /* ---------- human takeover (visitor side) ---------- */
 
+const waitMessage = (minutes) =>
+  `Your request has been received! A member of our team is expected to join you within ${minutes} minute${
+    minutes === 1 ? "" : "s"
+  }. Please keep this chat open while we connect you.`;
+
 /* The visitor taps "Talk to a Human". The backend owns the status change, the
-   AI stops immediately, the transcript stays, and the owner is notified. */
+   wait deadline and the notification. The deadline is written once: pressing
+   the button again, refreshing or reopening the chat reuses it and never
+   restarts the countdown. */
 router.post("/:key/conversation/:id/human", limiter, async (req, res, next) => {
   try {
     const assistant = await assistantByKey(req.params.key);
@@ -887,20 +904,53 @@ router.post("/:key/conversation/:id/human", limiter, async (req, res, next) => {
       return res.status(409).json({ error: "This conversation has ended. Start a new chat to reach the team." });
     }
 
+    const settings = await getSupportSettings(assistant.user_id);
+    const availability = availabilityNow(settings);
+    const waiting = await waitingCount(assistant.user_id);
+    const queueFull = settings.maxWaiting > 0 && waiting >= settings.maxWaiting;
+
+    if (queueFull) {
+      return res.json({
+        conversationId: conversation.id,
+        status: normalizeStatus(conversation.status),
+        takeover: false,
+        queueFull: true,
+        availability: availability.state,
+        waitMinutes: null,
+        expiresAt: null,
+        remainingSeconds: null,
+        expired: false,
+        contactRequired: true,
+        streamToken: visitorStreamToken(conversation),
+        message:
+          "Our team is helping the maximum number of customers right now. Please leave your name and contact details and we will get back to you.",
+      });
+    }
+
     let row = conversation;
     const current = normalizeStatus(conversation.status);
     if (current !== STATUS.REQUESTED && current !== STATUS.HUMAN) {
+      const waitMinutes = availability.state === "unavailable" ? null : settings.expectedWaitMinutes;
       row = await one(
         `update conversations
             set status = 'human_requested', takeover = false,
-                human_requested_at = now(), last_message_at = now(), updated_at = now()
+                human_requested_at = now(),
+                human_request_seq = human_request_seq + 1,
+                human_wait_minutes = $2,
+                human_expires_at = case when $2::int is null then null
+                                        else now() + ($2::text || ' minutes')::interval end,
+                human_expired_at = case when $2::int is null then now() else null end,
+                human_accepted_at = null,
+                last_message_at = now(), updated_at = now()
           where id = $1
           returning *`,
-        [conversation.id]
+        [conversation.id, waitMinutes]
       );
       await addSystemMessage(
         conversation.id,
-        "Your request has been sent to our support team. A human representative will assist you shortly."
+        waitMinutes
+          ? "Your request has been sent to our support team. A human representative will assist you shortly."
+          : "Your request has been noted. Our team is currently away — please leave your contact details."
       );
       try {
         await notifyHumanRequest({ conversation: row, assistant });
@@ -914,18 +964,72 @@ router.post("/:key/conversation/:id/human", limiter, async (req, res, next) => {
       });
     }
 
-    const online = ownerIsOnline(assistant.user_id);
+    const state = supportState(row);
+    const contactRequired = availability.state === "unavailable" || state.expired;
     res.json({
       conversationId: row.id,
       status: normalizeStatus(row.status),
-      takeover: true,
-      online,
+      takeover: aiPaused(row),
+      online: ownerIsOnline(assistant.user_id),
+      availability: availability.state,
+      waitMinutes: state.waitMinutes,
+      requestedAt: state.requestedAt,
+      expiresAt: state.expiresAt,
+      remainingSeconds: state.remainingSeconds,
+      expired: state.expired,
+      contactRequired,
       streamToken: visitorStreamToken(row),
       message:
-        "Your request has been sent to our support team. A human representative will assist you shortly.",
-      offlineMessage: online
-        ? ""
-        : "Our team is currently unavailable. Please leave your contact details and we will get back to you.",
+        availability.state === "unavailable"
+          ? "We're sorry, but our team is not available to join you right now. Please leave your name and contact details, and our team will get back to you."
+          : availability.state === "temporarily_unavailable"
+            ? `Our team is temporarily unavailable. A member is expected to join you within ${state.waitMinutes} minute${
+                state.waitMinutes === 1 ? "" : "s"
+              }. Please keep this chat open while we connect you.`
+            : waitMessage(state.waitMinutes || settings.expectedWaitMinutes),
+      offlineMessage: contactRequired
+        ? "Please leave your name and contact details, and our team will get back to you."
+        : "",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* The widget reads this on open, on refresh and after reconnecting. It is the
+   single source of truth for the countdown, so a browser clock or a reload can
+   never restart or extend the wait. */
+router.get("/:key/conversation/:id/support", limiter, async (req, res, next) => {
+  try {
+    const assistant = await assistantByKey(req.params.key);
+    if (!assistant) return res.status(404).json({ error: "This chat is not available." });
+
+    const conversation = await one(
+      "select * from conversations where id = $1 and assistant_id = $2 and channel = 'widget'",
+      [req.params.id, assistant.id]
+    );
+    if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+
+    await expireWaitingRequests(conversation.user_id);
+    const fresh = await one("select * from conversations where id = $1", [conversation.id]);
+    const settings = await getSupportSettings(conversation.user_id);
+    const availability = availabilityNow(settings);
+    const now = await one("select now() as now");
+    const state = supportState(fresh, new Date(now?.now || Date.now()).getTime());
+
+    res.json({
+      conversationId: conversation.id,
+      status: normalizeStatus(fresh.status),
+      takeover: fresh.status === STATUS.HUMAN,
+      availability: availability.state,
+      waitMinutes: state.waitMinutes,
+      requestedAt: state.requestedAt,
+      expiresAt: state.expiresAt,
+      remainingSeconds: state.remainingSeconds,
+      expired: state.expired,
+      contactRequired: state.expired || availability.state === "unavailable",
+      canWait: normalizeStatus(fresh.status) === STATUS.REQUESTED,
+      serverNow: new Date(now?.now || Date.now()).toISOString(),
     });
   } catch (error) {
     next(error);
@@ -983,14 +1087,24 @@ router.post("/:key/conversation/:id/enquiry", limiter, async (req, res, next) =>
         where conversation_id = $1`,
       [conversation.id]
     );
+    const hadHumanRequest = Boolean(conversation.human_requested_at);
+    const contact = {
+      name: body.name || conversation.visitor_name || "",
+      email: body.email || conversation.visitor_email || "",
+      phone: body.phone || conversation.visitor_phone || "",
+      message: body.message,
+    };
     const row = await one(
       `update conversations
           set status = 'human_requested',
               human_requested_at = coalesce(human_requested_at, now()),
+              human_expired_at = coalesce(human_expired_at, now()),
+              human_contact_at = now(),
+              human_contact = $2::jsonb,
               last_message_at = now(), last_visitor_message_at = now(), updated_at = now()
         where id = $1
         returning *`,
-      [conversation.id]
+      [conversation.id, JSON.stringify(contact)]
     );
 
     publishOwner(assistant.user_id, "message", {
@@ -1000,28 +1114,36 @@ router.post("/:key/conversation/:id/enquiry", limiter, async (req, res, next) =>
     broadcastMessage({ ...row, status: STATUS.REQUESTED }, message);
 
     try {
-      await createNotification({
-        userId: assistant.user_id,
-        kind: "offline_enquiry",
-        level: "warning",
-        title: "Offline chat enquiry",
-        body: `${body.name || "A website visitor"} left contact details while the team was offline.`,
-        link: `/dashboard?tab=leads&conversation=${conversation.id}`,
-        conversationId: conversation.id,
-        dedupeKey: `offline-enquiry:${conversation.id}:${message.id}`,
-        emailSubject: "Offline chat enquiry — a visitor left their details",
-        emailText: [
-          "A website visitor asked for a human and left their details.",
-          body.name ? `Name: ${body.name}` : "",
-          body.email ? `Email: ${body.email}` : "",
-          body.phone ? `Phone: ${body.phone}` : "",
-          `Message: ${body.message}`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        pushBody: "A visitor left their details while your team was offline.",
-        tag: `sbd-offline-${conversation.id}`,
-      });
+      if (hadHumanRequest) {
+        /* A waiting request that passed its countdown: the visitor left their
+           details. One notification per request, even if the form is sent
+           twice. */
+        await notifyHumanContact({ conversation: row, contact });
+      } else {
+        await createNotification({
+          userId: assistant.user_id,
+          kind: "offline_enquiry",
+          level: "warning",
+          title: "Offline chat enquiry",
+          body: `${body.name || "A website visitor"} left contact details while the team was offline.`,
+          link: `/dashboard?tab=live&filter=missed&conversation=${conversation.id}`,
+          conversationId: conversation.id,
+          dedupeKey: `offline-enquiry:${conversation.id}:${message.id}`,
+          emailSubject: "Offline chat enquiry — a visitor left their details",
+          emailText: [
+            "A website visitor asked for a human and left their details.",
+            body.name ? `Name: ${body.name}` : "",
+            body.email ? `Email: ${body.email}` : "",
+            body.phone ? `Phone: ${body.phone}` : "",
+            `Message: ${body.message}`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          pushBody: "A visitor left their details while your team was offline.",
+          tag: `sbd-offline-${conversation.id}`,
+          forcePush: true,
+        });
+      }
     } catch (error) {
       console.error(`[widget] offline enquiry notification failed: ${error.message}`);
     }

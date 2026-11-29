@@ -27,7 +27,8 @@ import paymentWebhooks from "./routes/payment-webhooks.js";
 import liveRoutes from "./routes/live.js";
 import usageRoutes from "./routes/usage.js";
 import notificationRoutes from "./routes/notifications.js";
-import { pushConfigured } from "./push.js";
+import { pushConfigured, pushPublicConfig } from "./push.js";
+import { startSupportQueueSweeper } from "./support-settings.js";
 import crypto from "node:crypto";
 import {
   configureWebsiteSyncTarget,
@@ -159,7 +160,13 @@ app.get("/api/health", (req, res) => {
       lastFailure: aiStatus.lastFailure,
     },
     /* Whether automatic phone push is available. Booleans only. */
-    push: { configured: pushConfigured() },
+    push: { configured: pushConfigured(), publicConfig: true, diagnostics: true },
+    /* Human support queue: the in-process sweeper that turns overdue waits into
+       missed requests, and whether settings/timing endpoints are mounted. */
+    humanSupport: {
+      queueSweeper: supportSweeperStarted,
+      countdown: "server-deadline",
+    },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */
     websiteSync: {
@@ -190,6 +197,16 @@ app.get("/api/health", (req, res) => {
     publicUrl: env.appUrl,
     environment: env.nodeEnv,
   });
+});
+
+/* Public Firebase web config for the service worker. It contains only the
+   values Google ships to every browser (API key, project id, sender id, app
+   id, VAPID key); the service-account private key never leaves the server.
+   The worker needs this without a session after every browser restart, which
+   is why it is mounted before the database-readiness guard. */
+app.get("/api/push/public", (req, res) => {
+  const config = pushPublicConfig();
+  res.json({ enabled: config.enabled, config: config.config, vapidKey: config.vapidKey });
 });
 
 /* Keep answering while the database is still starting, with a clear message
@@ -393,6 +410,7 @@ server.on("error", (error) => {
 });
 
 let websiteSyncStarted = false;
+let supportSweeperStarted = false;
 
 async function runMigration() {
   const here = path.dirname(new URL(import.meta.url).pathname);
@@ -468,6 +486,13 @@ async function connectDatabase(attempt = 1) {
         console.error(`[website-sync] could not configure the website target: ${error.message}`);
       }
       startWebsiteSyncScheduler();
+    }
+
+    /* Marks waiting human requests as missed once their expected time passes,
+       and alerts the owner exactly once. Durable state, not browser timers. */
+    if (!supportSweeperStarted) {
+      supportSweeperStarted = true;
+      startSupportQueueSweeper();
     }
   } catch (error) {
     dbState.ready = false;

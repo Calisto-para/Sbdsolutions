@@ -13,6 +13,7 @@ import Requests from "./Requests";
 import AccountSettings from "./AccountSettings";
 import Usage from "./Usage";
 import LiveChat from "./LiveChat";
+import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
 
 const SECTIONS = [
@@ -23,6 +24,7 @@ const SECTIONS = [
   { key: "leads", label: "Leads", icon: "M4 5h16v14H4zM4 8l8 5 8-5" },
   { key: "usage", label: "Usage & Credits", icon: "M4 19V5M4 19h16M8 16V10m4 6V7m4 9v-4" },
   { key: "live", label: "Unified inbox", icon: "M21 12a8 8 0 0 1-12 7L4 21l1.6-4.4A8 8 0 1 1 21 12Z" },
+  { key: "human", label: "Human support", icon: "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm-8 20a8 8 0 0 1 16 0M19 6h3M20.5 4.5v3" },
   { key: "notifications", label: "Notifications", icon: "M12 4a5 5 0 0 1 5 5v4l2 3H5l2-3V9a5 5 0 0 1 5-5Zm-2 15h4" },
   { key: "subscriptions", label: "Subscription", icon: "M4 7h16v10H4zM4 10h16M8 16h3" },
   { key: "requests", label: "Custom requests", icon: "M4 7h16M4 12h10M4 17h7" },
@@ -163,6 +165,7 @@ export default function Dashboard() {
               onNavigate={go}
             />
           ) : null}
+          {tab === "human" ? <HumanSupport /> : null}
           {tab === "notifications" ? <Notifications onNavigate={go} /> : null}
           {tab === "subscriptions" ? <Subscriptions /> : null}
           {tab === "requests" ? <Requests user={user} /> : null}

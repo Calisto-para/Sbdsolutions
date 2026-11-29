@@ -1,14 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 
+/* The human support queue. A request whose expected time elapsed is missed, not
+   resolved: it stays actionable until somebody accepts it or the visitor's
+   details are handled. */
 const FILTERS = [
-  { key: "all", label: "All conversations" },
-  { key: "ai", label: "AI active" },
-  { key: "requested", label: "Human requested" },
-  { key: "human", label: "Human active" },
+  { key: "waiting", label: "Waiting for human" },
+  { key: "human", label: "Active human chats" },
+  { key: "missed", label: "Missed requests" },
   { key: "resolved", label: "Resolved" },
-  { key: "unread", label: "Unread" },
+  { key: "all", label: "All conversations" },
 ];
+
+const remainingFor = (item, now, skew) => {
+  if (!item?.expiresAt) return null;
+  const expires = new Date(item.expiresAt).getTime();
+  if (!Number.isFinite(expires)) return null;
+  return Math.max(0, Math.round((expires - (now + skew)) / 1000));
+};
+
+const clockText = (seconds) => {
+  if (seconds === null) return "";
+  const safe = Math.max(0, seconds);
+  return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
+};
+
+/* One second tick for every countdown on screen. It is a local clock aligned
+   to server timestamps, not a server poll. */
+function useTick() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
 
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short" });
@@ -26,14 +52,18 @@ const initial = (value) => String(value || "V").trim().charAt(0).toUpperCase();
 
 const STATUS_LABEL = {
   ai_active: "AI active",
-  human_requested: "Human requested",
+  human_requested: "Waiting for human",
   human_active: "Human active",
   resolved: "Resolved",
 };
 
+const statusText = (item) =>
+  item.status === "human_requested" && item.expiredAt ? "Missed — waiting" : STATUS_LABEL[item.status] || item.status;
+
 export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const [list, setList] = useState([]);
   const [counts, setCounts] = useState({});
+  const [skew, setSkew] = useState(0);
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState(initialConversationId);
@@ -65,6 +95,9 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
       ]);
       setList(data.conversations);
       setCounts(summary.counts);
+      /* Align the countdowns to the server clock once per refresh. */
+      const serverTime = summary.serverNow || data.serverNow;
+      if (serverTime) setSkew(new Date(serverTime).getTime() - Date.now());
     },
     [filter, query]
   );
@@ -197,6 +230,18 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const conversation = detail?.conversation;
   const status = conversation?.status || "";
   const messages = detail?.messages || [];
+  const now = useTick();
+  const countdown = remainingFor(
+    conversation
+      ? { expiresAt: conversation.support?.expiresAt || conversation.expiresAt }
+      : null,
+    now,
+    skew
+  );
+  const waiting = status === "human_requested";
+  const missed =
+    waiting &&
+    Boolean(conversation?.support?.expired || conversation?.expiredAt || countdown === 0);
 
   const visible = useMemo(() => list, [list]);
 
@@ -212,6 +257,26 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
       await loadList();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function accept() {
+    if (!conversation) return;
+    setBusy("accept");
+    setError("");
+    setNotice("");
+    try {
+      const result = await api(`/live/conversations/${conversation.id}/accept`, { method: "POST" });
+      setNotice(result.message || "Request accepted.");
+      await openConversation(conversation.id);
+      await loadList();
+    } catch (err) {
+      setError(err.message);
+      /* Another operator won the race: show the truth, not a second accept. */
+      await openConversation(conversation.id).catch(() => {});
+      await loadList().catch(() => {});
     } finally {
       setBusy("");
     }
@@ -355,8 +420,15 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                     <span className="live-thread-preview">{item.lastMessage || "No messages yet"}</span>
                     <span className="live-thread-meta">
                       <span className={`live-status live-status--${item.status}`}>
-                        {STATUS_LABEL[item.status] || item.status}
+                        {statusText(item)}
                       </span>
+                      {item.status === "human_requested" ? (
+                        <span className={`live-count${item.expiredAt ? " is-expired" : ""}`}>
+                          {item.expiredAt
+                            ? "time elapsed"
+                            : clockText(remainingFor(item, now, skew))}
+                        </span>
+                      ) : null}
                       <span>{item.assistantName}</span>
                       {item.unread ? <span className="live-unread">{item.unread}</span> : null}
                     </span>
@@ -389,8 +461,11 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
               <div className="live-thread-who">
                 <strong>{conversation.visitor?.name || conversation.title || "Website visitor"}</strong>
                 <span>
-                  {conversation.assistantName} · {STATUS_LABEL[status] || status}
+                  {conversation.assistantName} · {statusText(conversation)}
                   {conversation.assignedOperator ? ` · ${conversation.assignedOperator.name}` : ""}
+                  {waiting && countdown !== null
+                    ? ` · expected ${conversation.support?.waitMinutes || conversation.waitMinutes || 5} min`
+                    : ""}
                 </span>
               </div>
               <div className="live-actions">
@@ -405,7 +480,16 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                   </button>
                 ) : (
                   <>
-                    {status !== "human_active" ? (
+                    {waiting ? (
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        disabled={Boolean(busy)}
+                        onClick={accept}
+                      >
+                        {busy === "accept" ? "Accepting…" : "Accept Request"}
+                      </button>
+                    ) : status !== "human_active" ? (
                       <button
                         type="button"
                         className="btn btn--primary btn--sm"
@@ -437,14 +521,50 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
               </div>
             </header>
 
+            {waiting || missed ? (
+              <div className={`live-queue-banner${missed ? " is-missed" : ""}`}>
+                <div>
+                  <strong>
+                    {missed
+                      ? "Expected connection time elapsed — no one has joined yet"
+                      : "Waiting for a human operator"}
+                  </strong>
+                  <span>
+                    Requested {when(conversation.requestedAt)}
+                    {conversation.support?.waitMinutes || conversation.waitMinutes
+                      ? ` · expected within ${conversation.support?.waitMinutes || conversation.waitMinutes} min`
+                      : ""}
+                    {!missed && countdown !== null ? ` · ${clockText(countdown)} remaining` : ""}
+                  </span>
+                </div>
+                {missed ? (
+                  <span className="live-count is-expired">time elapsed</span>
+                ) : (
+                  <span className="live-count">{clockText(countdown)}</span>
+                )}
+              </div>
+            ) : null}
+
             {conversation.visitor?.email ||
             conversation.visitor?.phone ||
             conversation.visitor?.service ||
+            conversation.contact ||
             detail?.lead ? (
               <div className="live-visitor-strip">
-                {conversation.visitor.email ? <span>✉ {conversation.visitor.email}</span> : null}
-                {conversation.visitor.phone ? <span>☎ {conversation.visitor.phone}</span> : null}
+                {conversation.visitor.email || conversation.contact?.email ? (
+                  <span>✉ {conversation.visitor.email || conversation.contact.email}</span>
+                ) : null}
+                {conversation.visitor.phone || conversation.contact?.phone ? (
+                  <span>☎ {conversation.visitor.phone || conversation.contact.phone}</span>
+                ) : null}
                 {conversation.visitor.service ? <span>Needs: {conversation.visitor.service}</span> : null}
+                {conversation.contact?.name ? <span>Name: {conversation.contact.name}</span> : null}
+                {conversation.contact?.message ? (
+                  <span className="live-visitor-msg">“{conversation.contact.message}”</span>
+                ) : null}
+                {conversation.contactedAt ? (
+                  <span>Details left {when(conversation.contactedAt)}</span>
+                ) : null}
                 {detail.lead?.source ? <span>Source: {detail.lead.source}</span> : null}
               </div>
             ) : null}
@@ -497,17 +617,23 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
             ) : (
               <div className="live-takeover-prompt">
                 <p>
-                  {status === "human_requested"
-                    ? "This visitor asked for a person. Take over the chat to reply — the AI is paused."
+                  {waiting
+                    ? "This visitor asked for a person and the AI is paused. Accept the request to join the chat and reply."
                     : "The AI assistant is answering this chat. Take it over to reply yourself."}
                 </p>
                 <button
                   type="button"
                   className="btn btn--primary btn--sm"
                   disabled={Boolean(busy)}
-                  onClick={() => act("takeover", "You have taken over this chat.")}
+                  onClick={waiting ? accept : () => act("takeover", "You have taken over this chat.")}
                 >
-                  {busy === "takeover" ? "Taking over…" : "Take Over Chat"}
+                  {waiting
+                    ? busy === "accept"
+                      ? "Accepting…"
+                      : "Accept Request"
+                    : busy === "takeover"
+                      ? "Taking over…"
+                      : "Take Over Chat"}
                 </button>
               </div>
             )}

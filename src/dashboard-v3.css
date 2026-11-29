@@ -2660,3 +2660,176 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Human support queue ---------- */
+/* The countdown is a server timestamp rendered locally; the tabular figures
+   stop the numbers jumping as the seconds change. */
+.live-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eaf2ff;
+  color: #0b4fbf;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.live-count.is-expired {
+  background: #fff1ef;
+  color: #b42318;
+}
+
+.live-queue-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 16px 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #cfe0ff;
+  background: #f3f8ff;
+}
+.live-queue-banner > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.live-queue-banner strong {
+  font-size: 13px;
+  color: #0b1f3a;
+}
+.live-queue-banner span {
+  font-size: 12px;
+  color: #40506b;
+}
+.live-queue-banner.is-missed {
+  border-color: #f5c9c2;
+  background: #fff6f4;
+}
+.live-queue-banner.is-missed strong {
+  color: #8a2c1d;
+}
+.live-visitor-msg {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Human support settings ---------- */
+.support-current {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 14px 0 4px;
+}
+.support-current > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid #e3ebfa;
+  border-radius: 10px;
+  background: #fbfdff;
+  min-width: 0;
+}
+.support-current span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #5a6c88;
+}
+.support-current strong {
+  font-size: 14px;
+  color: #0b1f3a;
+  overflow-wrap: anywhere;
+}
+.support-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 16px;
+}
+.support-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0b1f3a;
+}
+.support-grid input,
+.support-grid select {
+  border: 1px solid #cfdcf3;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font: inherit;
+  font-weight: 400;
+  background: #fff;
+  min-width: 0;
+}
+.support-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.support-chip {
+  border: 1px solid #cfdcf3;
+  background: #fff;
+  color: #0b5cff;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.support-chip.is-active {
+  background: #0b5cff;
+  border-color: #0b5cff;
+  color: #fff;
+}
+.support-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.support-days {
+  border: 1px solid #e3ebfa;
+  border-radius: 12px;
+  padding: 12px;
+}
+.support-days legend {
+  font-size: 12px;
+  font-weight: 700;
+  color: #40506b;
+  padding: 0 6px;
+}
+.support-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: #40506b;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.support-steps strong {
+  color: #0b1f3a;
+}
+
+@media (max-width: 620px) {
+  .live-queue-banner {
+    margin: 0 10px 8px;
+  }
+  .support-current {
+    grid-template-columns: 1fr 1fr;
+  }
+  .support-grid {
+    grid-template-columns: 1fr;
+  }
+}

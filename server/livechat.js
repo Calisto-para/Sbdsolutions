@@ -115,6 +115,7 @@ export async function notifyHumanRequest({ conversation, assistant }) {
   );
   const preview = String(last?.content || "").trim().slice(0, 400);
   const reference = `CHAT-${String(conversation.id).slice(0, 8).toUpperCase()}`;
+  const wait = Number(conversation.human_wait_minutes || 0);
   return createNotification({
     userId: conversation.user_id,
     kind: "human_request",
@@ -128,6 +129,7 @@ export async function notifyHumanRequest({ conversation, assistant }) {
     emailText: [
       body,
       `Reference: ${reference}`,
+      wait ? `Expected connection time: ${wait} minute${wait === 1 ? "" : "s"}` : "",
       `Time: ${new Date(conversation.human_requested_at || Date.now()).toLocaleString("en-GB")}`,
       conversation.visitor_name ? `Visitor: ${conversation.visitor_name}` : "Visitor: name not given yet",
       conversation.visitor_email ? `Email: ${conversation.visitor_email}` : "",
@@ -139,9 +141,72 @@ export async function notifyHumanRequest({ conversation, assistant }) {
       .filter(Boolean)
       .join("\n"),
     /* No visitor name or message text on a lock screen. */
-    pushBody: body,
+    pushBody: wait
+      ? `A visitor is waiting for a person (expected within ${wait} min).`
+      : body,
     tag: `sbd-human-request-${conversation.id}`,
+    forcePush: true,
+    requireInteraction: true,
+    priority: "high",
   });
+}
+
+/* The visitor left their name and contact details after the expected wait
+   elapsed. Saved on the existing request, and announced once. */
+export async function notifyHumanContact({ conversation, contact }) {
+  const who = contact?.name || conversation.visitor_name || "A website visitor";
+  const reference = `CHAT-${String(conversation.id).slice(0, 8).toUpperCase()}`;
+  return createNotification({
+    userId: conversation.user_id,
+    kind: "human_contact",
+    level: "info",
+    title: "Contact details received",
+    body: `${who} left contact details after waiting for a human.`,
+    link: `/dashboard?tab=live&filter=missed&conversation=${conversation.id}`,
+    conversationId: conversation.id,
+    dedupeKey: `human-contact:${conversation.id}`,
+    emailSubject: `Contact details received — ${reference}`,
+    emailText: [
+      `${who} waited for a human and then left their details.`,
+      `Reference: ${reference}`,
+      contact?.name ? `Name: ${contact.name}` : "",
+      contact?.email ? `Email: ${contact.email}` : "",
+      contact?.phone ? `Phone: ${contact.phone}` : "",
+      contact?.message ? `Message: ${contact.message}` : "",
+      "The request stays open in Missed requests so you can contact them.",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    pushBody: `${who} left contact details after waiting for a human.`,
+    tag: `sbd-human-contact-${conversation.id}`,
+    forcePush: true,
+  });
+}
+
+/* Server-owned countdown state. Every browser derives its timer from these
+   timestamps, so refreshing, closing or reopening the chat cannot restart it. */
+export function supportState(conversation, now = Date.now()) {
+  const requestedAt = conversation?.human_requested_at || null;
+  const expiresAt = conversation?.human_expires_at || null;
+  const waitMinutes = conversation?.human_wait_minutes ?? null;
+  const expiresMs = expiresAt ? new Date(expiresAt).getTime() : null;
+  /* Once a person accepted (or the chat ended) the wait is over: no remaining
+     time is reported, so no client can keep showing a countdown. */
+  const stopped =
+    Boolean(conversation?.human_accepted_at) ||
+    conversation?.status === "human_active" ||
+    conversation?.status === "resolved" ||
+    Boolean(conversation?.takeover);
+  const remainingSeconds =
+    stopped || expiresMs === null ? null : Math.max(0, Math.round((expiresMs - now) / 1000));
+  return {
+    requestedAt,
+    expiresAt,
+    waitMinutes,
+    remainingSeconds,
+    expired: Boolean(conversation?.human_expired_at) || (expiresMs !== null && expiresMs <= now),
+    acceptedAt: conversation?.human_accepted_at || null,
+  };
 }
 
 /* A visitor replied while a person is handling the chat. One notification per

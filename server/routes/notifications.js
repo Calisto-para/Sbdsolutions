@@ -9,7 +9,8 @@ import {
   shape,
   unreadCount,
 } from "../notify.js";
-import { pushConfigured, pushPublicConfig, sendPush } from "../push.js";
+import { pushConfigured, pushPublicConfig, sendPush, verifyCredentials } from "../push.js";
+import { env } from "../env.js";
 
 /* Notification centre, preferences and phone push registration. All routes are
    authenticated and every device is tied to the signed-in account. */
@@ -127,6 +128,14 @@ router.post("/push/devices", async (req, res, next) => {
       })
       .parse(req.body);
 
+    /* A device token identifies a browser installation, not an account. On a
+       shared computer, signing into a second business must move the device, or
+       the first business's alerts would keep arriving for the second. */
+    await query("delete from push_devices where token = $1 and user_id <> $2", [
+      body.token,
+      req.user.id,
+    ]);
+
     const row = await one(
       `insert into push_devices (user_id, token, label, platform, user_agent)
        values ($1, $2, $3, $4, $5)
@@ -178,6 +187,54 @@ router.post("/push/devices/remove", async (req, res, next) => {
   }
 });
 
+/* Diagnostics: what the server can actually see. Booleans, device rows and the
+   last push attempts — never the private key, never a full token. */
+router.get("/push/diagnostics", async (req, res, next) => {
+  try {
+    const events = await query(
+      `select id, kind, status, devices, accepted, failed, invalid, fcm_message_id, detail, created_at
+         from push_events where user_id = $1 order by created_at desc limit 25`,
+      [req.user.id]
+    );
+    const credential = pushConfigured()
+      ? await verifyCredentials()
+      : { ok: false, error: "Firebase service account values are missing on the server." };
+    res.json({
+      configured: pushConfigured(),
+      environment: {
+        projectId: Boolean(env.firebase.projectId),
+        clientEmail: Boolean(env.firebase.clientEmail),
+        privateKey: Boolean(String(env.firebase.privateKey || "").trim()),
+        vapidKey: Boolean(env.firebase.vapidKey),
+        apiKey: Boolean(env.firebase.apiKey),
+        appId: Boolean(env.firebase.appId),
+        senderId: Boolean(env.firebase.senderId),
+      },
+      credentials: credential,
+      devices: await deviceList(req.user.id),
+      events: events.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        status: row.status,
+        devices: row.devices,
+        accepted: row.accepted,
+        failed: row.failed,
+        invalid: row.invalid,
+        fcmMessageId: row.fcm_message_id || "",
+        detail: row.detail || "",
+        createdAt: row.created_at,
+      })),
+      notes: {
+        accepted: "FCM accepted the message. This does not prove it was displayed on the phone.",
+        invalid: "Tokens FCM reports as unregistered are removed automatically.",
+        foreground: "With the dashboard tab focused, the page displays the notification itself.",
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /* A real test notification to this account's registered devices. */
 router.post("/push/test", async (req, res, next) => {
   try {
@@ -207,6 +264,21 @@ router.post("/push/test", async (req, res, next) => {
         result.invalid,
       ]);
     }
+    /* The test attempt is part of the same audit trail as real notifications. */
+    await query(
+      `insert into push_events (user_id, kind, status, devices, accepted, failed, invalid, fcm_message_id, detail)
+       values ($1, 'test', $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        req.user.id,
+        result.sent ? "accepted" : "failed",
+        devices.length,
+        result.sent || 0,
+        result.failed || 0,
+        result.invalid?.length || 0,
+        result.messageIds?.[0] || "",
+        String(result.detail || "").slice(0, 500),
+      ]
+    ).catch(() => {});
     res.json({
       ok: result.sent > 0,
       sent: result.sent,

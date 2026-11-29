@@ -12,8 +12,15 @@ import {
   normalizeStatus,
   shapeMessage,
   statusLabel,
+  supportState,
 } from "../livechat.js";
 import { subscribeOwner } from "../realtime.js";
+import {
+  expireWaitingRequests,
+  getSupportSettings,
+  saveSupportSettings,
+  waitingCount,
+} from "../support-settings.js";
 
 /* Live Chat inbox. Every query is scoped to req.user.id, so one business can
    never read, reply to or change another business's conversations. */
@@ -29,10 +36,17 @@ const sendLimiter = rateLimit({
 
 router.use(requireAuth);
 
+/* The queue views required by the support flow. Waiting excludes requests whose
+   expected time elapsed (they move to missed), and missed is never resolved. */
+const WAITING = `and c.status = 'human_requested' and c.human_expired_at is null`;
+const MISSED = `and c.status = 'human_requested' and c.human_expired_at is not null`;
+
 const FILTERS = {
   all: "",
   ai: `and c.status in ('ai_active', 'open')`,
-  requested: `and c.status = 'human_requested'`,
+  waiting: WAITING,
+  requested: WAITING,
+  missed: MISSED,
   human: `and c.status = 'human_active'`,
   resolved: `and c.status = 'resolved'`,
   unread: `and exists (
@@ -59,15 +73,26 @@ const summaryShape = (row) => ({
   unread: Number(row.unread || 0),
   assignedTo: row.human_assigned_to || null,
   requestedAt: row.human_requested_at || null,
+  waitMinutes: row.human_wait_minutes ?? null,
+  expiresAt: row.human_expires_at || null,
+  expiredAt: row.human_expired_at || null,
+  acceptedAt: row.human_accepted_at || null,
+  contactedAt: row.human_contact_at || null,
+  contact: row.human_contact && Object.keys(row.human_contact).length ? row.human_contact : null,
   updatedAt: row.last_message_at || row.updated_at,
 });
 
 router.get("/summary", async (req, res, next) => {
   try {
+    /* Lazy sweep: a request that passed its deadline becomes a missed request
+       (and alerts the owner once) even if no timer is running. */
+    await expireWaitingRequests(req.user.id);
     const row = await one(
       `select
          count(*)::int as total,
          count(*) filter (where status in ('ai_active', 'open'))::int as ai,
+         count(*) filter (where status = 'human_requested' and human_expired_at is null)::int as waiting,
+         count(*) filter (where status = 'human_requested' and human_expired_at is not null)::int as missed,
          count(*) filter (where status = 'human_requested')::int as requested,
          count(*) filter (where status = 'human_active')::int as human,
          count(*) filter (where status = 'resolved')::int as resolved
@@ -87,11 +112,15 @@ router.get("/summary", async (req, res, next) => {
       counts: {
         all: Number(row?.total || 0),
         ai: Number(row?.ai || 0),
+        waiting: Number(row?.waiting || 0),
+        missed: Number(row?.missed || 0),
         requested: Number(row?.requested || 0),
         human: Number(row?.human || 0),
         resolved: Number(row?.resolved || 0),
         unread: Number(unread?.count || 0),
       },
+      /* The browser aligns its countdown to this clock, never its own. */
+      serverNow: new Date().toISOString(),
     });
   } catch (error) {
     next(error);
@@ -100,6 +129,7 @@ router.get("/summary", async (req, res, next) => {
 
 router.get("/conversations", async (req, res, next) => {
   try {
+    await expireWaitingRequests(req.user.id);
     const filter = FILTERS[String(req.query.filter || "all")] ?? FILTERS.all;
     const q = `%${String(req.query.q || "").trim().replace(/[%_]/g, "")}%`;
     const rows = await query(
@@ -118,13 +148,49 @@ router.get("/conversations", async (req, res, next) => {
                or exists (select 1 from messages m where m.conversation_id = c.id and m.content ilike $2))
           ${filter}
         order by
-          case when c.status = 'human_requested' then 0
-               when c.status = 'human_active' then 1 else 2 end,
-          coalesce(c.last_message_at, c.updated_at) desc
+          case when c.status = 'human_requested' and c.human_expired_at is null then 0
+               when c.status = 'human_requested' then 1
+               when c.status = 'human_active' then 2 else 3 end,
+          coalesce(c.human_requested_at, c.last_message_at, c.updated_at) desc
         limit 200`,
       [req.user.id, q]
     );
-    res.json({ conversations: rows.map(summaryShape) });
+    res.json({
+      conversations: rows.map(summaryShape),
+      serverNow: new Date().toISOString(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ---------- Human support settings (per business) ---------- */
+
+router.get("/support-settings", async (req, res, next) => {
+  try {
+    const settings = await getSupportSettings(req.user.id);
+    res.json({ settings, waiting: await waitingCount(req.user.id), serverNow: new Date().toISOString() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/support-settings", async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        availability: z.enum(["available", "temporarily_unavailable", "unavailable"]).optional(),
+        expectedWaitMinutes: z.coerce.number().int().min(1).max(180).optional(),
+        scheduleOpen: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+        scheduleClose: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+        availableDays: z.array(z.coerce.number().int().min(0).max(6)).max(7).optional(),
+        timezone: z.string().trim().min(1).max(64).optional(),
+        maxWaiting: z.coerce.number().int().min(0).max(500).optional(),
+      })
+      .strict()
+      .parse(req.body || {});
+    const settings = await saveSupportSettings(req.user.id, body);
+    res.json({ settings, message: "Human support settings saved." });
   } catch (error) {
     next(error);
   }
@@ -168,7 +234,9 @@ router.get("/conversations/:id", async (req, res, next) => {
         assignedOperator: operator ? { id: operator.id, name: operator.full_name } : null,
         createdAt: conversation.created_at,
         resolvedAt: conversation.resolved_at || null,
+        support: supportState(conversation),
       },
+      serverNow: new Date().toISOString(),
       lead: lead
         ? {
             id: lead.id,
@@ -181,6 +249,69 @@ router.get("/conversations/:id", async (req, res, next) => {
           }
         : null,
       messages: messages.map(shapeMessage),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* Accept: the one action that answers a waiting visitor. It is a conditional
+   update, so two operators (or two tabs) can never both win the same request.
+   The countdown stops because the status is no longer human_requested. */
+router.post("/conversations/:id/accept", async (req, res, next) => {
+  try {
+    const owned = await findOwnedConversation(req.user.id, req.params.id);
+    if (!owned) return res.status(404).json({ error: "Support request not found." });
+
+    const row = await one(
+      `update conversations
+          set status = 'human_active',
+              takeover = true,
+              human_assigned_to = $2,
+              human_assigned_at = now(),
+              human_accepted_at = now(),
+              owner_last_read_at = now(),
+              updated_at = now()
+        where id = $1 and user_id = $2 and status = 'human_requested'
+        returning *`,
+      [owned.id, req.user.id]
+    );
+
+    if (!row) {
+      const current = await one(
+        `select c.status, c.human_assigned_to, u.full_name
+           from conversations c
+           left join users u on u.id = c.human_assigned_to
+          where c.id = $1 and c.user_id = $2`,
+        [owned.id, req.user.id]
+      );
+      if (!current) return res.status(404).json({ error: "Support request not found." });
+      if (current.status === "human_active") {
+        return res.status(409).json({
+          error: current.full_name
+            ? `This request was already accepted by ${current.full_name}.`
+            : "This request was already accepted by another operator.",
+          code: "ALREADY_ACCEPTED",
+        });
+      }
+      return res.status(409).json({
+        error:
+          current.status === "resolved"
+            ? "This conversation is resolved. Reopen it before accepting the request."
+            : "This request is no longer waiting for a human.",
+        code: "NOT_WAITING",
+      });
+    }
+
+    /* The visitor sees this immediately (SSE, or the next poll): the wait is
+       over and the conversation is with a person. */
+    await addSystemMessage(row.id, "A team member has joined the conversation. How can we help you?");
+    broadcastStatus(row);
+
+    res.json({
+      conversation: summaryShape(row),
+      message: "You accepted the request. The visitor has been told you joined.",
+      serverNow: new Date().toISOString(),
     });
   } catch (error) {
     next(error);
@@ -203,6 +334,7 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
               takeover = true,
               human_assigned_to = $3,
               human_assigned_at = now(),
+              human_accepted_at = coalesce(human_accepted_at, now()),
               owner_last_read_at = now(),
               updated_at = now()
         where id = $1 and user_id = $2
@@ -212,7 +344,7 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
 
     await addSystemMessage(
       conversation.id,
-      "A member of our team has joined this chat — replies now come from the team."
+      "A team member has joined the conversation. How can we help you?"
     );
     broadcastStatus(row);
 
@@ -242,6 +374,10 @@ router.post("/conversations/:id/return", async (req, res, next) => {
               human_assigned_to = null,
               human_assigned_at = null,
               human_requested_at = null,
+              human_wait_minutes = null,
+              human_expires_at = null,
+              human_expired_at = null,
+              human_accepted_at = null,
               updated_at = now()
         where id = $1 and user_id = $2
         returning *`,

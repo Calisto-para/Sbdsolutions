@@ -5,6 +5,8 @@ import {
   enablePhoneNotifications,
   existingToken,
   pushSupport,
+  startForegroundNotifications,
+  syncDeviceToken,
 } from "../../lib/push";
 
 const PREF_LABELS = [
@@ -47,10 +49,27 @@ export default function Notifications({ onNavigate }) {
       })
       .catch((err) => setError(err.message));
 
+  /* A token can be rotated by the browser at any time. Re-registering it here
+     (and when the tab becomes visible) is what keeps delivery working days
+     after the owner enabled notifications. */
   useEffect(() => {
     load();
     setSupport(pushSupport());
-    existingToken(null).catch(() => {});
+    let cancelled = false;
+    const sync = () => {
+      syncDeviceToken(null)
+        .then((result) => {
+          if (!cancelled && result.synced) load();
+        })
+        .catch(() => {});
+    };
+    sync();
+    startForegroundNotifications(null);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
 
   async function toggle(key, value) {

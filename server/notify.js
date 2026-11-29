@@ -50,7 +50,9 @@ export async function saveNotificationPreferences(userId, patch) {
    losing the other. */
 function allowed(prefs, kind) {
   if (kind === "usage_warning") return prefs.usageWarnings;
-  if (kind === "human_request" || kind === "unanswered") return prefs.humanRequests;
+  if (["human_request", "human_missed", "human_contact", "unanswered"].includes(kind)) {
+    return prefs.humanRequests;
+  }
   if (kind === "visitor_message") return prefs.newMessages;
   return true;
 }
@@ -89,6 +91,9 @@ export async function createNotification({
   emailText = "",
   pushBody = "",
   tag = "",
+  forcePush = false,
+  requireInteraction = false,
+  priority = "normal",
 }) {
   const key = String(dedupeKey || "").trim();
   if (!userId || !title || !key) return { inserted: false, notification: null };
@@ -105,6 +110,9 @@ export async function createNotification({
   const user = await one("select * from users where id = $1", [userId]);
   const prefs = notificationPreferences(user);
   const notify = allowed(prefs, kind);
+  /* Urgent support events try the phone even if the owner muted other kinds;
+     the master push switch is still respected. */
+  const deliverPush = notify || forcePush;
 
   let emailStatus = "skipped";
   let pushStatus = "skipped";
@@ -140,12 +148,20 @@ export async function createNotification({
     }
   }
 
-  if (notify && prefs.push) {
+  if (deliverPush && prefs.push) {
     pushStatus = "sending";
     try {
       const devices = await query("select id, token from push_devices where user_id = $1", [userId]);
       if (!devices.length) {
         pushStatus = "no-devices";
+        await recordPushEvent({
+          userId,
+          notificationId: inserted.id,
+          conversationId,
+          kind,
+          status: "no-devices",
+          devices: 0,
+        });
       } else {
         const absolutePushLink = emailLink || `${String(env.appUrl || "").replace(/\/$/, "")}/dashboard`;
         const result = await sendPush(
@@ -156,6 +172,11 @@ export async function createNotification({
             body: pushBody || body,
             link: absolutePushLink,
             tag: tag || `sbd-${kind}`,
+            kind,
+            conversationId: conversationId || "",
+            requireInteraction,
+            priority,
+            /* The in-app link stays app-relative; the worker resolves it. */
             data: {
               kind,
               conversationId: conversationId || "",
@@ -171,17 +192,47 @@ export async function createNotification({
         }
         pushStatus = result.sent ? "sent" : result.failed ? "failed" : "no-devices";
         if (result.sent && result.failed) pushStatus = "partial";
-        if (!result.sent && result.detail) {
-          await query("update push_devices set last_error = $2 where user_id = $1", [
-            userId,
+        const gone = await query(
+          "select id, token from push_devices where user_id = $1 and token = any($2::text[])",
+          [userId, result.failedTokens?.length ? result.failedTokens : [""] ]
+        );
+        if (gone.length && result.detail) {
+          await query("update push_devices set last_error = $1 where id = any($2::uuid[])", [
             String(result.detail).slice(0, 300),
+            gone.map((device) => device.id),
           ]);
         }
+        /* queued -> accepted by FCM (message id returned) -> failed. FCM
+           accepting a message is not proof it was shown on the phone, so the
+           event records exactly what the server knows. */
+        await recordPushEvent({
+          userId,
+          notificationId: inserted.id,
+          conversationId,
+          kind,
+          status: result.sent ? "accepted" : "failed",
+          devices: devices.length,
+          accepted: result.sent || 0,
+          failed: result.failed || 0,
+          invalid: result.invalid?.length || 0,
+          fcmMessageId: result.messageIds?.[0] || "",
+          detail: result.detail || "",
+        });
       }
     } catch (error) {
       pushStatus = "failed";
       console.error(`[notify] push failed for ${userId}: ${error.message}`);
+      await recordPushEvent({
+        userId,
+        notificationId: inserted.id,
+        conversationId,
+        kind,
+        status: "failed",
+        detail: String(error.message || "send failed").slice(0, 300),
+      }).catch(() => {});
     }
+  } else if (deliverPush && !prefs.push) {
+    pushStatus = "skipped";
   }
 
   const row = await one(
@@ -192,6 +243,34 @@ export async function createNotification({
   publishOwner(userId, "notification", { notification: shape(row), unread: await unreadCount(userId) });
 
   return { inserted: true, notification: shape(row), emailStatus, pushStatus };
+}
+
+/* Server-side trail for every push attempt, used by the diagnostics view. A
+   logging failure must never break the notification itself. */
+async function recordPushEvent(event) {
+  try {
+    await query(
+      `insert into push_events
+         (user_id, notification_id, conversation_id, kind, status, devices,
+          accepted, failed, invalid, fcm_message_id, detail)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        event.userId,
+        event.notificationId || null,
+        event.conversationId || null,
+        String(event.kind || "").slice(0, 60),
+        event.status || "queued",
+        event.devices || 0,
+        event.accepted || 0,
+        event.failed || 0,
+        event.invalid || 0,
+        String(event.fcmMessageId || "").slice(0, 300),
+        String(event.detail || "").slice(0, 500),
+      ]
+    );
+  } catch (error) {
+    console.error(`[notify] push event log failed: ${error.message}`);
+  }
 }
 
 export const shape = (row) =>

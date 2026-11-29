@@ -96,6 +96,10 @@
     stream: null,
     offline: false,
     awaitingHuman: false,
+    support: null,
+    clockSkew: 0,
+    waitTimer: null,
+    supportChecked: 0,
   };
 
   function textColor(hex) {
@@ -156,6 +160,15 @@
     ".sbdw-offline span{font-size:12px;color:#5a6c88}",
     ".sbdw-offline input,.sbdw-offline textarea{border:1px solid #cfdcf3;border-radius:8px;padding:7px 9px;font:inherit;resize:vertical}",
     ".sbdw-offline button{border:0;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer}",
+    ".sbdw-wait{display:none;flex-direction:column;gap:8px;padding:12px;border-top:1px solid #e6eefb;background:#f2f7ff}",
+    ".sbdw-wait.is-open{display:flex}",
+    ".sbdw-wait h4{margin:0;font-size:14px;color:#0b1f3a}",
+    ".sbdw-wait p{margin:0;font-size:12px;color:#40506b}",
+    ".sbdw-count{font-variant-numeric:tabular-nums;font-size:30px;font-weight:700;letter-spacing:.04em;color:#0b5cff;text-align:center;padding:2px 0}",
+    ".sbdw-wait form{display:flex;flex-direction:column;gap:6px}",
+    ".sbdw-wait input,.sbdw-wait textarea{border:1px solid #cfdcf3;border-radius:8px;padding:7px 9px;font:inherit;resize:vertical;background:#fff}",
+    ".sbdw-wait button{border:0;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer;background:#0b5cff;color:#fff}",
+    ".sbdw-wait .sbdw-wait-link{background:none;color:#0b5cff;text-decoration:underline;font-weight:600;padding:2px}",
     ".sbdw-tool--human{border-color:#0b5cff}",
     ".sbdw-retry{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;background:#fff4f2;border:1px solid #f5c9c2;border-radius:9px;padding:8px 10px;align-self:stretch;font-size:12px;color:#8a2c1d}",
     ".sbdw-retry button{border:0;border-radius:7px;padding:5px 10px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;background:#0b5cff;color:#fff}",
@@ -298,6 +311,179 @@
     status.textContent = message || "";
   }
 
+  /* ---------- human support waiting screen ----------
+     The deadline comes from the server once. The browser only ticks a local
+     clock towards it, so refreshing, closing the widget or another tab can
+     never restart or extend the wait, and the server is not polled every
+     second. */
+
+  var waitBox = el("div", "sbdw-wait");
+  var wTitle = el("h4");
+  var wText = el("p");
+  var wCount = el("div", "sbdw-count");
+  var wHint = el("p");
+  var wForm = el("form");
+  var wName = el("input");
+  wName.placeholder = "Your name";
+  var wEmail = el("input");
+  wEmail.placeholder = "Email address";
+  wEmail.type = "email";
+  var wPhone = el("input");
+  wPhone.placeholder = "Phone number";
+  var wMessage = el("textarea");
+  wMessage.rows = 2;
+  wMessage.placeholder = "Message or description of the issue";
+  var wSend = el("button", "", "Send my details");
+  wSend.type = "submit";
+  [wName, wEmail, wPhone, wMessage, wSend].forEach(function (node) {
+    wForm.appendChild(node);
+  });
+  var wWait = el("button", "sbdw-wait-link", "Continue waiting");
+  wWait.type = "button";
+  [wTitle, wText, wCount, wHint, wForm, wWait].forEach(function (node) {
+    waitBox.appendChild(node);
+  });
+  /* The panel markup above is built first, so the waiting screen is inserted
+     beside it rather than appended to an element that does not exist yet. */
+  panel.insertBefore(waitBox, details);
+
+  function formatClock(total) {
+    var safe = Math.max(0, Math.round(total));
+    var minutes = Math.floor(safe / 60);
+    var seconds = safe % 60;
+    return (minutes < 10 ? "0" : "") + minutes + ":" + (seconds < 10 ? "0" : "") + seconds;
+  }
+
+  function remainingSeconds() {
+    if (!state.support || !state.support.expiresAt) return null;
+    var expires = new Date(state.support.expiresAt).getTime();
+    if (!isFinite(expires)) return null;
+    return Math.max(0, Math.round((expires - (Date.now() + state.clockSkew)) / 1000));
+  }
+
+  function stopWaitTicker() {
+    if (state.waitTimer) {
+      clearInterval(state.waitTimer);
+      state.waitTimer = null;
+    }
+  }
+
+  function startWaitTicker() {
+    stopWaitTicker();
+    state.waitTimer = setInterval(function () {
+      paintWait();
+    }, 1000);
+  }
+
+  function applySupport(data, serverNow) {
+    if (!data) return;
+    var previous = state.support || {};
+    state.support = {
+      availability: data.availability || previous.availability || "available",
+      waitMinutes:
+        typeof data.waitMinutes === "number" ? data.waitMinutes : previous.waitMinutes || null,
+      requestedAt: data.requestedAt || previous.requestedAt || null,
+      expiresAt: data.expiresAt || previous.expiresAt || null,
+      expired: Boolean(data.expired),
+      contactRequired: Boolean(data.contactRequired),
+      canWait: data.canWait !== false,
+      contactSent: previous.contactSent || false,
+    };
+    if (serverNow) {
+      state.clockSkew = new Date(serverNow).getTime() - Date.now();
+    } else if (typeof data.remainingSeconds === "number" && data.expiresAt) {
+      state.clockSkew =
+        new Date(data.expiresAt).getTime() - data.remainingSeconds * 1000 - Date.now();
+    }
+    if (state.support.expired) stopWaitTicker();
+    else startWaitTicker();
+    paintWait();
+  }
+
+  function paintWait() {
+    var active =
+      !state.viewing &&
+      Boolean(state.conversationId) &&
+      state.status === "human_requested" &&
+      !state.takeover;
+    if (!active) {
+      stopWaitTicker();
+      waitBox.className = "sbdw-wait";
+      return;
+    }
+    waitBox.className = "sbdw-wait is-open";
+    var left = remainingSeconds();
+    var expired =
+      (state.support && state.support.expired) || (left !== null && left <= 0);
+
+    if (state.support && state.support.contactSent) {
+      wTitle.textContent = "Your details are with the team";
+      wText.textContent = "Thank you — we will contact you using the details you left.";
+      wCount.style.display = "none";
+      wForm.style.display = "none";
+      wHint.style.display = "none";
+      wWait.style.display = "none";
+      return;
+    }
+
+    if (!expired) {
+      var minutes = state.support && state.support.waitMinutes;
+      wTitle.textContent = "Your request has been received!";
+      wText.textContent =
+        "A member of our team is expected to join you within " +
+        (minutes ? minutes + (minutes === 1 ? " minute" : " minutes") : "a few minutes") +
+        ". Please keep this chat open while we connect you.";
+      wCount.style.display = "block";
+      wCount.textContent = left === null ? "--:--" : formatClock(left);
+      wHint.style.display = "block";
+      wHint.textContent =
+        "This is the expected waiting time, not a guaranteed connection time.";
+      wForm.style.display = "none";
+      wWait.style.display = "none";
+      return;
+    }
+
+    /* Expected time elapsed and nobody accepted: the request stays open (never
+       silently resolved) and the visitor can wait or leave details. */
+    var unavailable =
+      state.support && state.support.availability === "unavailable";
+    wTitle.textContent = unavailable
+      ? "Our team is not available right now"
+      : "Our team has not joined yet";
+    wText.textContent = unavailable
+      ? "We're sorry, but our team is not available to join you right now. Please leave your name and contact details, and our team will get back to you."
+      : "We're sorry, but our team is not available to join you right now. Please leave your name and contact details, and our team will get back to you. You can also keep waiting in this chat.";
+    wCount.style.display = "none";
+    wHint.style.display = "none";
+    wForm.style.display = "flex";
+    wWait.style.display = state.support && state.support.canWait ? "inline-block" : "none";
+  }
+
+  function loadSupport() {
+    if (!state.conversationId) return Promise.resolve();
+    return fetch(
+      base +
+        "/api/widget/" +
+        key +
+        "/conversation/" +
+        encodeURIComponent(state.conversationId) +
+        "/support",
+      { cache: "no-store" }
+    )
+      .then(function (response) {
+        return response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        if (!data) return;
+        state.status = data.status || state.status;
+        state.takeover = Boolean(data.takeover);
+        applySupport(data, data.serverNow);
+        if (!state.takeover && state.status === "human_requested") startStream();
+        render();
+      })
+      .catch(function () {});
+  }
+
   function kindFor(message) {
     if (message.author === "system") return "system";
     if (message.author === "team") return "team";
@@ -363,7 +549,7 @@
     }
 
     if (!state.viewing && state.status === "human_requested" && !state.takeover) {
-      addNote("Waiting for our support team to join…", "sbdw-note");
+      addNote("Your request is with the team. The live countdown is below.", "sbdw-note");
     }
     if (!state.viewing && state.status === "human_active") {
       addNote("A member of our team has joined this chat — replies now come from the team.", "sbdw-note sbdw-note--team");
@@ -386,6 +572,7 @@
     }
     if (note) addNote(note);
 
+    paintWait();
     paintControls();
     scroll();
   }
@@ -493,6 +680,14 @@
         state.takeover = state.status === "human_active";
         state.streamToken = data.streamToken || state.streamToken;
         state.messages = data.messages || [];
+        /* The server's deadline is authoritative. A page refresh re-reads it
+           instead of starting a new countdown. */
+        if (data.support) applySupport(data.support, data.serverNow);
+        if (state.status === "human_requested" && !state.takeover) {
+          loadSupport();
+        } else {
+          stopWaitTicker();
+        }
         /* Persist the adopted conversation under the shared key, so every tab
            and later visits reopen the same chat. */
         if (!readStore(conversationStore)) writeStore(conversationStore, state.conversationId);
@@ -552,6 +747,9 @@
     state.streamToken = "";
     state.offline = false;
     state.awaitingHuman = false;
+    state.support = null;
+    state.clockSkew = 0;
+    stopWaitTicker();
     stopPoll();
     stopStream();
     setStatus("");
@@ -627,6 +825,12 @@
       if (payload && payload.conversationId === state.conversationId) {
         state.status = payload.status || state.status;
         state.takeover = state.status === "human_active";
+        if (state.takeover) {
+          /* A team member accepted: the countdown stops immediately. */
+          stopWaitTicker();
+          state.awaitingHuman = true;
+        }
+        if (state.status === "human_requested" && !state.support) loadSupport();
         if (state.status === "resolved") {
           stopStream();
           stopPoll();
@@ -875,13 +1079,44 @@
         state.status = data.status || "human_requested";
         state.takeover = state.status === "human_active";
         state.awaitingHuman = true;
-        state.offline = !data.online;
+        /* The countdown panel replaces the old one-line offline notice. */
+        state.offline = false;
         state.streamToken = data.streamToken || state.streamToken;
-        setStatus(state.offline ? data.offlineMessage || "" : data.message || "");
+        setStatus(data.queueFull ? data.message || "" : "");
+        state.support = null;
+        applySupport(
+          {
+            status: data.status,
+            availability: data.availability,
+            waitMinutes: data.waitMinutes,
+            requestedAt: data.requestedAt,
+            expiresAt: data.expiresAt,
+            remainingSeconds: data.remainingSeconds,
+            expired: data.expired,
+            contactRequired: data.contactRequired,
+            canWait: data.status === "human_requested",
+          },
+          null
+        );
+        if (data.queueFull) {
+          /* No place in the queue: the contact form is the useful next step. */
+          state.support = state.support || {
+            availability: data.availability || "available",
+            waitMinutes: null,
+            expiresAt: null,
+            expired: false,
+            contactRequired: true,
+            canWait: false,
+            contactSent: false,
+          };
+          state.support.expired = true;
+          stopWaitTicker();
+        }
         render();
         return loadConversation().then(function () {
           startStream();
           loadHistory();
+          if (state.status === "human_requested") loadSupport();
         });
       })
       .catch(function (error) {
@@ -891,6 +1126,55 @@
         state.busy = false;
         paintControls();
       });
+  });
+
+  /* Contact details after the expected wait elapsed. They are stored on the
+     existing support request and the request stays open for the business. */
+  wForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (state.busy) return;
+    if (!state.conversationId) {
+      setStatus("Please start a chat first.");
+      return;
+    }
+    if (!wEmail.value.trim() && !wPhone.value.trim()) {
+      setStatus("Add an email address or a phone number so the team can reply.");
+      return;
+    }
+    state.busy = true;
+    setStatus("");
+    paintControls();
+    post("/api/widget/" + key + "/conversation/" + state.conversationId + "/enquiry", {
+      visitorId: visitorId,
+      name: wName.value.trim(),
+      email: wEmail.value.trim(),
+      phone: wPhone.value.trim(),
+      message: wMessage.value.trim() || "Requested a human and left contact details.",
+    })
+      .then(function () {
+        state.support = state.support || {};
+        state.support.contactSent = true;
+        wMessage.value = "";
+        return loadConversation().then(function () {
+          render("Thank you — your details are with the team and we will be in touch.");
+        });
+      })
+      .catch(function (error) {
+        setStatus(error.message);
+      })
+      .then(function () {
+        state.busy = false;
+        paintControls();
+      });
+  });
+
+  /* Keep waiting: the request stays open and the visitor may still be joined. */
+  wWait.addEventListener("click", function () {
+    setStatus("You are still in the queue. We will join this chat as soon as we can.");
+    wForm.style.display = "none";
+    wWait.style.display = "none";
+    wText.textContent = "Your request is still open. Please keep this chat open.";
+    wTitle.textContent = "Waiting for the team";
   });
 
   offlineBox.addEventListener("submit", function (event) {

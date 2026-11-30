@@ -7,6 +7,8 @@ import {
   costInDollars,
   creditsFor,
   normalizedUsage,
+  currentPlan,
+  recordCreditTransaction,
 } from "./plans.js";
 
 export class AiNotConfiguredError extends Error {
@@ -288,6 +290,37 @@ export async function recordAiCost(userId, usage, options = {}) {
     console.log(
       `[ai] account ${userId} reached its ${reachedCredits ? "SBD credit" : "internal API spending"} limit.`
     );
+  }
+
+  /* Record the usage deduction in the credit transaction audit trail.
+     The deduction is attributed to monthly or purchased credits based on
+     what was consumed this increment. */
+  try {
+    const { subscription, plan } = await currentPlan(userId);
+    const monthlyLimit = plan?.unlimited_credits ? null : Number(plan?.credit_limit || 0);
+    if (monthlyLimit != null && monthlyLimit > 0) {
+      const beforeMonthly = Number(subscription?.monthly_credits_used || 0);
+      const afterMonthly = Number(totals?.monthly_credits_used || 0);
+      const monthlyDeducted = Math.max(0, afterMonthly - beforeMonthly);
+      const purchasedDeducted = credits - monthlyDeducted;
+
+      if (monthlyDeducted > 0) {
+        await recordCreditTransaction(userId, "usage_deduction", -monthlyDeducted, Number(totals?.credits_used || 0), {
+          planId: plan.id,
+          usageEventId: ledger?.id || null,
+          note: `AI usage deduction: ${monthlyDeducted.toLocaleString()} monthly credits (${dollars.toFixed(4)} USD at ${plan.name} plan)`,
+        });
+      }
+      if (purchasedDeducted > 0) {
+        await recordCreditTransaction(userId, "usage_deduction", -purchasedDeducted, Number(totals?.credits_used || 0), {
+          planId: plan.id,
+          usageEventId: ledger?.id || null,
+          note: `AI usage deduction: ${purchasedDeducted.toLocaleString()} purchased credits (${dollars.toFixed(4)} USD at ${plan.name} plan)`,
+        });
+      }
+    }
+  } catch (err) {
+    console.error(`[ai] credit transaction recording failed: ${err.message}`);
   }
 
   return { charged: true, dollars, credits, totals };

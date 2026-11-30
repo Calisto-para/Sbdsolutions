@@ -141,19 +141,21 @@ await okAsync("warnings fire at 50/75/100 and are stored once per period", async
 });
 
 ok("monthly credits are consumed before purchased credits", () => {
+  // When monthly_credits_used is tracked separately, the breakdown uses it directly.
   const split = creditBreakdown(
     { credit_limit: 3000 },
-    { credits_used: 2500, bonus_credits: 500 }
+    { credits_used: 2500, monthly_credits_used: 2500, bonus_credits: 500 }
   );
   assert(split.monthlyRemaining === 500, `monthly remaining should be 500, got ${split.monthlyRemaining}`);
   assert(split.purchasedRemaining === 500, `purchased should be untouched, got ${split.purchasedRemaining}`);
   const over = creditBreakdown(
     { credit_limit: 3000 },
-    { credits_used: 3200, bonus_credits: 500 }
+    { credits_used: 3200, monthly_credits_used: 3000, bonus_credits: 500 }
   );
   assert(over.monthlyRemaining === 0, "monthly credits are used up first");
   assert(over.purchasedRemaining === 300, `purchased remainder should be 300, got ${over.purchasedRemaining}`);
 });
+
 
 /* ---------- credit exhaustion ---------- */
 

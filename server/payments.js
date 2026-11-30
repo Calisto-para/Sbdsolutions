@@ -465,12 +465,21 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
       [payment.user_id, payment.id, credits, Number(payment.amount || 0), payment.currency || "USD"]
     );
     if (purchase) {
+      const beforeCredits = Number((await one("select bonus_credits from subscriptions where user_id = $1", [payment.user_id]))?.bonus_credits || 0);
       await query(
         `update subscriptions
             set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
                 updated_at = now()
           where user_id = $1`,
         [payment.user_id, credits]
+      );
+      await recordCreditTransaction(payment.user_id, "purchased_add", credits,
+        beforeCredits + credits + Number((await one("select credits_used from subscriptions where user_id = $1", [payment.user_id]))?.credits_used || 0),
+        {
+          planId: payment.plan_id,
+          paymentId: payment.id,
+          note: `Purchased credits added: ${credits.toLocaleString()} credits (${Number(payment.amount || 0).toFixed(2)} ${payment.currency || "USD"})`,
+        }
       );
     }
   } else if (kind === "custom") {
@@ -579,7 +588,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
 
     /* Read the current state before the renewal so we can record what expired. */
     const before = await one(
-      "select credits_used, bonus_credits, plan_id, current_period_end from subscriptions where user_id = $1",
+      "select credits_used, monthly_credits_used, bonus_credits, plan_id, current_period_end from subscriptions where user_id = $1",
       [payment.user_id]
     );
     const oldPlanId = before?.plan_id || payment.plan_id;
@@ -587,8 +596,17 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const oldAllowance = oldPlan && !oldPlan.unlimited_credits && oldPlan.custom === false
       ? Number(oldPlan.credit_limit || 0)
       : 0;
-    const oldMonthlyUsed = oldAllowance > 0 ? Math.min(Number(before?.credits_used || 0), oldAllowance) : 0;
-    const oldMonthlyRemaining = oldAllowance > 0 ? Math.max(0, oldAllowance - oldMonthlyUsed) : 0;
+    /* If monthly_credits_used is tracked (fresh accounts via chargeAiUsage),
+       use it directly. For migrated accounts where monthly_credits_used is 0
+       but credits_used > 0, treat the entire credits_used as monthly usage
+       on the first renewal — after that, the separate counter keeps accurate
+       track. */
+    const rawMonthlyUsed = Number(before?.monthly_credits_used || 0);
+    const trackedMonthly = rawMonthlyUsed > 0;
+    const oldMonthlyUsed = oldAllowance > 0
+      ? Math.min(trackedMonthly ? rawMonthlyUsed : Number(before?.credits_used || 0), oldAllowance)
+      : 0;
+    const oldMonthlyUnused = oldAllowance > 0 ? Math.max(0, oldAllowance - oldMonthlyUsed) : 0;
     const oldTotalBalance = Number(before?.credits_used || 0) + Number(before?.bonus_credits || 0);
 
     await query(
@@ -599,13 +617,15 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
               tokens_used = 0,
               /* A verified renewal is the only thing that resets the month's
                  SBD AI credits and internal API spend — never a refresh or a
-                 new sign-in. Purchased credits are not plan credits, so they
-                 survive the reset. */
-              credits_used = 0,
+                 new sign-in. Only monthly_credits_used is reset; credits_used
+                 retains the purchased-credit consumption record so purchased
+                 credits are never restored by renewal. */
+              monthly_credits_used = 0,
+              credits_used = greatest(0, coalesce(credits_used, 0) - $3::numeric),
               spending_used = 0,
               updated_at = now()
         where user_id = $1`,
-      [payment.user_id, plan.id]
+      [payment.user_id, plan.id, oldMonthlyUsed]
     );
 
     /* Record the audit trail: old monthly credits (used + unused) expired,
@@ -613,7 +633,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
        and are not part of this exchange. */
     if (oldAllowance > 0) {
       const after = await one(
-        "select credits_used, bonus_credits from subscriptions where user_id = $1",
+        "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
         [payment.user_id]
       );
       const newTotalBalance = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
@@ -621,16 +641,19 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
         ? 0
         : Number(plan.credit_limit || 0);
 
-      /* Record expiration of old monthly credits (both used and unused portions). */
+      /* Record expiration of old monthly credits (both used and unused portions).
+         The used portion is the monthly consumption; the unused portion is the
+         expired allowance. Purchased credits are not part of this transaction. */
+      const expiredAmount = -(oldMonthlyUsed + oldMonthlyUnused);
       await recordCreditTransaction(payment.user_id, "monthly_expiry",
-        -oldTotalBalance,
+        expiredAmount,
         newTotalBalance,
         {
           planId: oldPlanId,
           periodStart: before?.current_period_end ? new Date(before.current_period_end).getTime() - 30 * 24 * 60 * 60 * 1000 : null,
           periodEnd: before?.current_period_end || null,
           paymentId: payment.id,
-          note: `Monthly credits expired: ${oldMonthlyUsed.toLocaleString()} used, ${oldMonthlyRemaining.toLocaleString()} unused (plan: ${oldPlan?.name || oldPlanId})`,
+          note: `Monthly credits expired: ${oldMonthlyUsed.toLocaleString()} used, ${oldMonthlyUnused.toLocaleString()} unused (plan: ${oldPlan?.name || oldPlanId}). Purchased credits preserved: ${Math.max(0, Number(before?.bonus_credits || 0) - Math.max(0, Number(before?.credits_used || 0) - oldMonthlyUsed)).toLocaleString()} remaining.`,
         }
       );
 

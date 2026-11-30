@@ -1037,4 +1037,47 @@ This receipt reflects the payment record held on your account. Refunds are proce
   }
 });
 
+/* Credit transaction history for the account owner. Shows monthly allocations,
+   expirations, purchased credit additions, and usage deductions. */
+router.get("/credit-transactions", requireAuth, async (req, res, next) => {
+  try {
+    const transactions = await query(
+      `select ct.*, p.name as plan_name, pay.reference as payment_reference,
+              ae.id as usage_event_id, ae.cost_usd, ae.credits as usage_credits,
+              cp.credits as purchased_credits, cp.price as purchased_price
+         from credit_transactions ct
+         left join plans p on p.id = ct.plan_id
+         left join payments pay on pay.id = ct.payment_id
+         left join ai_usage_events ae on ae.id = ct.usage_event_id
+         left join credit_purchases cp on cp.payment_id = ct.payment_id
+        where ct.user_id = $1
+        order by ct.created_at desc
+        limit 100`,
+      [req.user.id]
+    );
+
+    res.json({
+      transactions: transactions.map((row) => ({
+        id: row.id,
+        type: row.type,
+        credits: Number(row.credits),
+        balanceAfter: Number(row.balance_after),
+        planName: row.plan_name || row.plan_id || "",
+        periodStart: row.period_start || null,
+        periodEnd: row.period_end || null,
+        paymentReference: row.payment_reference || null,
+        usageEventId: row.usage_event_id || null,
+        usageCostUsd: row.cost_usd != null ? Number(row.cost_usd) : null,
+        usageCredits: row.usage_credits != null ? Number(row.usage_credits) : null,
+        purchasedCredits: row.purchased_credits != null ? Number(row.purchased_credits) : null,
+        purchasedPrice: row.purchased_price != null ? Number(row.purchased_price) : null,
+        note: row.note || "",
+        createdAt: row.created_at,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

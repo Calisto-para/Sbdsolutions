@@ -65,14 +65,16 @@ const newUser = async (email) =>
 
 const sub = (user) => one("select * from subscriptions where user_id = $1", [user.id]);
 
-const setupSub = async (userId, planId, creditsUsed = 0, bonusCredits = 0, periodEnd = null) => {
+const setupSub = async (userId, planId, creditsUsed = 0, bonusCredits = 0, periodEnd = null, monthlyCreditsUsed = null) => {
   const period = periodEnd || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  // When monthlyCreditsUsed is not specified, use creditsUsed (all usage is monthly).
+  const mcu = monthlyCreditsUsed != null ? monthlyCreditsUsed : creditsUsed;
   await query(
-    `insert into subscriptions (user_id, plan_id, status, credits_used, bonus_credits, current_period_end)
-     values ($1, $2, 'active', $3, $4, $5)
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, $2, 'active', $3, $4, $5, $6)
      on conflict (user_id) do update
-       set plan_id = $2, credits_used = $3, bonus_credits = $4, current_period_end = $5, status = 'active', updated_at = now()`,
-    [userId, planId, creditsUsed, bonusCredits, period]
+       set plan_id = $2, credits_used = $3, monthly_credits_used = $4, bonus_credits = $5, current_period_end = $6, status = 'active', updated_at = now()`,
+    [userId, planId, creditsUsed, mcu, bonusCredits, period]
   );
 };
 
@@ -82,6 +84,7 @@ await testAsync("A — Full monthly usage: 10,000 used, renewal gives 10,000 new
   await setupSub(alice.id, "professional", 10000, 0);
   const before = await sub(alice);
   near(Number(before.credits_used), 10000, "starting balance");
+  near(Number(before.monthly_credits_used), 10000, "monthly_credits_used tracks monthly usage");
 
   const payment = await one(
     `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
@@ -93,12 +96,13 @@ await testAsync("A — Full monthly usage: 10,000 used, renewal gives 10,000 new
   await activatePayment(payment, { method: "flutterwave" });
 
   const after = await sub(alice);
-  near(Number(after.credits_used), 0, "credits_used reset to 0");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset to 0");
+  near(Number(after.credits_used), 0, "credits_used reset to 0 (all was monthly)");
   near(Number(after.bonus_credits), 0, "no purchased credits");
   assert(after.plan_id === "professional", "plan is professional");
   const breakdown = creditBreakdown(
     { credit_limit: 10000 },
-    { credits_used: Number(after.credits_used), bonus_credits: Number(after.bonus_credits) }
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
   );
   near(breakdown.monthlyRemaining, 10000, "new monthly allowance is exactly 10,000");
   near(breakdown.remaining, 10000, "total remaining is 10,000");
@@ -110,6 +114,7 @@ await testAsync("B — Partial monthly usage: 4,000 used, renewal gives 10,000 n
   await setupSub(alice.id, "professional", 4000, 0);
   const before = await sub(alice);
   near(Number(before.credits_used), 4000, "starting balance");
+  near(Number(before.monthly_credits_used), 4000, "monthly_credits_used tracks monthly usage");
 
   const payment = await one(
     `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
@@ -121,10 +126,11 @@ await testAsync("B — Partial monthly usage: 4,000 used, renewal gives 10,000 n
   await activatePayment(payment, { method: "flutterwave" });
 
   const after = await sub(alice);
-  near(Number(after.credits_used), 0, "credits_used reset to 0");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset to 0");
+  near(Number(after.credits_used), 0, "credits_used reset to 0 (all was monthly)");
   const breakdown = creditBreakdown(
     { credit_limit: 10000 },
-    { credits_used: Number(after.credits_used), bonus_credits: Number(after.bonus_credits) }
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
   );
   near(breakdown.monthlyRemaining, 10000, "new monthly allowance is exactly 10,000");
   near(breakdown.remaining, 10000, "total remaining is 10,000 (not 16,000)");
@@ -164,6 +170,7 @@ await testAsync("D — Purchased credits preserved: 6,000 + 2,000 → 10,000 + 2
   await setupSub(alice.id, "professional", 6000, 2000);
   const before = await sub(alice);
   near(Number(before.credits_used), 6000, "monthly used");
+  near(Number(before.monthly_credits_used), 6000, "monthly_credits_used tracks monthly usage");
   near(Number(before.bonus_credits), 2000, "purchased balance");
 
   const payment = await one(
@@ -176,11 +183,12 @@ await testAsync("D — Purchased credits preserved: 6,000 + 2,000 → 10,000 + 2
   await activatePayment(payment, { method: "flutterwave" });
 
   const after = await sub(alice);
-  near(Number(after.credits_used), 0, "monthly credits reset");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset");
+  near(Number(after.credits_used), 0, "credits_used reset (all was monthly)");
   near(Number(after.bonus_credits), 2000, "purchased credits preserved");
   const breakdown = creditBreakdown(
     { credit_limit: 10000 },
-    { credits_used: Number(after.credits_used), bonus_credits: Number(after.bonus_credits) }
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
   );
   near(breakdown.monthlyRemaining, 10000, "new monthly allowance");
   near(breakdown.purchasedRemaining, 2000, "purchased credits remain");
@@ -252,7 +260,8 @@ await testAsync("G — Duplicate webhook: only one allocation", async () => {
   const result1 = await activatePayment(payment, { method: "flutterwave" });
   assert(result1.status === "paid", "first activation succeeds");
   const afterFirst = await sub(alice);
-  near(Number(afterFirst.credits_used), 0, "first activation resets credits");
+  near(Number(afterFirst.monthly_credits_used), 0, "first activation resets monthly credits");
+  near(Number(afterFirst.credits_used), 0, "credits_used reset (all was monthly)");
 
   /* Try to activate again with the same payment object — should be idempotent.
      The activatePayment function checks payment.status === 'paid' and returns early.
@@ -261,7 +270,8 @@ await testAsync("G — Duplicate webhook: only one allocation", async () => {
   assert(again.status === "paid", "second call returns the already-paid invoice");
 
   const afterSecond = await sub(alice);
-  near(Number(afterSecond.credits_used), 0, "credits still 0 — no double allocation");
+  near(Number(afterSecond.monthly_credits_used), 0, "monthly credits still 0 — no double allocation");
+  near(Number(afterSecond.credits_used), 0, "credits_used still 0 — no double allocation");
   near(Number(afterSecond.bonus_credits), 500, "purchased credits still 500");
 
   /* Check that only one credit_transaction of type monthly_allocation exists */
@@ -293,7 +303,8 @@ await testAsync("H — Concurrent renewal: only one credit allocation occurs", a
   assert(result2.status === "paid", "second returns already-paid");
 
   const subRow = await sub(alice);
-  near(Number(subRow.credits_used), 0, "credits reset exactly once");
+  near(Number(subRow.monthly_credits_used), 0, "monthly credits reset exactly once");
+  near(Number(subRow.credits_used), 0, "credits_used reset exactly once (all was monthly)");
 
   const allocations = await query(
     "select count(*)::int as count from credit_transactions where user_id = $1 and type = 'monthly_allocation'",
@@ -343,6 +354,232 @@ await testAsync("I — Different plans: correct allowances for Starter, Professi
     near(breakdown.monthlyRemaining, plan.allowance, `${plan.id} gets ${plan.allowance} credits`);
     assert(breakdown.monthlyRemaining === plan.allowance, `${plan.id}: expected ${plan.allowance}, got ${breakdown.monthlyRemaining}`);
   }
+});
+
+/* ── Test K: Monthly AND purchased credits both consumed (mandatory) ── */
+await testAsync("K — Monthly and purchased credits both consumed: 10,000 + 2,000 with 500 purchased used → 10,000 + 1,500", async () => {
+  const alice = await newUser("alice-both.test");
+  // Simulate: 10,000 monthly used, 500 purchased used, 2,000 purchased total
+  // credits_used = 10,500 (10,000 monthly + 500 purchased), bonus_credits = 2,000
+  await setupSub(alice.id, "professional", 10500, 2000, null, 10000);
+  const before = await sub(alice);
+  near(Number(before.credits_used), 10500, "combined usage: 10,000 monthly + 500 purchased");
+  near(Number(before.monthly_credits_used), 10000, "monthly_credits_used = 10,000");
+  near(Number(before.bonus_credits), 2000, "purchased balance");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-RENEW-BOTH') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // After renewal: monthly_credits_used = 0, credits_used = 10500 - 10000 = 500
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset to 0");
+  near(Number(after.credits_used), 500, "credits_used = 500 (purchased consumption preserved)");
+  near(Number(after.bonus_credits), 2000, "purchased credits balance unchanged");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 10000, "new monthly allowance is exactly 10,000");
+  near(breakdown.purchasedRemaining, 1500, "purchased remaining is 1,500 (2,000 - 500)");
+  near(breakdown.remaining, 11500, "total remaining is 11,500 (10,000 + 1,500)");
+  assert(breakdown.purchasedRemaining === 1500, `purchased remaining must be 1,500, not ${breakdown.purchasedRemaining}`);
+  assert(breakdown.remaining === 11500, `total must be 11,500, not ${breakdown.remaining}`);
+});
+
+/* ── Test L: Purchased credits partially consumed, monthly partially used ── */
+await testAsync("L — Purchased credits partially consumed: 3,000 monthly + 1,000 purchased used, 5,000 purchased → 10,000 + 4,000", async () => {
+  const alice = await newUser("alice-partial-purchased.test");
+  // 3,000 monthly used, 1,000 purchased used, 5,000 purchased total
+  await setupSub(alice.id, "professional", 4000, 5000, null, 3000);
+  const before = await sub(alice);
+  near(Number(before.credits_used), 4000, "combined usage: 3,000 monthly + 1,000 purchased");
+  near(Number(before.monthly_credits_used), 3000, "monthly_credits_used = 3,000");
+  near(Number(before.bonus_credits), 5000, "purchased balance");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-RENEW-PARTIAL-PURCHASED') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset to 0");
+  near(Number(after.credits_used), 1000, "credits_used = 1,000 (purchased consumption preserved)");
+  near(Number(after.bonus_credits), 5000, "purchased credits balance unchanged");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 10000, "new monthly allowance is exactly 10,000");
+  near(breakdown.purchasedRemaining, 4000, "purchased remaining is 4,000 (5,000 - 1,000)");
+  near(breakdown.remaining, 14000, "total remaining is 14,000 (10,000 + 4,000)");
+});
+
+/* ── Test M: Multiple renewals preserve purchased credits ── */
+await testAsync("M — Multiple renewals: purchased credits never restored, monthly resets each time", async () => {
+  const alice = await newUser("alice-multi.test");
+  // Start with 5,000 monthly used and 1,000 purchased used (out of 2,000 purchased)
+  await setupSub(alice.id, "professional", 6000, 2000, null, 5000);
+
+  // First renewal
+  let payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-RENEW-MULTI-1') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+  let after1 = await sub(alice);
+  near(Number(after1.monthly_credits_used), 0, "first renewal: monthly reset");
+  near(Number(after1.credits_used), 1000, "first renewal: purchased consumption preserved (1,000)");
+  near(Number(after1.bonus_credits), 2000, "first renewal: purchased balance unchanged");
+
+  // Use more credits: 8,000 monthly + 500 purchased = 8,500 combined
+  // Simulate via direct update since we can't call chargeAiUsage easily here
+  await query(
+    `update subscriptions set credits_used = $2, monthly_credits_used = $3, updated_at = now() where user_id = $1`,
+    [alice.id, 8500, 8000]
+  );
+
+  // Second renewal
+  payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-RENEW-MULTI-2') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+  let after2 = await sub(alice);
+  near(Number(after2.monthly_credits_used), 0, "second renewal: monthly reset");
+  near(Number(after2.credits_used), 500, "second renewal: purchased consumption preserved (500)");
+  near(Number(after2.bonus_credits), 2000, "second renewal: purchased balance unchanged");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after2.credits_used), monthly_credits_used: Number(after2.monthly_credits_used), bonus_credits: Number(after2.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 10000, "new monthly allowance");
+  near(breakdown.purchasedRemaining, 1500, "purchased remaining: 2,000 - 500 = 1,500");
+  near(breakdown.remaining, 11500, "total remaining: 10,000 + 1,500 = 11,500");
+
+  // Verify only 2 monthly_allocation transactions
+  const allocations = await query(
+    "select count(*)::int as count from credit_transactions where user_id = $1 and type = 'monthly_allocation'",
+    [alice.id]
+  );
+  assert(allocations[0].count === 2, `expected 2 allocations, got ${allocations[0].count}`);
+});
+
+/* ── Test N: Concurrent deductions — monthly consumed first, then purchased ── */
+await testAsync("N — Concurrent deductions: monthly credits consumed first, purchased only when required", async () => {
+  const alice = await newUser("alice-concurrent-deduct.test");
+  // 10,000 monthly allowance (professional), 2,000 purchased credits
+  await setupSub(alice.id, "professional", 0, 2000);
+
+  const { recordAiCost } = await import("../server/ai.js");
+  const { costInDollars, creditsFor } = await import("../server/plans.js");
+  const { openaiPrices } = await import("../server/env.js");
+
+  // First, consume 3,000 monthly credits worth of usage.
+  // Craft usage that costs exactly $3.00 at the verified prices.
+  // $3.00 => 3,000 credits
+  const dollars1 = 3.0;
+  const usage1 = {
+    prompt_tokens: Math.round((dollars1 * 0.4 / openaiPrices.inputPricePerM) * 1_000_000),
+    completion_tokens: Math.round((dollars1 * 0.6 / openaiPrices.outputPricePerM) * 1_000_000),
+  };
+  const actualCost1 = costInDollars(usage1, openaiPrices);
+  const credits1 = creditsFor(actualCost1);
+
+  const result1 = await recordAiCost(alice.id, usage1, { key: "heavy-1", source: "test" });
+  assert(result1.charged, "first heavy usage charged");
+  const sub1 = await sub(alice);
+  near(Number(sub1.monthly_credits_used), credits1, `monthly credits consumed: ~${credits1}`);
+  near(Number(sub1.credits_used), credits1, "total credits consumed equals monthly");
+  near(Number(sub1.bonus_credits), 2000, "purchased credits untouched");
+
+  // Now consume enough to exhaust monthly (remaining ~7,000) and eat into purchased.
+  // Need: 7,000 monthly + 2,000 purchased = 9,000 more credits = $9.00
+  const dollars2 = 9.0;
+  const usage2 = {
+    prompt_tokens: Math.round((dollars2 * 0.4 / openaiPrices.inputPricePerM) * 1_000_000),
+    completion_tokens: Math.round((dollars2 * 0.6 / openaiPrices.outputPricePerM) * 1_000_000),
+  };
+  const actualCost2 = costInDollars(usage2, openaiPrices);
+  const credits2 = creditsFor(actualCost2);
+
+  const result2 = await recordAiCost(alice.id, usage2, { key: "heavy-2", source: "test" });
+  assert(result2.charged, "second heavy usage charged");
+  const sub2 = await sub(alice);
+  // Monthly should be capped at 10,000
+  near(Number(sub2.monthly_credits_used), 10000, "monthly credits capped at 10,000 allowance");
+  // Total should be 10,000 + credits2 - (credits2 - 7000) capped = 12,000
+  const expectedTotal = Math.min(12000, credits1 + credits2);
+  near(Number(sub2.credits_used), expectedTotal, "total credits = monthly + purchased consumption");
+  near(Number(sub2.bonus_credits), 2000, "purchased credits balance unchanged");
+
+  // Verify credit breakdown
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(sub2.credits_used), monthly_credits_used: Number(sub2.monthly_credits_used), bonus_credits: Number(sub2.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 0, "monthly credits exhausted");
+  near(breakdown.purchasedRemaining, Math.max(0, 2000 - (expectedTotal - 10000)), "purchased remaining after deductions");
+  near(breakdown.remaining, Math.max(0, 12000 - expectedTotal), "total remaining");
+});
+
+
+/* ── Test O: Credit transaction audit trail visible ── */
+await testAsync("O — Credit transaction audit trail records all movements", async () => {
+  const alice = await newUser("alice-audit.test");
+  await setupSub(alice.id, "professional", 0, 0);
+
+  // Renew to get allocation
+  let payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-RENEW-AUDIT-1') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  // Add purchased credits
+  payment = await one(
+    `insert into payments (user_id, plan_id, kind, credit_amount, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'credits', 1000, 10, 'USD', 'USD', 10, 'pending', 'flutterwave',
+             'SBD-PURCHASE-AUDIT') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const transactions = await query(
+    "select type, credits, balance_after, note from credit_transactions where user_id = $1 order by created_at",
+    [alice.id]
+  );
+
+  const allocation = transactions.find(t => t.type === "monthly_allocation");
+  const purchasedAdd = transactions.find(t => t.type === "purchased_add");
+
+  assert(allocation !== undefined, "monthly_allocation transaction exists");
+  near(Number(allocation.credits), 10000, "allocation amount is 10,000");
+
+  assert(purchasedAdd !== undefined, "purchased_add transaction exists");
+  near(Number(purchasedAdd.credits), 1000, "purchased addition amount is 1,000");
 });
 
 /* ── Test J: Usage history preserved ── */

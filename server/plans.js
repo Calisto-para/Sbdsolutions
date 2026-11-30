@@ -51,12 +51,14 @@ export async function resetCreditUsage(userId) {
 }
 
 /* Credit deduction order: the monthly plan credits are consumed first, then
-   purchased credits. `credits_used` is the single combined counter, so the two
-   balances are derived from it rather than stored twice (which is what would
-   let the figures drift apart). */
+   purchased credits. `monthly_credits_used` tracks monthly consumption
+   separately, so the breakdown does not depend on the combined counter and
+   survives renewal without losing purchased-credit consumption history.
+   `credits_used` remains the combined total for backward compatibility. */
 export function creditBreakdown(plan, subscription) {
   const purchased = Math.max(0, Number(subscription?.bonus_credits || 0));
   const used = Math.max(0, Number(subscription?.credits_used || 0));
+  const monthlyUsed = Math.max(0, Number(subscription?.monthly_credits_used || 0));
   const unlimited = Boolean(plan?.unlimited_credits);
   const planAllowance = unlimited
     ? null
@@ -73,15 +75,15 @@ export function creditBreakdown(plan, subscription) {
       remaining: null,
     };
   }
-  const monthlyUsed = Math.min(used, planAllowance);
-  const purchasedUsed = Math.max(0, used - planAllowance);
+  const effectiveMonthlyUsed = Math.min(monthlyUsed, planAllowance);
+  const purchasedUsed = Math.max(0, used - effectiveMonthlyUsed);
   return {
     planAllowance,
     purchased,
     used,
-    monthlyUsed,
+    monthlyUsed: effectiveMonthlyUsed,
     purchasedUsed,
-    monthlyRemaining: Math.max(0, planAllowance - monthlyUsed),
+    monthlyRemaining: Math.max(0, planAllowance - effectiveMonthlyUsed),
     purchasedRemaining: Math.max(0, purchased - purchasedUsed),
     remaining: Math.max(0, planAllowance + purchased - used),
   };
@@ -215,14 +217,26 @@ export function costInDollars(usage, prices) {
 
 /* Add one completed request's real cost to the account in a single UPDATE, so
    concurrent requests cannot lose an increment or push a balance past its
-   limit. `least()` clamps at the plan allowance/cap: a customer can reach
-   exactly their limit, never exceed it, and can never go negative. */
+   limit. Monthly plan credits are consumed first; purchased credits are
+   consumed only once monthly credits are exhausted.
+
+   `monthly_credits_used` tracks monthly consumption separately so renewal
+   can reset only the monthly counter without losing purchased-credit
+   consumption history. `credits_used` remains the combined total for
+   backward compatibility with existing balance checks.
+
+   `least()` clamps at the combined allowance: a customer can reach exactly
+   their limit, never exceed it, and can never go negative. */
 export async function chargeAiUsage(userId, dollars) {
   if (!Number.isFinite(dollars) || dollars <= 0) return null;
   const credits = creditsFor(dollars);
   return one(
     `update subscriptions s
-        set credits_used = least(
+        set monthly_credits_used = least(
+              coalesce(p.credit_limit, 1e18),
+              coalesce(s.monthly_credits_used, 0) + least($2::numeric, greatest(0, coalesce(p.credit_limit, 1e18) - coalesce(s.monthly_credits_used, 0)))
+            ),
+            credits_used = least(
               coalesce(p.credit_limit, 1e18) + greatest(0, coalesce(s.bonus_credits, 0)),
               coalesce(s.credits_used, 0) + $2::numeric
             ),
@@ -230,7 +244,7 @@ export async function chargeAiUsage(userId, dollars) {
             updated_at = now()
        from plans p
       where s.user_id = $1 and p.id = s.plan_id
-      returning s.credits_used, s.spending_used, s.bonus_credits,
+      returning s.credits_used, s.spending_used, s.bonus_credits, s.monthly_credits_used,
                 p.credit_limit, p.underlying_cost, p.custom`,
     [userId, credits, dollars]
   );

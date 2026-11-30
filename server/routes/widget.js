@@ -5,6 +5,7 @@ import { query, one } from "../db.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
 import { requireActiveAiAccount } from "../plans.js";
+import { isAiServiceAvailable } from "../cancellation.js";
 import { env } from "../env.js";
 import {
   sendChatLeadAcknowledgementEmail,
@@ -95,6 +96,24 @@ const publicShape = (row) => ({
   active: Boolean(row.is_active),
 });
 
+/**
+ * Website AI availability for the public widget configuration.
+ *
+ * `paused` represents whether the business's Website AI subscription is
+ * currently usable, *not* whether the assistant has been manually switched off.
+ * A manually inactive assistant still returns `paused: false` here when its
+ * Website AI subscription is active, because the widget's "paused" state is
+ * about AI service availability, not the assistant's on/off switch.
+ *
+ * The backend still enforces subscription restrictions at the chat endpoint
+ * via `requireActiveAiAccount()`; this is only the public availability signal
+ * the widget uses to decide how to render on initial load.
+ */
+async function websiteAiAvailable(assistant) {
+  if (!assistant || !assistant.user_id) return false;
+  return (await isAiServiceAvailable(assistant.user_id, "website_ai")) === true;
+}
+
 async function assistantByKey(key) {
   if (!/^[a-z0-9]{16,64}$/i.test(String(key || ""))) return null;
   return one(
@@ -110,8 +129,13 @@ router.get("/:key", async (req, res, next) => {
   try {
     const assistant = await assistantByKey(req.params.key);
     if (!assistant) return res.status(404).json({ error: "This chat is not available." });
+
+    const assistantConfig = publicShape(assistant);
+    const aiAvailable = await websiteAiAvailable(assistant);
+
     res.json({
-      assistant: publicShape(assistant),
+      assistant: assistantConfig,
+      paused: aiAvailable ? false : true,
       ...(assistant.is_active ? {} : { message: "This chat is paused right now." }),
     });
   } catch (error) {

@@ -22,6 +22,7 @@
 
   var open = false;
   var config = null;
+  var paused = false;
   var polling = null;
   var attached = false;
 
@@ -561,13 +562,15 @@
     historyButton.style.display = state.history.length ? "inline-flex" : "none";
     historyButton.textContent = "Previous chats (" + state.history.length + ")";
 
-    input.disabled = isLocked() || state.busy;
-    send.disabled = isLocked() || state.busy;
-    input.placeholder = state.viewing
-      ? "Viewing a previous conversation"
-      : isEnded()
-        ? "This chat has ended — start a new chat"
-        : "Type your message…";
+    input.disabled = isLocked() || state.busy || paused;
+    send.disabled = isLocked() || state.busy || paused;
+    input.placeholder = paused
+      ? "This assistant is temporarily unavailable"
+      : state.viewing
+        ? "Viewing a previous conversation"
+        : isEnded()
+          ? "This chat has ended — start a new chat"
+          : "Type your message…";
     send.textContent = state.busy ? "Sending…" : "Send";
   }
 
@@ -630,12 +633,17 @@
     if (showJoined) {
       addNote("A representative joined the chat. Replies now come from our team.", "sbdw-banner sbdw-banner--team");
     }
+    if (!state.viewing && paused && !isEnded()) {
+      addNote("This AI assistant is temporarily unavailable.", "sbdw-banner sbdw-banner--team");
+    }
     if (!state.viewing && isEnded()) {
       addNote("This conversation has been resolved.", "sbdw-banner sbdw-banner--resolved");
     }
 
     if (!items.length && !isEnded()) {
-      addMessage({ role: "assistant", author: "ai", content: config.welcomeMessage });
+      if (!paused) {
+        addMessage({ role: "assistant", author: "ai", content: config.welcomeMessage });
+      }
     } else {
       items.forEach(addMessage);
     }
@@ -1001,7 +1009,7 @@
       loadHistory();
       render();
     }
-    input.focus();
+    if (!paused) input.focus();
   }
 
   function hidePanel() {
@@ -1106,7 +1114,7 @@
   /* Every send uses one client id for the lifetime of that message, including
      retries, so the server can recognise a repeat and answer it once. */
   function sendMessage(text, clientId) {
-    if (!text || state.busy || isLocked()) return;
+    if (!text || state.busy || isLocked() || paused) return;
     var messageId = clientId || newId();
     state.busy = true;
     state.pending = null;
@@ -1359,6 +1367,7 @@
 
   form.addEventListener("submit", function (event) {
     event.preventDefault();
+    if (paused) return;
     var message = input.value.trim();
     if (!message) return;
     input.value = "";
@@ -1467,6 +1476,7 @@
       .then(function (data) {
         if (!data || !data.assistant || !data.assistant.active) return;
         config = data.assistant;
+        paused = data && data.paused === true;
         mount();
       })
       .catch(function () {

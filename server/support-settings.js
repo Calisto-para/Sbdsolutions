@@ -14,6 +14,10 @@ export const AVAILABILITY = ["available", "temporarily_unavailable", "unavailabl
 export const DEFAULT_SUPPORT_SETTINGS = {
   availability: "available",
   expectedWaitMinutes: 5,
+  /* Opening hours are opt-in. A business that never turned the weekly schedule
+     on stays reachable whenever its manual switch says it is available, so the
+     default hours can never silently hide the visitor countdown. */
+  scheduleEnabled: false,
   scheduleOpen: "09:00",
   scheduleClose: "17:00",
   availableDays: [1, 2, 3, 4, 5],
@@ -59,18 +63,19 @@ export function shapeSettings(row) {
      spreading the defaults over the row would hide the saved wait behind the
      default 5. */
   const saved = row || {};
-  const hasRow = Boolean(saved.user_id || saved.updated_at);
+  const scheduleEnabled = Boolean(saved.schedule_enabled);
   return {
     availability: AVAILABILITY.includes(saved.availability) ? saved.availability : "available",
     expectedWaitMinutes: clamp(Number(saved.expected_wait_minutes ?? 5) || 5, 1, MAX_WAIT_MINUTES),
+    scheduleEnabled,
     scheduleOpen: asTime(saved.schedule_open, DEFAULT_SUPPORT_SETTINGS.scheduleOpen),
     scheduleClose: asTime(saved.schedule_close, DEFAULT_SUPPORT_SETTINGS.scheduleClose),
     availableDays: saved.available_days ? asDays(saved.available_days) : [...DEFAULT_SUPPORT_SETTINGS.availableDays],
     timezone: asTimezone(saved.timezone),
     maxWaiting: clamp(Number(saved.max_waiting ?? 0) || 0, 0, 500),
-    /* A business that has never saved a schedule is always open according to
-       its manual switch. Otherwise the weekly schedule is enforced. */
-    scheduleEnforced: hasRow,
+    /* The weekly schedule only applies when the business turned it on. Saving
+       settings no longer switches it on behind their back. */
+    scheduleEnforced: scheduleEnabled,
     updatedAt: saved.updated_at || null,
   };
 }
@@ -84,7 +89,10 @@ export async function getSupportSettings(userId) {
 export async function saveSupportSettings(userId, patch = {}) {
   const current = await getSupportSettings(userId);
   const next = {
-    availability: AVAILABILITY.includes(patch.availability) ? patch.availability : current.availability,
+    availability:
+      AVAILABILITY.includes(patch.availability) ? patch.availability : current.availability,
+    scheduleEnabled:
+      patch.scheduleEnabled === undefined ? Boolean(current.scheduleEnabled) : Boolean(patch.scheduleEnabled),
     expectedWaitMinutes:
       patch.expectedWaitMinutes === undefined
         ? current.expectedWaitMinutes
@@ -100,12 +108,13 @@ export async function saveSupportSettings(userId, patch = {}) {
   };
   const row = await one(
     `insert into support_settings
-       (user_id, availability, expected_wait_minutes, schedule_open, schedule_close,
+       (user_id, availability, expected_wait_minutes, schedule_enabled, schedule_open, schedule_close,
         available_days, timezone, max_waiting, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, now())
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
      on conflict (user_id) do update
        set availability = excluded.availability,
            expected_wait_minutes = excluded.expected_wait_minutes,
+           schedule_enabled = excluded.schedule_enabled,
            schedule_open = excluded.schedule_open,
            schedule_close = excluded.schedule_close,
            available_days = excluded.available_days,
@@ -117,6 +126,7 @@ export async function saveSupportSettings(userId, patch = {}) {
       userId,
       next.availability,
       next.expectedWaitMinutes,
+      next.scheduleEnabled,
       next.scheduleOpen,
       next.scheduleClose,
       next.availableDays.join(","),

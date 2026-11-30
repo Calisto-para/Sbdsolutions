@@ -687,6 +687,7 @@ create table if not exists support_settings (
   user_id uuid primary key references users(id) on delete cascade,
   availability text not null default 'available',
   expected_wait_minutes integer not null default 5,
+  schedule_enabled boolean not null default false,
   schedule_open text not null default '09:00',
   schedule_close text not null default '17:00',
   available_days text not null default '1,2,3,4,5',
@@ -708,6 +709,12 @@ alter table conversations add column if not exists human_contact_at timestamptz;
 alter table conversations add column if not exists human_contact jsonb not null default '{}'::jsonb;
 create index if not exists conversations_support_queue_idx
   on conversations (user_id, status, human_expires_at);
+
+/* Opening hours became opt-in after settings saved the default 09:00-17:00
+   window silently closed the queue outside business hours. Existing rows keep
+   their saved values but start with the schedule off, so the manual
+   availability switch and its waiting countdown work again. */
+alter table support_settings add column if not exists schedule_enabled boolean not null default false;
 
 /* Every push attempt is recorded, so an intermittent delivery can be traced
    instead of guessed at. queued -> accepted (FCM took it) / failed / invalid. */

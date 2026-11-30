@@ -36,6 +36,9 @@ const DAYS = [
 const empty = {
   availability: "available",
   expectedWaitMinutes: 5,
+  /* Off by default: opening hours are opt-in, so saving this page can never
+     close the queue (and hide the visitor countdown) by accident. */
+  scheduleEnabled: false,
   scheduleOpen: "09:00",
   scheduleClose: "17:00",
   availableDays: [1, 2, 3, 4, 5],
@@ -50,6 +53,7 @@ const dayNames = (days) =>
 export default function HumanSupport() {
   const [form, setForm] = useState(empty);
   const [saved, setSaved] = useState(empty);
+  const [effective, setEffective] = useState(null);
   const [waiting, setWaiting] = useState(0);
   const [customWait, setCustomWait] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +71,7 @@ export default function HumanSupport() {
     api("/live/support-settings")
       .then((data) => {
         apply(data.settings || empty);
+        setEffective(data.effective || null);
         setWaiting(data.waiting || 0);
       })
       .catch((err) => setError(err.message));
@@ -92,6 +97,7 @@ export default function HumanSupport() {
         body: {
           availability: form.availability,
           expectedWaitMinutes: Math.max(1, Math.min(180, Number(form.expectedWaitMinutes) || 5)),
+          scheduleEnabled: Boolean(form.scheduleEnabled),
           scheduleOpen: form.scheduleOpen,
           scheduleClose: form.scheduleClose,
           availableDays: form.availableDays,
@@ -101,6 +107,12 @@ export default function HumanSupport() {
       });
       apply(result.settings);
       setNotice(result.message || "Human support settings saved.");
+      api("/live/support-settings")
+        .then((data) => {
+          setEffective(data.effective || null);
+          setWaiting(data.waiting || 0);
+        })
+        .catch(() => {});
     } catch (err) {
       setError(err.message);
     } finally {
@@ -135,12 +147,12 @@ export default function HumanSupport() {
           <div>
             <span>Schedule</span>
             <strong>
-              {saved.scheduleOpen}–{saved.scheduleClose}
+              {saved.scheduleEnabled ? `${saved.scheduleOpen}–${saved.scheduleClose}` : "Not used — always available"}
             </strong>
           </div>
           <div>
             <span>Days</span>
-            <strong>{dayNames(saved.availableDays || [])}</strong>
+            <strong>{saved.scheduleEnabled ? dayNames(saved.availableDays || []) : "Every day"}</strong>
           </div>
           <div>
             <span>Time zone</span>
@@ -154,7 +166,27 @@ export default function HumanSupport() {
             <span>Waiting now</span>
             <strong>{waiting}</strong>
           </div>
+          <div>
+            <span>Visitors get now</span>
+            <strong>
+              {effective
+                ? effective.state === "available"
+                  ? "Countdown"
+                  : effective.state === "temporarily_unavailable"
+                    ? "Countdown (delayed team)"
+                    : "Contact details only"
+                : "—"}
+            </strong>
+          </div>
         </div>
+
+        {effective && form.availability === "available" && effective.state === "unavailable" ? (
+          <div className="form-alert form-alert--error">
+            Your saved opening hours are closed right now, so visitors are asked for contact details and see no
+            countdown even though availability is “Available”. Turn off “Use my weekly schedule” below or widen the
+            hours.
+          </div>
+        ) : null}
 
         <form className="dash-stack" onSubmit={save}>
           <div className="support-grid">
@@ -184,11 +216,21 @@ export default function HumanSupport() {
             </label>
             <label>
               Opening time
-              <input type="time" value={form.scheduleOpen} onChange={(event) => set({ scheduleOpen: event.target.value })} />
+              <input
+                type="time"
+                value={form.scheduleOpen}
+                disabled={!form.scheduleEnabled}
+                onChange={(event) => set({ scheduleOpen: event.target.value })}
+              />
             </label>
             <label>
               Closing time
-              <input type="time" value={form.scheduleClose} onChange={(event) => set({ scheduleClose: event.target.value })} />
+              <input
+                type="time"
+                value={form.scheduleClose}
+                disabled={!form.scheduleEnabled}
+                onChange={(event) => set({ scheduleClose: event.target.value })}
+              />
             </label>
             <label>
               Time zone
@@ -236,7 +278,22 @@ export default function HumanSupport() {
             </div>
           </div>
 
-          <fieldset className="support-days">
+          <label className="support-toggle">
+            <input
+              type="checkbox"
+              checked={Boolean(form.scheduleEnabled)}
+              onChange={(event) => set({ scheduleEnabled: event.target.checked })}
+            />
+            <span>
+              <strong>Use my weekly schedule</strong>
+              <small>
+                Off means visitors can request a person and see the countdown whenever availability is
+                “Available”. On means requests outside these hours are asked for contact details instead.
+              </small>
+            </span>
+          </label>
+
+          <fieldset className="support-days" disabled={!form.scheduleEnabled}>
             <legend>Available days</legend>
             <div className="support-chip-row">
               {DAYS.map((day) => (

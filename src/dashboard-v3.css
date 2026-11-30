@@ -2797,6 +2797,43 @@
   flex-direction: column;
   gap: 6px;
 }
+.support-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #e3ebfa;
+  border-radius: 12px;
+  background: #fbfdff;
+  cursor: pointer;
+}
+.support-toggle input {
+  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.support-toggle > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.support-toggle strong {
+  font-size: 13px;
+  color: #0b1f3a;
+}
+.support-toggle small {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #5a6c88;
+}
+.support-grid input:disabled,
+.support-days:disabled .support-chip,
+.support-days:disabled legend {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .support-days {
   border: 1px solid #e3ebfa;
   border-radius: 12px;

@@ -194,6 +194,76 @@ try {
     }),
   });
   check("business saves human support settings", saved.status === 200 && saved.body.settings?.expectedWaitMinutes === 7, `HTTP ${saved.status}`);
+  check(
+    "opening hours stay opt-in after saving",
+    saved.body.settings?.scheduleEnabled === false,
+    `${saved.body.settings?.scheduleEnabled}`
+  );
+
+  /* Regression: saving settings used to enable the default 09:00-17:00 window
+     silently, so an "Available" business outside those hours returned no wait
+     time and the widget could not render a countdown. A closed window must only
+     apply when the business turned the schedule on. */
+  const pad = (value) => String(value).padStart(2, "0");
+  const nowUtc = new Date();
+  const closedOpen = `${pad((nowUtc.getUTCHours() + 2) % 24)}:00`;
+  const closedClose = `${pad((nowUtc.getUTCHours() + 3) % 24)}:00`;
+  const closedWindow = { scheduleOpen: closedOpen, scheduleClose: closedClose, timezone: "UTC", availableDays: [0, 1, 2, 3, 4, 5, 6] };
+
+  const scheduleOn = await ownerA("/api/live/support-settings", {
+    method: "PUT",
+    body: JSON.stringify({ ...closedWindow, availability: "available", scheduleEnabled: true }),
+  });
+  check(
+    "an enabled schedule closes the queue outside its hours",
+    scheduleOn.body.settings?.scheduleEnabled === true,
+    `${scheduleOn.body.settings?.scheduleEnabled}`
+  );
+  const effectiveOn = await ownerA("/api/live/support-settings");
+  check(
+    "owner sees why visitors would get no countdown",
+    effectiveOn.body.effective?.state === "unavailable" && effectiveOn.body.effective?.reason === "schedule",
+    `${effectiveOn.body.effective?.state}/${effectiveOn.body.effective?.reason}`
+  );
+
+  const scheduleOff = await ownerA("/api/live/support-settings", {
+    method: "PUT",
+    body: JSON.stringify({ ...closedWindow, availability: "available", scheduleEnabled: false }),
+  });
+  const effectiveOff = await ownerA("/api/live/support-settings");
+  check(
+    "the same saved hours are ignored once the schedule is off",
+    scheduleOff.status === 200 && effectiveOff.body.effective?.state === "available",
+    `${effectiveOff.body.effective?.state}`
+  );
+  const restored = await ownerA("/api/live/support-settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      availability: "available",
+      expectedWaitMinutes: 7,
+      scheduleEnabled: false,
+      scheduleOpen: "00:00",
+      scheduleClose: "23:59",
+      availableDays: [0, 1, 2, 3, 4, 5, 6],
+      timezone: "Africa/Lagos",
+      maxWaiting: 0,
+    }),
+  });
+  check("all-day availability restored for the visitor flow", restored.status === 200, `HTTP ${restored.status}`);
+
+  /* The countdown and the contact form live in the served widget asset, not in
+     the dashboard bundle, so the customer-facing script is checked directly. */
+  const widgetAsset = await fetch(`${BASE}/widget.js`).then((response) => response.text());
+  check(
+    "served widget contains the visible countdown",
+    widgetAsset.includes("sbdw-count") && widgetAsset.includes("Expected waiting time"),
+    `${widgetAsset.length} bytes`
+  );
+  check(
+    "served widget keeps the wait card inside the panel",
+    /\.sbdw-wait\{[^}]*max-height:calc\(100% - 168px\)/.test(widgetAsset),
+    "panel-fit css"
+  );
 
   const defaultsB = await ownerB("/api/live/support-settings");
   check(

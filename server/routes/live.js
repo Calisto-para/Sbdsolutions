@@ -16,6 +16,7 @@ import {
 } from "../livechat.js";
 import { subscribeOwner } from "../realtime.js";
 import {
+  availabilityNow,
   expireWaitingRequests,
   getSupportSettings,
   saveSupportSettings,
@@ -169,7 +170,15 @@ router.get("/conversations", async (req, res, next) => {
 router.get("/support-settings", async (req, res, next) => {
   try {
     const settings = await getSupportSettings(req.user.id);
-    res.json({ settings, waiting: await waitingCount(req.user.id), serverNow: new Date().toISOString() });
+    /* `effective` explains the state visitors get right now, so an owner can
+       never again see "Available" on this screen while the widget is closed by
+       an unnoticed schedule. */
+    res.json({
+      settings,
+      effective: availabilityNow(settings),
+      waiting: await waitingCount(req.user.id),
+      serverNow: new Date().toISOString(),
+    });
   } catch (error) {
     next(error);
   }
@@ -181,6 +190,7 @@ router.put("/support-settings", async (req, res, next) => {
       .object({
         availability: z.enum(["available", "temporarily_unavailable", "unavailable"]).optional(),
         expectedWaitMinutes: z.coerce.number().int().min(1).max(180).optional(),
+        scheduleEnabled: z.boolean().optional(),
         scheduleOpen: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
         scheduleClose: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
         availableDays: z.array(z.coerce.number().int().min(0).max(6)).max(7).optional(),

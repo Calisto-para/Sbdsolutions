@@ -125,7 +125,10 @@
     ".sbdw-bubble{width:56px;height:56px;border-radius:50%;border:0;cursor:pointer;box-shadow:0 10px 24px rgba(11,31,58,.24);display:flex;align-items:center;justify-content:center;transition:transform .15s ease}",
     ".sbdw-bubble:hover{transform:scale(1.05)}",
     ".sbdw-bubble svg{width:26px;height:26px}",
-    ".sbdw-panel{position:absolute;bottom:72px;width:340px;max-width:calc(100vw - 32px);height:500px;max-height:calc(100vh - 120px);background:#fff;border-radius:16px;box-shadow:0 18px 48px rgba(11,31,58,.22);display:flex;flex-direction:column;overflow:hidden}",
+    /* The panel keeps a comfortable chat height, but the waiting card sits
+       inside the same column: it must never be pushed below the panel edge
+       (where it was clipped) on a laptop or a phone. */
+    ".sbdw-panel{position:absolute;bottom:72px;width:340px;max-width:calc(100vw - 32px);height:min(560px,calc(100vh - 110px));background:#fff;border-radius:16px;box-shadow:0 18px 48px rgba(11,31,58,.22);display:flex;flex-direction:column;overflow:hidden}",
     ".sbdw-root--right .sbdw-panel{right:0}.sbdw-root--left .sbdw-panel{left:0}",
     ".sbdw-head{padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}",
     ".sbdw-title{font-weight:600;font-size:15px;margin:0}",
@@ -142,7 +145,7 @@
     ".sbdw-history-item{text-align:left;border:1px solid #e3ebfa;background:#fff;border-radius:9px;padding:7px 9px;font:inherit;font-size:12px;cursor:pointer;color:#0b1f3a}",
     ".sbdw-history-item:hover{border-color:#b9cdf0;background:#f5f9ff}",
     ".sbdw-history-item span{display:block;color:#5a6c88;font-size:11px}",
-    ".sbdw-log{flex:1;overflow-y:auto;padding:14px;background:#f5f8ff;display:flex;flex-direction:column;gap:10px}",
+    ".sbdw-log{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px;background:#f5f8ff;display:flex;flex-direction:column;gap:10px}",
     ".sbdw-msg{max-width:85%;padding:9px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}",
     ".sbdw-msg--ai{background:#fff;color:#0b1f3a;border:1px solid #e3ebfa;align-self:flex-start}",
     ".sbdw-msg--visitor{background:#0b5cff;color:#fff;align-self:flex-end}",
@@ -160,14 +163,15 @@
     ".sbdw-offline span{font-size:12px;color:#5a6c88}",
     ".sbdw-offline input,.sbdw-offline textarea{border:1px solid #cfdcf3;border-radius:8px;padding:7px 9px;font:inherit;resize:vertical}",
     ".sbdw-offline button{border:0;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer}",
-    ".sbdw-wait{display:none;flex-direction:column;gap:8px;padding:12px;border-top:1px solid #e6eefb;background:#f2f7ff}",
+    ".sbdw-wait{display:none;flex-direction:column;gap:6px;padding:12px;border-top:1px solid #e6eefb;background:#f2f7ff;flex:0 0 auto;min-height:0;max-height:calc(100% - 168px);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}",
     ".sbdw-wait.is-open{display:flex}",
     ".sbdw-wait h4{margin:0;font-size:14px;color:#0b1f3a}",
     ".sbdw-wait p{margin:0;font-size:12px;color:#40506b}",
-    ".sbdw-count{font-variant-numeric:tabular-nums;font-size:30px;font-weight:700;letter-spacing:.04em;color:#0b5cff;text-align:center;padding:2px 0}",
+    ".sbdw-wait-label{margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5a6c88;text-align:center}",
+    ".sbdw-count{font-variant-numeric:tabular-nums;font-size:30px;font-weight:700;letter-spacing:.04em;color:#0b5cff;text-align:center;padding:0 0 2px;line-height:1.2}",
     ".sbdw-wait form{display:flex;flex-direction:column;gap:6px}",
     ".sbdw-wait input,.sbdw-wait textarea{border:1px solid #cfdcf3;border-radius:8px;padding:7px 9px;font:inherit;resize:vertical;background:#fff}",
-    ".sbdw-wait button{border:0;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer;background:#0b5cff;color:#fff}",
+    ".sbdw-wait button{border:0;border-radius:8px;padding:9px;font:inherit;font-weight:600;cursor:pointer;background:#0b5cff;color:#fff}",
     ".sbdw-wait .sbdw-wait-link{background:none;color:#0b5cff;text-decoration:underline;font-weight:600;padding:2px}",
     ".sbdw-tool--human{border-color:#0b5cff}",
     ".sbdw-retry{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;background:#fff4f2;border:1px solid #f5c9c2;border-radius:9px;padding:8px 10px;align-self:stretch;font-size:12px;color:#8a2c1d}",
@@ -320,6 +324,7 @@
   var waitBox = el("div", "sbdw-wait");
   var wTitle = el("h4");
   var wText = el("p");
+  var wLabel = el("p", "sbdw-wait-label", "Expected waiting time");
   var wCount = el("div", "sbdw-count");
   var wHint = el("p");
   var wForm = el("form");
@@ -340,7 +345,7 @@
   });
   var wWait = el("button", "sbdw-wait-link", "Continue waiting");
   wWait.type = "button";
-  [wTitle, wText, wCount, wHint, wForm, wWait].forEach(function (node) {
+  [wTitle, wText, wLabel, wCount, wHint, wForm, wWait].forEach(function (node) {
     waitBox.appendChild(node);
   });
   /* The panel markup above is built first, so the waiting screen is inserted
@@ -419,6 +424,7 @@
     if (state.support && state.support.contactSent) {
       wTitle.textContent = "Your details are with the team";
       wText.textContent = "Thank you — we will contact you using the details you left.";
+      wLabel.style.display = "none";
       wCount.style.display = "none";
       wForm.style.display = "none";
       wHint.style.display = "none";
@@ -433,6 +439,7 @@
         "A member of our team is expected to join you within " +
         (minutes ? minutes + (minutes === 1 ? " minute" : " minutes") : "a few minutes") +
         ". Please keep this chat open while we connect you.";
+      wLabel.style.display = "block";
       wCount.style.display = "block";
       wCount.textContent = left === null ? "--:--" : formatClock(left);
       wHint.style.display = "block";
@@ -453,6 +460,7 @@
     wText.textContent = unavailable
       ? "We're sorry, but our team is not available to join you right now. Please leave your name and contact details, and our team will get back to you."
       : "We're sorry, but our team is not available to join you right now. Please leave your name and contact details, and our team will get back to you. You can also keep waiting in this chat.";
+    wLabel.style.display = "none";
     wCount.style.display = "none";
     wHint.style.display = "none";
     wForm.style.display = "flex";
@@ -517,8 +525,14 @@
   function paintControls() {
     endChatButton.style.display =
       state.conversationId && !isEnded() && !state.viewing ? "inline-flex" : "none";
+    /* Hidden while the request is already in the queue (including after a
+       refresh), so a second click can never look like a new request. */
     humanButton.style.display =
-      !isEnded() && !state.viewing && !state.awaitingHuman && state.status !== "human_active"
+      !isEnded() &&
+      !state.viewing &&
+      !state.awaitingHuman &&
+      state.status !== "human_active" &&
+      state.status !== "human_requested"
         ? "inline-flex"
         : "none";
     humanButton.disabled = state.busy;
@@ -549,7 +563,12 @@
     }
 
     if (!state.viewing && state.status === "human_requested" && !state.takeover) {
-      addNote("Your request is with the team. The live countdown is below.", "sbdw-note");
+      addNote(
+        state.support && state.support.expiresAt
+          ? "Your request is with the team. The live countdown is below."
+          : "Your request is with the team. We will get back to you as soon as possible.",
+        "sbdw-note"
+      );
     }
     if (!state.viewing && state.status === "human_active") {
       addNote("A member of our team has joined this chat — replies now come from the team.", "sbdw-note sbdw-note--team");

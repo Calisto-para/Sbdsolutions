@@ -481,6 +481,29 @@ create table if not exists credit_purchases (
 create unique index if not exists credit_purchases_payment_idx on credit_purchases (payment_id);
 create index if not exists credit_purchases_user_idx on credit_purchases (user_id, created_at desc);
 
+/* Credit transaction audit trail. Every change to a customer's credit balance
+   is recorded here so the customer and administrator can see why the balance
+   changed: monthly allocations, expirations, purchased credit additions, and
+   usage deductions (linked to ai_usage_events when applicable).
+   The combined balance is derived from credits_used + bonus_credits on the
+   subscription, but this trail explains each movement. */
+create table if not exists credit_transactions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  type text not null check (type in ('monthly_allocation', 'monthly_expiry', 'purchased_add', 'usage_deduction')),
+  credits numeric(18, 6) not null,
+  balance_after numeric(18, 6) not null,
+  plan_id text,
+  period_start timestamptz,
+  period_end timestamptz,
+  payment_id uuid references payments(id) on delete set null,
+  usage_event_id uuid references ai_usage_events(id) on delete set null,
+  note text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists credit_transactions_user_idx on credit_transactions (user_id, created_at desc);
+create index if not exists credit_transactions_type_idx on credit_transactions (type, created_at desc);
+
 /* ---- Operator reporting, notification centre and audit trail ------------- */
 create table if not exists admin_notification_reads (
   user_id uuid not null references users(id) on delete cascade,

@@ -395,6 +395,30 @@ export async function usageFor(userId) {
   return row;
 }
 
+/* Record a credit balance movement for audit. `credits` is signed: positive
+   for allocations/additions, negative for deductions/expirations. `balanceAfter`
+   is the total combined balance (credits_used + bonus_credits) after the change.
+   For monthly expiry/allocation pairs, the expiry records the old monthly balance
+   going to zero and the allocation records the new allowance appearing. */
+export async function recordCreditTransaction(userId, type, credits, balanceAfter, options = {}) {
+  await query(
+    `insert into credit_transactions (user_id, type, credits, balance_after, plan_id, period_start, period_end, payment_id, usage_event_id, note)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      userId,
+      type,
+      credits,
+      balanceAfter,
+      options.planId || null,
+      options.periodStart || null,
+      options.periodEnd || null,
+      options.paymentId || null,
+      options.usageEventId || null,
+      options.note || '',
+    ]
+  );
+}
+
 /* Effective AI agent allowance. Standard plans use the plan's own limit;
    Enterprise must be given an explicit allowance by an operator. */
 export function assistantLimitFor(plan, subscription) {

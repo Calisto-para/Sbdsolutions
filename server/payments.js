@@ -3,6 +3,7 @@ import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
 import { createNotification } from "./notify.js";
+import { recordCreditTransaction } from "./plans.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
    and the subscription moves only when that invoice is verified — instantly by
@@ -576,6 +577,20 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const plan = await one("select * from plans where id = $1", [payment.plan_id]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
 
+    /* Read the current state before the renewal so we can record what expired. */
+    const before = await one(
+      "select credits_used, bonus_credits, plan_id, current_period_end from subscriptions where user_id = $1",
+      [payment.user_id]
+    );
+    const oldPlanId = before?.plan_id || payment.plan_id;
+    const oldPlan = await one("select * from plans where id = $1", [oldPlanId]);
+    const oldAllowance = oldPlan && !oldPlan.unlimited_credits && oldPlan.custom === false
+      ? Number(oldPlan.credit_limit || 0)
+      : 0;
+    const oldMonthlyUsed = oldAllowance > 0 ? Math.min(Number(before?.credits_used || 0), oldAllowance) : 0;
+    const oldMonthlyRemaining = oldAllowance > 0 ? Math.max(0, oldAllowance - oldMonthlyUsed) : 0;
+    const oldTotalBalance = Number(before?.credits_used || 0) + Number(before?.bonus_credits || 0);
+
     await query(
       `update subscriptions
           set plan_id = $2, status = 'active', cancel_at_period_end = false,
@@ -592,6 +607,48 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
         where user_id = $1`,
       [payment.user_id, plan.id]
     );
+
+    /* Record the audit trail: old monthly credits (used + unused) expired,
+       and the new plan allowance is allocated. Purchased credits are untouched
+       and are not part of this exchange. */
+    if (oldAllowance > 0) {
+      const after = await one(
+        "select credits_used, bonus_credits from subscriptions where user_id = $1",
+        [payment.user_id]
+      );
+      const newTotalBalance = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
+      const newAllowance = plan.unlimited_credits || plan.custom
+        ? 0
+        : Number(plan.credit_limit || 0);
+
+      /* Record expiration of old monthly credits (both used and unused portions). */
+      await recordCreditTransaction(payment.user_id, "monthly_expiry",
+        -oldTotalBalance,
+        newTotalBalance,
+        {
+          planId: oldPlanId,
+          periodStart: before?.current_period_end ? new Date(before.current_period_end).getTime() - 30 * 24 * 60 * 60 * 1000 : null,
+          periodEnd: before?.current_period_end || null,
+          paymentId: payment.id,
+          note: `Monthly credits expired: ${oldMonthlyUsed.toLocaleString()} used, ${oldMonthlyRemaining.toLocaleString()} unused (plan: ${oldPlan?.name || oldPlanId})`,
+        }
+      );
+
+      /* Record allocation of the new monthly allowance. */
+      if (newAllowance > 0) {
+        await recordCreditTransaction(payment.user_id, "monthly_allocation",
+          newAllowance,
+          newTotalBalance,
+          {
+            planId: plan.id,
+            periodStart: new Date().toISOString(),
+            periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            paymentId: payment.id,
+            note: `New monthly allowance allocated: ${newAllowance.toLocaleString()} credits (plan: ${plan.name})`,
+          }
+        );
+      }
+    }
   }
 
   const planRow = await one("select underlying_cost from plans where id = $1", [

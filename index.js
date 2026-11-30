@@ -119,7 +119,9 @@ app.use("/api", (req, res) => {
 const WIDGET_SCRIPT = path.resolve("server/widget-embed.js");
 app.get("/widget.js", (req, res) => {
   res.type("application/javascript");
-  res.set("Cache-Control", env.isProd ? "public, max-age=300" : "no-store");
+  res.set("Cache-Control", "no-store, max-age=0, must-revalidate");
+  res.set("Pragma", "no-cache");
+  res.set("Expires", "0");
   res.set("Access-Control-Allow-Origin", "*");
   res.sendFile(WIDGET_SCRIPT);
 });

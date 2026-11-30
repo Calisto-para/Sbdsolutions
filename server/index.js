@@ -265,8 +265,12 @@ app.use("/api", (req, res) => {
 const WIDGET_SCRIPT = path.resolve("server/widget-embed.js");
 app.get("/widget.js", (req, res) => {
   res.type("application/javascript");
-  /* Short cache so widget fixes reach installed sites quickly; revalidate after. */
-  res.set("Cache-Control", env.isProd ? "public, max-age=60, must-revalidate" : "no-store");
+  /* The widget is code, not content: a cached copy keeps showing behaviour that
+     has already been fixed (including the old duplicate joined note). Never let
+     a browser or CDN reuse it without asking the server. */
+  res.set("Cache-Control", "no-store, max-age=0, must-revalidate");
+  res.set("Pragma", "no-cache");
+  res.set("Expires", "0");
   res.set("Access-Control-Allow-Origin", "*");
   res.sendFile(WIDGET_SCRIPT);
 });

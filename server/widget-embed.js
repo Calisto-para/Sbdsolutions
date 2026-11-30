@@ -560,10 +560,14 @@
      a top banner (below), so the transcript itself drops every copy, including
      duplicates written before this fix. Other system lines are shown once each. */
   function isJoinNotice(message) {
-    return (
-      message &&
-      message.author === "system" &&
-      /has joined the conversation|representative (has )?joined/i.test(String(message.content || ""))
+    if (!message) return false;
+    /* A visitor can type these words themselves; only a stored team/system line
+       is a status notice. Older builds wrote "A member of our team has joined
+       this chat", so every wording ever stored has to be recognised, not just
+       the current one. */
+    if (message.author === "visitor" || message.role === "user") return false;
+    return /has joined the conversation|representative (has )?joined|joined this chat|member of our team has joined/i.test(
+      String(message.content || "")
     );
   }
 
@@ -599,8 +603,12 @@
     var items = transcriptMessages(messages || [], true);
 
     /* Exactly one status banner, first in the conversation. It follows the
-       server status, so it survives a refresh and moves down never. */
-    if (!state.viewing && state.status === "human_active") {
+       server status, so it survives a refresh and moves down never. A saved
+       history view has no live status, so it uses the stored notice itself. */
+    var showJoined =
+      (!state.viewing && state.status === "human_active") ||
+      (messages || []).some(isJoinNotice);
+    if (showJoined) {
       addNote("A representative joined the chat. Replies now come from our team.", "sbdw-banner sbdw-banner--team");
     }
     if (!state.viewing && isEnded()) {

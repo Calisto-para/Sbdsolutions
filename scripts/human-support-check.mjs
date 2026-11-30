@@ -253,7 +253,14 @@ try {
 
   /* The countdown and the contact form live in the served widget asset, not in
      the dashboard bundle, so the customer-facing script is checked directly. */
-  const widgetAsset = await fetch(`${BASE}/widget.js`).then((response) => response.text());
+  const widgetResponse = await fetch(`${BASE}/widget.js`);
+  const widgetAsset = await widgetResponse.text();
+  const widgetCache = widgetResponse.headers.get("cache-control") || "";
+  check(
+    "served widget can never be reused from a stale cache",
+    /no-store|no-cache/.test(widgetCache) && !/max-age=(60|300)\b/.test(widgetCache),
+    widgetCache
+  );
   check(
     "served widget contains the visible countdown",
     widgetAsset.includes("sbdw-count") && widgetAsset.includes("Expected waiting time"),
@@ -271,6 +278,21 @@ try {
       widgetAsset.includes("This conversation has been resolved.") &&
       !widgetAsset.includes("sbdw-note--team"),
     "banner markup"
+  );
+  /* Regression: the old build rendered a joined note under the messages while
+     the server's stored notice rendered above them, so a customer saw two.
+     There must be exactly one joined-notice source in the served script, and
+     the filter must recognise the legacy wording already stored in old chats. */
+  const joinedBannerCopies = (
+    widgetAsset.match(/A representative joined the chat\./g) || []
+  ).length;
+  check(
+    "served widget has exactly one joined notice and no second note path",
+    joinedBannerCopies === 1 &&
+      !widgetAsset.includes("A member of our team has joined this chat") &&
+      !widgetAsset.includes("sbdw-note--team") &&
+      /joined this chat/.test(widgetAsset),
+    `${joinedBannerCopies} joined-notice source(s)`
   );
   check(
     "resolved widget offers a fresh conversation",

@@ -82,6 +82,7 @@ export async function claimDueRenewals(limit = 10) {
         and s.renewal_authorization <> ''
         and p.custom = false
         and p.price > 0
+        and s.cancel_at_period_end = false
         and s.current_period_end <= now()
         and (s.renewal_attempt_at is null
              or s.renewal_attempt_at < now() - interval '30 minutes')
@@ -103,6 +104,7 @@ export async function claimDueRenewals(limit = 10) {
           and s.renewal_authorization <> ''
           and p.custom = false
           and p.price > 0
+          and s.cancel_at_period_end = false
           and s.current_period_end <= now()
           and (s.renewal_attempt_at is null
                or s.renewal_attempt_at < now() - interval '30 minutes')

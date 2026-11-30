@@ -588,6 +588,14 @@ router.post("/cancel", requireAuth, async (req, res, next) => {
     const { subscription, plan } = await currentPlan(req.user.id);
     if (!plan) return res.status(404).json({ error: "No plan found for this account." });
 
+    const body = z
+      .object({
+        mode: z.enum(["end_of_period", "immediately"]).optional(),
+      })
+      .parse(req.body || {});
+
+    const mode = body.mode || "end_of_period";
+
     /* Determine which services to cancel. Website AI is the primary service for
        standard plans. WhatsApp AI is a separate product with its own billing.
        Both are preserved when canceled — only the service is blocked from
@@ -599,20 +607,28 @@ router.post("/cancel", requireAuth, async (req, res, next) => {
       servicesToCancel.push(SERVICE_WEBSITE_AI);
     }
 
-    /* Cancel each service — this preserves all customer data, configuration,
-       conversations, knowledge and billing records. Only the AI processing
-       is blocked. */
-    for (const service of servicesToCancel) {
-      await cancelService(req.user.id, service, { notify: true });
+    if (mode === "immediately") {
+      /* Option B: cancel immediately — block the service right now. */
+      for (const service of servicesToCancel) {
+        await cancelServiceImmediately(req.user.id, service, { notify: true });
+      }
+    } else {
+      /* Option A: cancel at end of period — keep service active until expiry. */
+      for (const service of servicesToCancel) {
+        await cancelService(req.user.id, service, { notify: true });
+      }
     }
 
-    /* Also mark the subscription as canceled at period end for billing purposes */
-    await query(
-      `update subscriptions
-          set cancel_at_period_end = true, status = 'canceled', updated_at = now()
-        where user_id = $1`,
-      [req.user.id]
-    );
+    /* Mark the subscription as canceled at period end for billing purposes.
+       For immediate cancellation this is already done by cancelServiceImmediately. */
+    if (mode === "end_of_period") {
+      await query(
+        `update subscriptions
+            set cancel_at_period_end = true, status = 'canceled', updated_at = now()
+          where user_id = $1`,
+        [req.user.id]
+      );
+    }
 
     const summary = await subscriptionSummary(req.user.id);
     const blocked = await blockedServices(req.user.id);

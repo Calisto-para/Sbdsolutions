@@ -2158,6 +2158,138 @@
   border-radius: 999px;
 }
 
+/* Admin subscription cancellation modal */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 31, 58, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 20px;
+}
+
+.modal {
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(11, 31, 58, 0.25);
+  width: 100%;
+  max-width: 520px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e6eefb;
+}
+
+.modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #0b1f3a;
+}
+
+.modal-close {
+  background: transparent;
+  border: 0;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  color: #7c8aa3;
+  padding: 0 4px;
+}
+
+.modal-close:hover {
+  color: #0b1f3a;
+}
+
+.modal-body {
+  padding: 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.modal-customer {
+  font-size: 15px;
+  font-weight: 600;
+  color: #0b1f3a;
+  margin: 0 0 4px;
+}
+
+.modal-plan {
+  font-size: 13px;
+  color: #5a6c88;
+  margin: 0 0 16px;
+}
+
+.cancel-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.cancel-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1.5px solid #e6eefb;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.cancel-option:hover {
+  border-color: #b9cdf0;
+  background: #f8fbff;
+}
+
+.cancel-option.selected {
+  border-color: #0b5cff;
+  background: #f2f7ff;
+}
+
+.cancel-option input[type="radio"] {
+  margin-top: 3px;
+  accent-color: #0b5cff;
+}
+
+.cancel-option-content {
+  flex: 1;
+}
+
+.cancel-option-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0b1f3a;
+  margin-bottom: 4px;
+}
+
+.cancel-option-desc {
+  font-size: 12px;
+  color: #5a6c88;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid #e6eefb;
+  background: #f8fbff;
+  border-radius: 0 0 12px 12px;
+}
+
 .ticket-status--open {
   color: #0d6a4b;
   background: #e8faf2;

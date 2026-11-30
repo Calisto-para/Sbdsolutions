@@ -342,6 +342,12 @@ app.use((error, req, res, next) => {
     return res.status(error.status || 402).json({ error: error.message, code: error.code });
   }
 
+  /* The account's AI service has been cancelled (customer or admin). The
+     widget shows "temporarily unavailable" rather than a generic failure. */
+  if (error?.code === "SERVICE_CANCELED") {
+    return res.status(error.status || 402).json({ error: error.message, code: "SERVICE_CANCELED" });
+  }
+
   /* The model itself failed (quota, rate limit, an unsupported parameter). The
      visitor gets a clear retryable message instead of a generic 500. */
   if (error?.code === "AI_UNAVAILABLE") {

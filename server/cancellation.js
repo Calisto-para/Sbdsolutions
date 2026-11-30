@@ -121,6 +121,59 @@ export async function cancelService(userId, service, { notify = true } = {}) {
   return { userId, service, canceled: true };
 }
 
+/* Cancel a specific AI service immediately.
+   Blocks the service from processing new AI requests AND marks the subscription
+   as canceled at period end so renewal is stopped. The service is blocked
+   immediately - the widget shows "temporarily unavailable" right away.
+
+   Preserves all customer data, configuration, conversations, knowledge and
+   billing records. Only the AI processing is blocked. */
+export async function cancelServiceImmediately(userId, service, { notify = true } = {}) {
+  if (![SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI].includes(service)) {
+    throw new Error(`Unknown service: ${service}`);
+  }
+
+  const serviceName =
+    service === SERVICE_WEBSITE_AI ? "Website AI Assistant" :
+    service === SERVICE_WHATSAPP_AI ? "WhatsApp AI Automation" :
+    service;
+
+  /* Block the service immediately so AI requests are rejected. */
+  await blockService(userId, service);
+
+  /* Also mark the subscription as canceled at period end so renewal stops.
+     The service is already blocked, so AI is unavailable immediately. */
+  await query(
+    `update subscriptions
+        set cancel_at_period_end = true, status = 'canceled', updated_at = now()
+      where user_id = $1`,
+    [userId]
+  );
+
+  if (notify) {
+    await createNotification({
+      userId,
+      kind: "subscription",
+      level: "warning",
+      title: `${serviceName} cancelled immediately`,
+      body: `Your ${serviceName} subscription has been cancelled immediately. AI responses are no longer available. Your account, configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`,
+      link: "/dashboard?tab=subscriptions",
+      dedupeKey: `service-canceled-immediately:${service}:${userId}`,
+      emailSubject: `${serviceName} cancelled immediately — reactivate anytime`,
+      emailText: [
+        `Your ${serviceName} subscription has been cancelled immediately.`,
+        "AI responses are no longer available.",
+        "Your account, AI configuration, conversations, knowledge base and billing records are all preserved.",
+        "You can reactivate from your dashboard at any time.",
+      ].join("\n"),
+      pushBody: `${serviceName} cancelled immediately. You can reactivate from your dashboard.`,
+      tag: `sbd-canceled-immediately-${service}-${userId}`,
+    }).catch(() => {});
+  }
+
+  return { userId, service, canceled: true, immediate: true };
+}
+
 /* Reactivate a specific AI service for a customer.
    Restores access to the existing configuration and conversation history.
    Does not duplicate credits or create duplicate configurations. */

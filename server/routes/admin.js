@@ -1304,11 +1304,87 @@ router.get("/subscriptions", async (req, res, next) => {
   }
 });
 
+router.post("/subscriptions/:userId/cancel", async (req, res, next) => {
+  try {
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(req.params);
+    const body = z
+      .object({
+        mode: z.enum(["end_of_period", "immediately"]),
+        service: z.enum(["website_ai", "whatsapp_ai"]).default("website_ai"),
+      })
+      .refine((data) => data.mode, { message: "Choose a cancellation mode." })
+      .parse(req.body || {});
+
+    const sub = await one("select * from subscriptions where user_id = $1", [userId]);
+    if (!sub) return res.status(404).json({ error: "Subscription not found." });
+
+    if (sub.status === "canceled") {
+      return res.status(409).json({ error: "This subscription is already cancelled." });
+    }
+
+    if (body.mode === "end_of_period") {
+      /* Option A: cancel at end of billing period.
+         Stop the next renewal but keep the service active until the paid
+         period expires. Do NOT block the service - the widget keeps working. */
+      await query(
+        `update subscriptions
+            set cancel_at_period_end = true, status = 'canceled', updated_at = now()
+          where user_id = $1`,
+        [userId]
+      );
+      await logAudit({
+        actorId: req.user.id,
+        action: "subscription.cancel_at_period_end",
+        target: userId,
+        meta: { service: body.service, mode: "end_of_period", currentPeriodEnd: sub.current_period_end },
+      });
+      res.json({
+        ok: true,
+        subscription: {
+          userId,
+          planId: sub.plan_id,
+          status: "canceled",
+          currentPeriodEnd: sub.current_period_end,
+          cancelAtPeriodEnd: true,
+        },
+        message: `Cancellation scheduled. The ${body.service === "website_ai" ? "Website AI Assistant" : "WhatsApp AI Automation"} stays available until ${new Date(sub.current_period_end).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}, then becomes unavailable. The next renewal has been stopped.`,
+      });
+    } else {
+      /* Option B: cancel immediately.
+         Block the service right now AND stop renewal. */
+      const { cancelServiceImmediately } = await import("../cancellation.js");
+      const result = await cancelServiceImmediately(userId, body.service, { notify: true });
+      await logAudit({
+        actorId: req.user.id,
+        action: "subscription.cancel_immediately",
+        target: userId,
+        meta: { service: body.service, mode: "immediately" },
+      });
+      res.json({
+        ok: true,
+        subscription: {
+          userId,
+          planId: sub.plan_id,
+          status: "canceled",
+          currentPeriodEnd: sub.current_period_end,
+          cancelAtPeriodEnd: true,
+        },
+        message: `Cancelled immediately. The ${body.service === "website_ai" ? "Website AI Assistant" : "WhatsApp AI Automation"} is no longer available. AI responses are blocked. Your account, configuration, conversations and billing records are preserved. The customer can reactivate from their dashboard at any time.`,
+      });
+    }
+  } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "Check the details." });
+    }
+    next(error);
+  }
+});
+
 router.patch("/subscriptions/:userId", async (req, res, next) => {
   try {
     const body = z
       .object({
-        status: z.enum(["active", "canceled", "past_due", "expired"]).optional(),
+        status: z.enum(["active", "past_due", "expired"]).optional(),
         planId: z.string().trim().min(1).max(60).optional(),
       })
       .refine((data) => data.status || data.planId, { message: "Choose a status or a plan." })

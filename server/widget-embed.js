@@ -1176,9 +1176,11 @@
           state.pending = null;
           setStatus("");
           var savedNote =
-            error.code === "AI_UNAVAILABLE"
-              ? "Our assistant could not answer this one. Your message is saved and the team has been notified — leave your details and we will reply."
-              : "Your message is saved. " + error.message;
+            error.code === "SERVICE_CANCELED"
+              ? "This AI assistant is temporarily unavailable."
+              : error.code === "AI_UNAVAILABLE"
+                ? "Our assistant could not answer this one. Your message is saved and the team has been notified — leave your details and we will reply."
+                : "Your message is saved. " + error.message;
           if (error.code === "AI_UNAVAILABLE") details.className = "sbdw-details is-open";
           return loadConversation().then(function () {
             render(savedNote);

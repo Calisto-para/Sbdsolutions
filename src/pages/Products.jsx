@@ -21,10 +21,10 @@ const CHATBOT_PLANS = [
 ];
 
 const WHATSAPP_PLANS = [
-  { name: "Basic", price: "$7", customers: "50", replies: "1,000" },
-  { name: "Starter", price: "$29", customers: "500", replies: "2,500" },
-  { name: "Professional", price: "$59", customers: "1,000", replies: "5,000", featured: true },
-  { name: "Business", price: "$79", customers: "2,000", replies: "10,000" },
+  { name: "Basic", price: "$10", customers: "50", replies: "1,000" },
+  { name: "Starter", price: "$42", customers: "500", replies: "3,500" },
+  { name: "Professional", price: "$82", customers: "1,000", replies: "6,000", featured: true },
+  { name: "Business", price: "$132", customers: "2,000", replies: "11,000" },
   { name: "Enterprise", price: "Custom", customers: "Custom", replies: "Custom" },
 ];
 

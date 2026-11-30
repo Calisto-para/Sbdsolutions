@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import SelectField from "../../components/SelectField";
 
 const when = (value) => (value ? new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium" }) : "—");
 const STATUSES = ["pending", "reviewing", "offer_sent", "awaiting_customer", "approved", "rejected", "completed"];
@@ -67,10 +68,13 @@ export default function AdminCustomRequests() {
       <section className="panel">
         <div className="panel-head panel-head--row">
           <h2>Custom requests</h2>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Filter requests">
-            <option value="">All statuses</option>
-            {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
-          </select>
+          <SelectField
+          value={status}
+          onChange={(value) => setStatus(value)}
+          options={STATUSES.map((s) => ({ value: s, label: s.replace(/_/g, " ") }))}
+          placeholder="All statuses"
+          ariaLabel="Filter requests"
+        />
         </div>
         {error ? <div className="form-alert form-alert--error">{error}</div> : null}
         {notice ? <div className="form-alert">{notice}</div> : null}
@@ -139,12 +143,27 @@ export default function AdminCustomRequests() {
             <label>Name<input required value={offer.name} onChange={(e) => setOffer({ ...offer, name: e.target.value })} /></label>
             <label>Price<input required type="number" min="0.01" step="0.01" value={offer.price} onChange={(e) => setOffer({ ...offer, price: e.target.value })} /></label>
             <label>Currency
-              <select value={offer.currency} onChange={(e) => setOffer({ ...offer, currency: e.target.value })}><option>USD</option><option>NGN</option></select>
+              <SelectField
+                value={offer.currency}
+                onChange={(value) => setOffer({ ...offer, currency: value })}
+                options={[
+                  { value: "USD", label: "USD" },
+                  { value: "NGN", label: "NGN" },
+                ]}
+                placeholder="Currency"
+              />
             </label>
             <label>Billing
-              <select value={offer.billingPeriod} onChange={(e) => setOffer({ ...offer, billingPeriod: e.target.value })}>
-                <option value="one-off">One-off</option><option value="monthly">Monthly</option><option value="annual">Annual</option>
-              </select>
+              <SelectField
+                value={offer.billingPeriod}
+                onChange={(value) => setOffer({ ...offer, billingPeriod: value })}
+                options={[
+                  { value: "one-off", label: "One-off" },
+                  { value: "monthly", label: "Monthly" },
+                  { value: "annual", label: "Annual" },
+                ]}
+                placeholder="Billing"
+              />
             </label>
             <label>Credits<input type="number" min="0" value={offer.credits} onChange={(e) => setOffer({ ...offer, credits: e.target.value })} /></label>
             <label>Customer limit<input type="number" min="0" value={offer.customerLimit} onChange={(e) => setOffer({ ...offer, customerLimit: e.target.value })} /></label>

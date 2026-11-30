@@ -128,7 +128,7 @@ router.post("/:key/chat", limiter, async (req, res, next) => {
     }
 
     try {
-      await requireActiveAiAccount(assistant.user_id);
+      await requireActiveAiAccount(assistant.user_id, "website_ai");
     } catch (accountError) {
       return res.status(accountError.status || 503).json({ error: accountError.message, code: accountError.code });
     }

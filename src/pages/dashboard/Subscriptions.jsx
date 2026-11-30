@@ -127,12 +127,30 @@ export default function Subscriptions() {
   }
 
   async function cancel() {
-    if (!window.confirm("Cancel your subscription? You keep access until the end of the current period.")) return;
+    if (!window.confirm("Cancel your subscription? Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time.")) return;
     setBusy("cancel");
     setError("");
     setNotice("");
     try {
       const next = await api("/subscriptions/cancel", { method: "POST" });
+      setNotice(next.message);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function reactivate(service) {
+    setBusy(`reactivate-${service}`);
+    setError("");
+    setNotice("");
+    try {
+      const next = await api("/subscriptions/reactivate", {
+        method: "POST",
+        body: { service },
+      });
       setNotice(next.message);
       await load();
     } catch (err) {
@@ -188,6 +206,44 @@ export default function Subscriptions() {
             {data.active ? (data.status === "canceled" ? "Cancelled" : "Active") : "Not active"}
           </span>
         </div>
+
+        {data.blockedServices && data.blockedServices.length ? (
+          <div className="form-alert form-alert--warning" style={{background:"#fffbeb",border:"1px solid #fcd34d",borderRadius:"8px",padding:"12px 16px",marginBottom:"16px"}}>
+            <strong>AI services cancelled</strong>
+            <p style={{margin:"8px 0 0",fontSize:"14px",color:"#92400e"}}>
+              {data.blockedServices.map((s) =>
+                s === "website_ai"
+                  ? "Website AI Assistant"
+                  : s === "whatsapp_ai"
+                    ? "WhatsApp AI Automation"
+                    : s
+              ).join(", ")}
+              {data.blockedServices.length > 1 ? " have been" : " has been"} cancelled. Your account, AI configuration, conversations and billing records are preserved.
+            </p>
+            <div style={{marginTop:"12px",display:"flex",gap:"8px",flexWrap:"wrap"}}>
+              {data.blockedServices.includes("website_ai") && (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={busy === "reactivate-website_ai"}
+                  onClick={() => reactivate("website_ai")}
+                >
+                  {busy === "reactivate-website_ai" ? "Reactivating…" : "Reactivate Website AI"}
+                </button>
+              )}
+              {data.blockedServices.includes("whatsapp_ai") && (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={busy === "reactivate-whatsapp_ai"}
+                  onClick={() => reactivate("whatsapp_ai")}
+                >
+                  {busy === "reactivate-whatsapp_ai" ? "Reactivating…" : "Reactivate WhatsApp AI"}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : null}
 
         <div className="usage-grid">
           <div className="usage-item">

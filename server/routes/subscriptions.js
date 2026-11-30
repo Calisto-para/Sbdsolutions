@@ -20,6 +20,14 @@ import {
 } from "../payments.js";
 import { quoteInCurrency, publicRates } from "../fx.js";
 import { COUNTRIES, PAYMENT_CURRENCIES, currencyForCountry, findCountry, formatMoney } from "../../shared/currencies.js";
+import {
+  SERVICE_WEBSITE_AI,
+  SERVICE_WHATSAPP_AI,
+  cancelService,
+  reactivateService,
+  isServiceBlocked,
+  blockedServices,
+} from "../cancellation.js";
 
 const router = express.Router();
 
@@ -577,22 +585,91 @@ router.patch("/auto-renew", requireAuth, async (req, res, next) => {
 
 router.post("/cancel", requireAuth, async (req, res, next) => {
   try {
-    await currentPlan(req.user.id);
+    const { subscription, plan } = await currentPlan(req.user.id);
+    if (!plan) return res.status(404).json({ error: "No plan found for this account." });
+
+    /* Determine which services to cancel. Website AI is the primary service for
+       standard plans. WhatsApp AI is a separate product with its own billing.
+       Both are preserved when canceled — only the service is blocked from
+       processing new requests. */
+    const servicesToCancel = [];
+
+    /* Website AI is always available as a service for website chatbot plans */
+    if (plan.id !== "enterprise") {
+      servicesToCancel.push(SERVICE_WEBSITE_AI);
+    }
+
+    /* Cancel each service — this preserves all customer data, configuration,
+       conversations, knowledge and billing records. Only the AI processing
+       is blocked. */
+    for (const service of servicesToCancel) {
+      await cancelService(req.user.id, service, { notify: true });
+    }
+
+    /* Also mark the subscription as canceled at period end for billing purposes */
     await query(
       `update subscriptions
           set cancel_at_period_end = true, status = 'canceled', updated_at = now()
         where user_id = $1`,
       [req.user.id]
     );
+
     const summary = await subscriptionSummary(req.user.id);
+    const blocked = await blockedServices(req.user.id);
     res.json({
       ...summary,
       payments: await paymentsFor(req.user.id),
+      blockedServices: blocked,
       message: `Your ${summary.plan?.name || "current"} plan is cancelled. It stays available until ${new Date(
         summary.currentPeriodEnd
-      ).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}.`,
+      ).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}. Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`,
     });
   } catch (error) {
+    next(error);
+  }
+});
+
+/* Reactivate a canceled AI service. Preserves existing configuration and
+   conversation history. Does not duplicate credits or recreate configurations. */
+router.post("/reactivate", requireAuth, async (req, res, next) => {
+  try {
+    const { service } = z
+      .object({
+        service: z.enum([SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI]),
+      })
+      .parse(req.body || {});
+
+    const { subscription, plan } = await currentPlan(req.user.id);
+    if (!plan) return res.status(404).json({ error: "No plan found for this account." });
+
+    /* Only allow reactivation if the plan supports this service */
+    if (service === SERVICE_WEBSITE_AI && plan.id === "enterprise") {
+      return res.status(400).json({ error: "Enterprise plans use a custom arrangement. Contact us to reactivate." });
+    }
+
+    const result = await reactivateService(req.user.id, service, { notify: true });
+
+    /* Clear cancel_at_period_end if this is the first service being reactivated */
+    const blocked = await blockedServices(req.user.id);
+    if (blocked.length === 0) {
+      await query(
+        `update subscriptions
+            set cancel_at_period_end = false, status = 'active', updated_at = now()
+          where user_id = $1`,
+        [req.user.id]
+      );
+    }
+
+    const summary = await subscriptionSummary(req.user.id);
+    res.json({
+      ...summary,
+      blockedServices: await blockedServices(req.user.id),
+      message: `Your ${service === SERVICE_WEBSITE_AI ? "Website AI Assistant" : "WhatsApp AI Automation"} is reactivated. Your existing AI configuration, knowledge base and conversation history are preserved.`,
+    });
+  } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "Invalid request." });
+    }
     next(error);
   }
 });

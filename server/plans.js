@@ -1,5 +1,6 @@
 import { query, one } from "./db.js";
 import { AiNotConfiguredError } from "./ai.js";
+import { isServiceBlocked } from "./cancellation.js";
 
 /* Every account sits on a plan. The row is created on first use so older
    accounts keep working without a migration step of their own. */
@@ -269,8 +270,16 @@ export function creditsFor(dollars) {
 
 /* Shared helper: check whether the account behind an AI request is even
    allowed to call OpenAI. Used by both dashboard and widget routes so the
-   checks stay in one place. */
-export async function requireActiveAiAccount(userId) {
+   checks stay in one place.
+
+   This checks:
+   1. The plan exists and is not a custom enterprise plan (self-serve only)
+   2. The customer hasn't been credit/spending limited
+   3. The specific AI service hasn't been canceled by the customer
+
+   For website widget requests, the service is SERVICE_WEBSITE_AI.
+   For WhatsApp requests, the service is SERVICE_WHATSAPP_AI. */
+export async function requireActiveAiAccount(userId, service = "website_ai") {
   const { plan } = await currentPlan(userId);
   if (!plan) {
     throw new Error("No plan found for this account.");
@@ -280,6 +289,17 @@ export async function requireActiveAiAccount(userId) {
        The dashboard and widget routes should reject these before calling
        OpenAI. */
     throw new AiNotConfiguredError();
+  }
+
+  /* Check if the specific service has been canceled by the customer */
+  if (service === "website_ai" || service === "whatsapp_ai") {
+    const isBlocked = await isServiceBlocked(userId, service);
+    if (isBlocked) {
+      throw new AiAllowanceError(
+        `This ${service === "website_ai" ? "Website AI Assistant" : "WhatsApp AI Automation"} has been cancelled. You can reactivate it from your dashboard at any time. Your existing configuration and conversation history are preserved.`,
+        "SERVICE_CANCELED"
+      );
+    }
   }
 
   const blocked = await aiAllowanceError(userId);

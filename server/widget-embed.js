@@ -128,7 +128,7 @@
     /* The panel keeps a comfortable chat height, but the waiting card sits
        inside the same column: it must never be pushed below the panel edge
        (where it was clipped) on a laptop or a phone. */
-    ".sbdw-panel{position:absolute;bottom:72px;width:340px;max-width:calc(100vw - 32px);height:min(560px,calc(100vh - 110px));background:#fff;border-radius:16px;box-shadow:0 18px 48px rgba(11,31,58,.22);display:flex;flex-direction:column;overflow:hidden}",
+    ".sbdw-panel{position:absolute;bottom:72px;width:340px;max-width:calc(100vw - 32px);height:min(600px,calc(100vh - 110px));background:#fff;border-radius:16px;box-shadow:0 18px 48px rgba(11,31,58,.22);display:flex;flex-direction:column;overflow:hidden;transition:height .2s ease}",
     ".sbdw-root--right .sbdw-panel{right:0}.sbdw-root--left .sbdw-panel{left:0}",
     ".sbdw-head{padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}",
     ".sbdw-title{font-weight:600;font-size:15px;margin:0}",
@@ -139,13 +139,15 @@
     ".sbdw-tool:hover{background:#f2f7ff}",
     ".sbdw-tool[disabled]{opacity:.55;cursor:not-allowed}",
     ".sbdw-tool--primary{color:#fff;border-color:transparent}",
-    ".sbdw-history{display:none;flex-direction:column;gap:6px;padding:10px 12px;background:#fbfdff;border-bottom:1px solid #e6eefb;max-height:190px;overflow-y:auto}",
+    ".sbdw-history{display:none;flex-direction:column;gap:6px;padding:10px 12px;background:#fbfdff;border-bottom:1px solid #e6eefb;max-height:200px;overflow-y:auto;flex:0 0 auto}",
     ".sbdw-history.is-open{display:flex}",
     ".sbdw-history-title{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#5a6c88}",
     ".sbdw-history-item{text-align:left;border:1px solid #e3ebfa;background:#fff;border-radius:9px;padding:7px 9px;font:inherit;font-size:12px;cursor:pointer;color:#0b1f3a}",
     ".sbdw-history-item:hover{border-color:#b9cdf0;background:#f5f9ff}",
     ".sbdw-history-item span{display:block;color:#5a6c88;font-size:11px}",
-    ".sbdw-log{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px;background:#f5f8ff;display:flex;flex-direction:column;gap:10px}",
+    ".sbdw-log{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px;background:#f5f8ff;display:flex;flex-direction:column;gap:10px;transition:flex .2s ease}",
+    ".sbdw-panel.is-history-view .sbdw-log{padding-top:10px}",
+    ".sbdw-panel.is-history-view .sbdw-history{max-height:100px;overflow-y:auto}",
     ".sbdw-msg{max-width:85%;padding:9px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}",
     ".sbdw-msg--ai{background:#fff;color:#0b1f3a;border:1px solid #e3ebfa;align-self:flex-start}",
     ".sbdw-msg--visitor{background:#0b5cff;color:#fff;align-self:flex-end}",
@@ -610,6 +612,10 @@
      message cannot appear twice and the welcome line cannot be repeated. */
   function render(note) {
     log.innerHTML = "";
+    /* Toggle the history-view class to adjust layout when viewing a previous
+       conversation: the log area gets less padding and the history box stays
+       compact at the top. */
+    panel.classList.toggle("is-history-view", Boolean(state.viewing));
     var messages = state.viewing ? state.viewing.messages : state.messages;
     /* The resolved status is always represented by the banner or the note; the
        duplicate stored line never needs to be drawn as a message. */
@@ -721,6 +727,9 @@
 
   function viewConversation(item) {
     setStatus("");
+    /* When viewing a previous conversation, show the history box collapsed at
+       the top so the user can see where they are and switch between conversations.
+       The history box stays visible but collapsed. */
     historyBox.className = "sbdw-history";
     historyButton.setAttribute("aria-expanded", "false");
     /* Tapping the conversation that is already open is "return to the live

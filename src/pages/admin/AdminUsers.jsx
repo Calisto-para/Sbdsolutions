@@ -40,6 +40,13 @@ export default function AdminUsers() {
     setAllowance(assigned == null ? "" : String(assigned));
   }, [detail]);
 
+  useEffect(() => {
+    if (!selected) return;
+    api(`/admin/credit-transactions/${selected}`)
+      .then((data) => setDetail((prev) => (prev ? { ...prev, creditTransactions: data.transactions } : null)))
+      .catch(() => {});
+  }, [selected]);
+
   const saveAllowance = async () => {
     setSaving(true);
     setDetailError("");
@@ -285,6 +292,48 @@ export default function AdminUsers() {
                 </table>
               ) : (
                 <p className="admin-stat-note">No payments recorded.</p>
+              )}
+
+              <h3 className="admin-subhead">Credit transaction history</h3>
+              {detail.creditTransactions?.length ? (
+                <table className="admin-table admin-table--compact">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Type</th>
+                      <th>Credits</th>
+                      <th>Balance after</th>
+                      <th>Plan</th>
+                      <th>Payment ref</th>
+                      <th>Usage ref</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.creditTransactions.map((tx) => (
+                      <tr key={tx.id}>
+                        <td>{shortDate(tx.createdAt)}</td>
+                        <td>
+                          <span className={`admin-pill administration${tx.type === 'monthly_allocation' ? ' admin-pill--admin' : tx.type === 'purchased_add' ? ' admin-pill--admin' : tx.type === 'usage_deduction' ? ' admin-pill--muted' : ' admin-pill--muted'}`}>
+                            {tx.type.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td>
+                          {tx.type === 'monthly_expiry' ? `−${Math.abs(Number(tx.credits)).toLocaleString()}` :
+                           tx.type === 'usage_deduction' ? `−${Math.abs(Number(tx.credits)).toLocaleString()}` :
+                           `+${Number(tx.credits).toLocaleString()}`}
+                        </td>
+                        <td>{Number(tx.balanceAfter).toLocaleString()}</td>
+                        <td>{tx.plan_name || tx.plan_id || '—'}</td>
+                        <td>{tx.payment_reference || '—'}</td>
+                        <td>{tx.usage_event_id ? `#${tx.usage_event_id.slice(0, 8)}` : '—'}</td>
+                        <td className="admin-tx-note">{tx.note || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="admin-stat-note">No credit transactions recorded.</p>
               )}
 
               <h3 className="admin-subhead">Support tickets</h3>

@@ -70,7 +70,12 @@ export async function resetCreditUsage(userId) {
    which is the purchased consumption only (or 0 if all was monthly). */
 export function creditBreakdown(plan, subscription) {
   const purchased = Math.max(0, Number(subscription?.bonus_credits || 0));
-  const used = Math.max(0, Number(subscription?.credits_used || 0));
+  // credits_used can be negative after an upgrade that carries forward unused
+  // monthly credits from the old plan. Do not clamp to zero — the negative value
+  // represents net unused credits that increase the available balance.
+  const used = Number(subscription?.credits_used || 0);
+  // monthly_credits_used is reset to 0 on upgrade; it tracks only the current
+  // period's monthly consumption and is always >= 0.
   const monthlyUsed = Math.max(0, Number(subscription?.monthly_credits_used || 0));
   const unlimited = Boolean(plan?.unlimited_credits);
   const planAllowance = unlimited
@@ -99,8 +104,11 @@ export function creditBreakdown(plan, subscription) {
   // the monthly counter was reset and only purchased consumption remains.
   const migrationHold = Boolean(subscription?.migration_held) || (monthlyUsed === 0 && purchased > 0 && used >= purchased);
   const effectiveMonthlyUsed = migrationHold ? 0 : Math.min(monthlyUsed, planAllowance);
+  // When used is negative (carried-forward unused credits from an upgrade),
+  // purchasedUsed is 0 — the negative used represents unused monthly credits,
+  // not purchased consumption.
   const purchasedUsed = migrationHold
-    ? Math.min(used, purchased)  /* conservative: historical excess eats purchased first */
+    ? Math.min(Math.max(0, used), purchased)  /* conservative: only positive used eats purchased */
     : Math.max(0, used - effectiveMonthlyUsed);
   const monthlyRemaining = migrationHold
     ? 0  /* new allowance held for reconciliation — not available until reconciled */
@@ -140,16 +148,21 @@ export async function checkCreditLimit(userId) {
   if (!plan || !subscription) return "";
   const allowance = totalCreditAllowance(plan, subscription);
   if (allowance == null) return ""; /* enterprise: no limit */
+  // credits_used can be negative after an upgrade that carried forward unused
+  // monthly credits from the old plan. A negative value means the customer has
+  // more available than the current plan allowance — never block them.
   const creditsUsed = Number(subscription.credits_used || 0);
   const monthlyUsed = Number(subscription.monthly_credits_used || 0);
   const bonusCredits = Number(subscription.bonus_credits || 0);
   const planAllowance = plan.unlimited_credits ? null : Math.max(0, Number(plan?.credit_limit || 0));
 
   // Migration-hold: monthly_credits_used was never tracked (pre-migration),
-  // purchased credits exist, and credits_used meets or exceeds the purchased
-  // balance. credits_used >= bonus_credits means we cannot rule out historical
-  // monthly consumption — hold the new allowance.
-  const migrationHold = monthlyUsed === 0 && bonusCredits > 0 && creditsUsed >= bonusCredits;
+  // purchased credits exist, and credits_used (if positive) meets or exceeds
+  // the purchased balance. Negative credits_used after an upgrade is not
+  // migration-hold — it is a known carried-forward balance.
+  const migrationHold = !creditsUsed >= 0
+    ? false  // negative: carried-forward from upgrade, not migration-hold
+    : monthlyUsed === 0 && bonusCredits > 0 && creditsUsed >= bonusCredits;
 
   if (migrationHold) {
     const purchasedRemaining = Math.max(0, bonusCredits - Math.min(creditsUsed, bonusCredits));

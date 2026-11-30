@@ -571,17 +571,60 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const planId = payment.target_plan_id || payment.plan_id;
     const plan = await one("select * from plans where id = $1", [planId]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
-    /* An upgrade never silently resets allowances or the billing date. */
+
+    // Read the current subscription state to compute the carried-forward balance.
+    const before = await one(
+      "select credits_used, monthly_credits_used, bonus_credits, plan_id, current_period_end from subscriptions where user_id = $1",
+      [payment.user_id]
+    );
+    const oldPlanId = before?.plan_id || payment.plan_id;
+    const oldPlan = await one("select * from plans where id = $1", [oldPlanId]);
+    const oldAllowance = oldPlan && !oldPlan.unlimited_credits && oldPlan.custom === false
+      ? Number(oldPlan.credit_limit || 0)
+      : 0;
+    const creditsUsed = Number(before?.credits_used || 0);
+    const bonusCredits = Number(before?.bonus_credits || 0);
+
+    // Upgrade rule: preserve the customer's existing available balance and add
+    // the FULL new plan allowance. Available = planAllowance - credits_used + bonus.
+    // After upgrade: new_available = old_available + new_plan_allowance.
+    // To achieve this with the existing formula (new_available = new_allowance -
+    // new_credits_used + bonus), we set new_credits_used = credits_used - old_allowance.
+    // A negative credits_used represents unused monthly credits carried forward
+    // from the old plan. monthly_credits_used resets to 0 for the new plan.
+    const newCreditsUsed = creditsUsed - oldAllowance;
+
     await query(
       `update subscriptions
           set plan_id = $2,
               status = 'active',
               cancel_at_period_end = false,
               current_period_end = greatest(current_period_end, now() + interval '1 day'),
+              credits_used = $3::numeric,
+              monthly_credits_used = 0,
               updated_at = now()
         where user_id = $1`,
-      [payment.user_id, plan.id]
+      [payment.user_id, plan.id, newCreditsUsed]
     );
+
+    // Record the upgrade allocation as a monthly_allocation transaction.
+    const newAllowance = plan.unlimited_credits || plan.custom
+      ? 0
+      : Number(plan.credit_limit || 0);
+    if (newAllowance > 0) {
+      const after = await one(
+        "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
+        [payment.user_id]
+      );
+      const balanceAfter = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
+      await recordCreditTransaction(payment.user_id, "monthly_allocation", newAllowance, balanceAfter, {
+        planId: plan.id,
+        periodStart: new Date().toISOString(),
+        periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        paymentId: payment.id,
+        note: `Plan upgrade to ${plan.name}: ${newAllowance.toLocaleString()} credits added to existing balance. Carried forward ${oldAllowance.toLocaleString()} unused credits from ${oldPlan?.name || oldPlanId}. Total available: ${balanceAfter.toLocaleString()} credits.`,
+      });
+    }
   } else {
     const plan = await one("select * from plans where id = $1", [payment.plan_id]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");

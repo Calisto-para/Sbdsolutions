@@ -256,6 +256,11 @@ await okAsync("a failed payment never activates the upgrade", async () => {
 
 await okAsync("a verified upgrade changes the plan without resetting usage or the billing date", async () => {
   const before = await one("select * from subscriptions where user_id = $1", [alice.id]);
+  const beforePlan = await one("select * from plans where id = $1", [before.plan_id]);
+  const beforeAllowance = beforePlan?.unlimited_credits ? 0 : Math.max(0, Number(beforePlan?.credit_limit || 0));
+  const beforeUsed = Number(before.credits_used || 0);
+  const beforeBonus = Number(before.bonus_credits || 0);
+  const beforeAvailable = beforeAllowance - beforeUsed + beforeBonus;
   const payment = await one(
     `insert into payments (user_id, plan_id, target_plan_id, kind, amount, currency,
                            payment_currency, local_amount, status, method, reference)
@@ -265,8 +270,14 @@ await okAsync("a verified upgrade changes the plan without resetting usage or th
   );
   await activatePayment(payment, { method: "flutterwave" });
   const after = await one("select * from subscriptions where user_id = $1", [alice.id]);
+  const afterPlan = await one("select * from plans where id = $1", [after.plan_id]);
   assert(after.plan_id === "professional", `plan should be professional, got ${after.plan_id}`);
-  near(after.credits_used, before.credits_used, "used credits must be kept");
+  // Upgrade rule: existing available balance + full new plan allowance.
+  // beforeAvailable + newAllowance = expected remaining.
+  const newAllowance = afterPlan?.unlimited_credits ? 0 : Math.max(0, Number(afterPlan?.credit_limit || 0));
+  const expectedRemaining = beforeAvailable + newAllowance;
+  const breakdown = creditBreakdown(afterPlan, after);
+  near(breakdown.remaining, expectedRemaining, `upgrade: ${beforeAvailable.toLocaleString()} existing + ${newAllowance.toLocaleString()} new = ${expectedRemaining.toLocaleString()} available`);
   near(after.bonus_credits, before.bonus_credits, "purchased credits must be kept");
   assert(
     new Date(after.current_period_end).getTime() === new Date(before.current_period_end).getTime(),

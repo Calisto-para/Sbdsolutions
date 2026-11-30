@@ -1672,6 +1672,23 @@
 .live-msg-who {
   font-size: 0.7rem;
   color: #7b8aa3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+/* Stored creation time, quietly separated from the author name so it informs
+   without crowding the conversation. */
+.live-msg-time {
+  color: #8b99ad;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.live-msg--team .live-msg-time,
+.live-msg--team .live-msg-who {
+  justify-content: flex-end;
 }
 
 .live-msg p {
@@ -1728,7 +1745,8 @@
 }
 
 .live-msg--system .live-msg-who {
-  display: none;
+  justify-content: center;
+  font-size: 0.66rem;
 }
 
 .live-composer {

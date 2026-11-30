@@ -6,6 +6,7 @@ import { requireAuth } from "../auth.js";
 import {
   STATUS,
   addSystemMessage,
+  addSystemMessageOnce,
   broadcastMessage,
   broadcastStatus,
   findOwnedConversation,
@@ -79,6 +80,9 @@ const summaryShape = (row) => ({
   expiredAt: row.human_expired_at || null,
   acceptedAt: row.human_accepted_at || null,
   contactedAt: row.human_contact_at || null,
+  resolvedAt: row.resolved_at || null,
+  /* 'owner' for Mark Resolved, 'customer' when the visitor ended the chat. */
+  resolvedBy: row.resolved_by || "",
   contact: row.human_contact && Object.keys(row.human_contact).length ? row.human_contact : null,
   updatedAt: row.last_message_at || row.updated_at,
 });
@@ -120,8 +124,11 @@ router.get("/summary", async (req, res, next) => {
         resolved: Number(row?.resolved || 0),
         unread: Number(unread?.count || 0),
       },
-      /* The browser aligns its countdown to this clock, never its own. */
+      /* The browser aligns its countdown to this clock, never its own. The
+         timezone drives message timestamps in the thread, so the owner always
+         reads them in the business's own time. */
       serverNow: new Date().toISOString(),
+      timezone: (await getSupportSettings(req.user.id)).timezone || "UTC",
     });
   } catch (error) {
     next(error);
@@ -277,6 +284,7 @@ router.post("/conversations/:id/accept", async (req, res, next) => {
       `update conversations
           set status = 'human_active',
               takeover = true,
+              resolved_by = '',
               human_assigned_to = $2,
               human_assigned_at = now(),
               human_accepted_at = now(),
@@ -315,7 +323,7 @@ router.post("/conversations/:id/accept", async (req, res, next) => {
 
     /* The visitor sees this immediately (SSE, or the next poll): the wait is
        over and the conversation is with a person. */
-    await addSystemMessage(row.id, "A team member has joined the conversation. How can we help you?");
+    await addSystemMessageOnce(row.id, "A team member has joined the conversation. How can we help you?");
     broadcastStatus(row);
 
     res.json({
@@ -342,6 +350,7 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
       `update conversations
           set status = 'human_active',
               takeover = true,
+              resolved_by = '',
               human_assigned_to = $3,
               human_assigned_at = now(),
               human_accepted_at = coalesce(human_accepted_at, now()),
@@ -352,7 +361,8 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
       [conversation.id, req.user.id, req.user.id]
     );
 
-    await addSystemMessage(
+    /* Taking over twice (or a second tab doing it) still leaves one notice. */
+    await addSystemMessageOnce(
       conversation.id,
       "A team member has joined the conversation. How can we help you?"
     );
@@ -381,6 +391,7 @@ router.post("/conversations/:id/return", async (req, res, next) => {
       `update conversations
           set status = 'ai_active',
               takeover = false,
+              resolved_by = '',
               human_assigned_to = null,
               human_assigned_at = null,
               human_requested_at = null,
@@ -417,13 +428,15 @@ router.post("/conversations/:id/resolve", async (req, res, next) => {
               takeover = false,
               human_assigned_to = null,
               resolved_at = now(),
+              resolved_by = 'owner',
               owner_last_read_at = now(),
               updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
       [conversation.id, req.user.id]
     );
-    await addSystemMessage(conversation.id, "This conversation has been marked as resolved.");
+    /* The visitor's widget shows the same final status, exactly once. */
+    await addSystemMessageOnce(conversation.id, "This conversation has been resolved.");
     broadcastStatus(row);
     res.json({ conversation: summaryShape(row), message: "Conversation marked as resolved." });
   } catch (error) {
@@ -438,7 +451,7 @@ router.post("/conversations/:id/reopen", async (req, res, next) => {
 
     const row = await one(
       `update conversations
-          set status = 'ai_active', resolved_at = null, takeover = false, updated_at = now()
+          set status = 'ai_active', resolved_at = null, resolved_by = '', takeover = false, updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
       [conversation.id, req.user.id]

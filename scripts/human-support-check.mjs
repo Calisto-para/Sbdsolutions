@@ -264,6 +264,19 @@ try {
     /\.sbdw-wait\{[^}]*max-height:calc\(100% - 168px\)/.test(widgetAsset),
     "panel-fit css"
   );
+  check(
+    "served widget shows one top status banner, not a stacked note",
+    widgetAsset.includes("sbdw-banner") &&
+      widgetAsset.includes("A representative joined the chat.") &&
+      widgetAsset.includes("This conversation has been resolved.") &&
+      !widgetAsset.includes("sbdw-note--team"),
+    "banner markup"
+  );
+  check(
+    "resolved widget offers a fresh conversation",
+    widgetAsset.includes("Start a new conversation"),
+    "new-chat button"
+  );
 
   const defaultsB = await ownerB("/api/live/support-settings");
   check(
@@ -412,6 +425,34 @@ try {
   check("visitor sees the human-connected message", Boolean(joined), joined ? "present" : "missing");
   check("visitor conversation switches to human active", visitorView.body.status === "human_active" && visitorView.body.takeover === true, visitorView.body.status);
 
+  /* Regression: the widget used to add its own joined note on every render and
+     accept/takeover wrote a new system line each time, so the notice stacked
+     under later messages. Exactly one stored notice, and repeats are ignored. */
+  const joinCount = (messages) =>
+    (messages || []).filter((message) => String(message.content).includes("A team member has joined the conversation")).length;
+  check("joined notice is stored exactly once", joinCount(visitorView.body.messages) === 1, `${joinCount(visitorView.body.messages)}`);
+  const takeoverAgain = await ownerA(`/api/live/conversations/${conversationId}/takeover`, { method: "POST" });
+  const afterSecondTakeover = await widget(seed.a.publicKey, `/conversation/${conversationId}`);
+  check(
+    "accepting or taking over again does not repeat the joined notice",
+    takeoverAgain.status === 200 && joinCount(afterSecondTakeover.body.messages) === 1,
+    `${joinCount(afterSecondTakeover.body.messages)}`
+  );
+
+  const dashboardDetail = await ownerA(`/api/live/conversations/${conversationId}`);
+  check(
+    "every dashboard message carries its stored creation time",
+    (dashboardDetail.body.messages || []).length > 0 &&
+      dashboardDetail.body.messages.every((message) => message.createdAt && Number.isFinite(new Date(message.createdAt).getTime())),
+    `${dashboardDetail.body.messages?.length || 0} messages`
+  );
+  const dashboardClock = await ownerA("/api/live/summary");
+  check(
+    "dashboard is told the business timezone for message times",
+    dashboardClock.body.timezone === "Africa/Lagos",
+    dashboardClock.body.timezone || "missing"
+  );
+
   const afterAccept = await widget(seed.a.publicKey, `/conversation/${conversationId}/support`);
   check("countdown stops on acceptance", afterAccept.body.status === "human_active" && afterAccept.body.takeover === true && afterAccept.body.remainingSeconds === null, `${afterAccept.body.status}/${afterAccept.body.remainingSeconds}`);
 
@@ -535,6 +576,116 @@ try {
     "resolved requests move to the Resolved view",
     resolved.status === 200 && (resolvedList.body.conversations || []).some((row) => row.id === c4),
     `HTTP ${resolved.status}`
+  );
+
+  /* ---------- 10a. owner resolution reaches the customer widget ---------- */
+  const resolvedWidget = await widget(seed.a.publicKey, `/conversation/${c4}`);
+  check(
+    "customer widget shows the same resolved status as the dashboard",
+    resolvedWidget.body.status === "resolved",
+    resolvedWidget.body.status
+  );
+  const resolveLines = (resolvedWidget.body.messages || []).filter((message) =>
+    String(message.content).includes("This conversation has been resolved")
+  );
+  check("resolution is written once in the transcript", resolveLines.length === 1, `${resolveLines.length}`);
+  const resolvedAgain = await ownerA(`/api/live/conversations/${c4}/resolve`, { method: "POST" });
+  const afterResolvedAgain = await widget(seed.a.publicKey, `/conversation/${c4}`);
+  const resolveLinesAgain = (afterResolvedAgain.body.messages || []).filter((message) =>
+    String(message.content).includes("This conversation has been resolved")
+  );
+  check(
+    "resolving again does not duplicate the final status",
+    resolvedAgain.status === 200 && resolveLinesAgain.length === 1,
+    `${resolveLinesAgain.length}`
+  );
+  const resolvedHumanList = await ownerA("/api/live/conversations?filter=human");
+  check(
+    "a resolved conversation leaves Active human chats",
+    !(resolvedHumanList.body.conversations || []).some((row) => row.id === c4),
+    `${resolvedHumanList.body.conversations?.length || 0} active`
+  );
+  check(
+    "dashboard records who resolved it",
+    (resolvedList.body.conversations || []).find((row) => row.id === c4)?.resolvedBy === "owner",
+    (resolvedList.body.conversations || []).find((row) => row.id === c4)?.resolvedBy || "missing"
+  );
+
+  /* ---------- 10b. customer ends the conversation ---------- */
+  const v6 = visitor("a6");
+  const c6 = (await widget(seed.a.publicKey, "/conversation", { visitorId: v6 })).body.conversationId;
+  await widget(seed.a.publicKey, `/conversation/${c6}/human`, { visitorId: v6 });
+  await ownerA(`/api/live/conversations/${c6}/accept`, { method: "POST" });
+  await ownerA(`/api/live/conversations/${c6}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ message: "We are on it." }),
+  });
+
+  const ended = await widget(seed.a.publicKey, `/conversation/${c6}/end`, {});
+  check(
+    "customer ending the chat resolves it on the server",
+    ended.status === 200 && ended.body.status === "resolved" && ended.body.resolvedBy === "customer",
+    `${ended.status} ${ended.body.resolvedBy || ""}`
+  );
+  const endedDetail = await ownerA(`/api/live/conversations/${c6}`);
+  check(
+    "dashboard immediately reads the customer-ended status",
+    endedDetail.body.conversation?.status === "resolved" && endedDetail.body.conversation?.resolvedBy === "customer",
+    `${endedDetail.body.conversation?.status}/${endedDetail.body.conversation?.resolvedBy}`
+  );
+  const endLines = (endedDetail.body.messages || []).filter((message) =>
+    String(message.content).includes("The customer ended this conversation")
+  );
+  check("customer-ended history is written once", endLines.length === 1, `${endLines.length}`);
+  const resolvedAfterEnd = await ownerA("/api/live/conversations?filter=resolved");
+  const humanAfterEnd = await ownerA("/api/live/conversations?filter=human");
+  check(
+    "customer-ended chat moves into Resolved and leaves Active human chats",
+    (resolvedAfterEnd.body.conversations || []).some((row) => row.id === c6) &&
+      !(humanAfterEnd.body.conversations || []).some((row) => row.id === c6),
+    `${resolvedAfterEnd.body.conversations?.length || 0} resolved`
+  );
+  const endNotes = await ownerA("/api/notifications");
+  check(
+    "owner notified once that the customer ended the chat",
+    (endNotes.body.notifications || []).filter((row) => row.kind === "conversation_ended" && row.conversationId === c6).length === 1,
+    "conversation_ended"
+  );
+
+  const endedTwice = await widget(seed.a.publicKey, `/conversation/${c6}/end`, {});
+  const endedDetailTwice = await ownerA(`/api/live/conversations/${c6}`);
+  const endLinesTwice = (endedDetailTwice.body.messages || []).filter((message) =>
+    String(message.content).includes("The customer ended this conversation")
+  );
+  const endNotesTwice = await ownerA("/api/notifications");
+  check(
+    "ending twice stays resolved without duplicate history or notification",
+    endedTwice.status === 200 &&
+      endedTwice.body.already === true &&
+      endLinesTwice.length === 1 &&
+      (endNotesTwice.body.notifications || []).filter((row) => row.kind === "conversation_ended" && row.conversationId === c6).length === 1,
+    `${endLinesTwice.length} lines`
+  );
+
+  /* A resolved chat is history: asking for a person again must not reopen it,
+     and starting a new chat produces a genuinely new conversation. */
+  const humanOnResolved = await widget(seed.a.publicKey, `/conversation/${c6}/human`, { visitorId: v6 });
+  check(
+    "a resolved conversation is not silently reopened",
+    humanOnResolved.status === 409,
+    `HTTP ${humanOnResolved.status}`
+  );
+  const restarted = await widget(seed.a.publicKey, "/conversation", { visitorId: v6 });
+  check(
+    "requesting human support again starts a new conversation",
+    restarted.status === 200 && restarted.body.conversationId && restarted.body.conversationId !== c6,
+    `${String(restarted.body.conversationId).slice(0, 8)} vs ${String(c6).slice(0, 8)}`
+  );
+  const restartedHuman = await widget(seed.a.publicKey, `/conversation/${restarted.body.conversationId}/human`, { visitorId: v6 });
+  check(
+    "the new conversation can request a human independently",
+    restartedHuman.status === 200 && restartedHuman.body.status === "human_requested",
+    `${restartedHuman.status} ${restartedHuman.body.status}`
   );
 
   /* ---------- 11. real countdown expiry (server clock, not the browser) ---------- */

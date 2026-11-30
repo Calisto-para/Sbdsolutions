@@ -36,16 +36,31 @@ function useTick() {
   return now;
 }
 
-const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short" });
-
-const when = (value) => {
-  if (!value) return "";
-  const date = new Date(value);
-  const today = new Date();
-  return date.toDateString() === today.toDateString()
-    ? timeFormat.format(date)
-    : dayFormat.format(date);
+/* Message times come from the stored `created_at`, never from when the
+   dashboard loaded, and are rendered in the business's configured timezone. */
+const makeTimeFormats = (timezone) => {
+  let zone = timezone || "UTC";
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: zone }).format(new Date());
+  } catch {
+    zone = "UTC";
+  }
+  return {
+    zone,
+    time: new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone }),
+    day: new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: zone }),
+    dayMonth: new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", timeZone: zone }),
+    full: new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: zone }),
+    fullWithSeconds: new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZone: zone,
+    }),
+  };
 };
 
 const initial = (value) => String(value || "V").trim().charAt(0).toUpperCase();
@@ -57,8 +72,13 @@ const STATUS_LABEL = {
   resolved: "Resolved",
 };
 
-const statusText = (item) =>
-  item.status === "human_requested" && item.expiredAt ? "Missed — waiting" : STATUS_LABEL[item.status] || item.status;
+const statusText = (item) => {
+  if (item.status === "resolved") {
+    return item.resolvedBy === "customer" ? "Customer ended conversation" : "Conversation resolved";
+  }
+  if (item.status === "human_requested" && item.expiredAt) return "Missed — waiting";
+  return STATUS_LABEL[item.status] || item.status;
+};
 
 export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const [list, setList] = useState([]);
@@ -74,6 +94,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const [notice, setNotice] = useState("");
   const [mobileView, setMobileView] = useState(initialConversationId ? "thread" : "list");
   const [live, setLive] = useState("connecting");
+  const [timezone, setTimezone] = useState("UTC");
   const [loading, setLoading] = useState(false);
   const transcriptRef = useRef(null);
   const sourceRef = useRef(null);
@@ -95,6 +116,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
       ]);
       setList(data.conversations);
       setCounts(summary.counts);
+      if (summary.timezone) setTimezone(summary.timezone);
       /* Align the countdowns to the server clock once per refresh. */
       const serverTime = summary.serverNow || data.serverNow;
       if (serverTime) setSkew(new Date(serverTime).getTime() - Date.now());
@@ -143,7 +165,10 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   useEffect(() => {
     loadList({ filter: "all", query: "" }).catch((err) => setError(err.message));
     api("/live/summary")
-      .then((data) => setCounts(data.counts))
+      .then((data) => {
+        setCounts(data.counts);
+        if (data.timezone) setTimezone(data.timezone);
+      })
       .catch(() => {});
   }, []);
 
@@ -229,7 +254,40 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
 
   const conversation = detail?.conversation;
   const status = conversation?.status || "";
-  const messages = detail?.messages || [];
+  const formats = useMemo(() => makeTimeFormats(timezone), [timezone]);
+  /* Older accepts wrote the same "team joined" system line more than once.
+     Collapse identical system lines here, and use timestamps from the stored
+     message for every row. */
+  const messages = useMemo(() => {
+    const seen = new Set();
+    return (detail?.messages || []).filter((message) => {
+      if (message.author !== "system") return true;
+      const key = `system:${message.content}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [detail?.messages]);
+
+  const messageWhen = (value) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    const key = formats.day.format(date);
+    const clock = formats.time.format(date);
+    if (key === formats.day.format(new Date())) return `Today, ${clock}`;
+    if (key === formats.day.format(new Date(Date.now() - 86400000))) return `Yesterday, ${clock}`;
+    return `${formats.full.format(date)}, ${clock}`;
+  };
+
+  const shortWhen = (value) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    return formats.day.format(date) === formats.day.format(new Date())
+      ? formats.time.format(date)
+      : formats.dayMonth.format(date);
+  };
   const now = useTick();
   const countdown = remainingFor(
     conversation
@@ -415,7 +473,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                   <span className="live-thread-body">
                     <span className="live-thread-top">
                       <strong>{item.visitorName || item.title || "Website visitor"}</strong>
-                      <time>{when(item.updatedAt)}</time>
+                      <time dateTime={item.updatedAt || undefined}>{shortWhen(item.updatedAt)}</time>
                     </span>
                     <span className="live-thread-preview">{item.lastMessage || "No messages yet"}</span>
                     <span className="live-thread-meta">
@@ -530,7 +588,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                       : "Waiting for a human operator"}
                   </strong>
                   <span>
-                    Requested {when(conversation.requestedAt)}
+                    Requested {shortWhen(conversation.requestedAt)}
                     {conversation.support?.waitMinutes || conversation.waitMinutes
                       ? ` · expected within ${conversation.support?.waitMinutes || conversation.waitMinutes} min`
                       : ""}
@@ -563,7 +621,7 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                   <span className="live-visitor-msg">“{conversation.contact.message}”</span>
                 ) : null}
                 {conversation.contactedAt ? (
-                  <span>Details left {when(conversation.contactedAt)}</span>
+                  <span>Details left {shortWhen(conversation.contactedAt)}</span>
                 ) : null}
                 {detail.lead?.source ? <span>Source: {detail.lead.source}</span> : null}
               </div>
@@ -585,7 +643,16 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                     }`}
                   >
                     <span className="live-msg-who">
-                      {authorLabel(message)} · {when(message.createdAt)}
+                      {authorLabel(message)}
+                      {message.createdAt ? (
+                        <time
+                          className="live-msg-time"
+                          dateTime={message.createdAt}
+                          title={`${formats.fullWithSeconds.format(new Date(message.createdAt))} (${formats.zone})`}
+                        >
+                          {messageWhen(message.createdAt)}
+                        </time>
+                      ) : null}
                       {message.status === "sending" ? " · sending…" : ""}
                       {message.status === "failed" ? " · not sent" : ""}
                     </span>
@@ -599,7 +666,10 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
 
             {status === "resolved" ? (
               <p className="panel-note live-composer-note">
-                This conversation is resolved. Reopen it to reply — the full history is kept.
+                {conversation.resolvedBy === "customer"
+                  ? "Conversation ended by the customer. The widget shows the same status and the full history is kept."
+                  : "Conversation resolved. The customer's widget shows the same status and the full history is kept."}{" "}
+                Reopen it to reply.
               </p>
             ) : status === "human_active" ? (
               <form className="live-composer" onSubmit={send}>

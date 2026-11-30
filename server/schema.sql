@@ -381,6 +381,9 @@ alter table conversations add column if not exists human_requested_at timestampt
 alter table conversations add column if not exists human_assigned_at timestamptz;
 alter table conversations add column if not exists human_assigned_to uuid references users(id) on delete set null;
 alter table conversations add column if not exists resolved_at timestamptz;
+/* Who ended a resolved conversation: 'owner' (Mark Resolved) or 'customer'
+   (End chat in the widget), so both dashboards can say what happened. */
+alter table conversations add column if not exists resolved_by text not null default '';
 alter table conversations add column if not exists last_message_at timestamptz not null default now();
 alter table conversations add column if not exists last_visitor_message_at timestamptz;
 /* The last time the owner opened the thread, used for unread counts. */

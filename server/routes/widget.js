@@ -16,9 +16,12 @@ import { createNotification } from "../notify.js";
 import {
   STATUS,
   addSystemMessage,
+  addSystemMessageOnce,
   aiPaused,
   broadcastMessage,
+  broadcastStatus,
   normalizeStatus,
+  notifyConversationEnded,
   notifyHumanContact,
   notifyHumanRequest,
   notifyVisitorMessage,
@@ -766,8 +769,10 @@ router.get("/:key/visitor/:visitorId/conversations", limiter, async (req, res, n
   }
 });
 
-/* The visitor can end the conversation themselves. It is kept in the dashboard
-   as resolved history; the visitor then starts a fresh conversation. */
+/* The visitor can end the conversation themselves. The same transition the
+   owner's "Mark Resolved" makes: one status row, one system line, an immediate
+   live update to both ends, and a single notification. Already-resolved chats
+   are left alone, so a retried request cannot duplicate anything. */
 router.post("/:key/conversation/:id/end", limiter, async (req, res, next) => {
   try {
     const assistant = await assistantByKey(req.params.key);
@@ -779,15 +784,34 @@ router.post("/:key/conversation/:id/end", limiter, async (req, res, next) => {
     );
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
 
-    await query(
+    if (normalizeStatus(conversation.status) === STATUS.RESOLVED) {
+      return res.json({ ok: true, status: "resolved", resolvedBy: conversation.resolved_by || "", already: true });
+    }
+
+    const row = await one(
       `update conversations
           set status = 'resolved', takeover = false, human_assigned_to = null,
-              resolved_at = now(), updated_at = now()
-        where id = $1`,
+              human_expired_at = case when status = 'human_requested' then now() else human_expired_at end,
+              resolved_at = now(), resolved_by = 'customer', updated_at = now()
+        where id = $1 and status <> 'resolved'
+        returning *`,
       [conversation.id]
     );
+    /* Another tab/visitor request ended it between the read and the update. */
+    if (!row) {
+      const current = await one("select * from conversations where id = $1", [conversation.id]);
+      return res.json({ ok: true, status: "resolved", resolvedBy: current?.resolved_by || "", already: true });
+    }
 
-    res.json({ ok: true, status: "resolved" });
+    await addSystemMessageOnce(row.id, "The customer ended this conversation.");
+    broadcastStatus(row);
+    try {
+      await notifyConversationEnded({ conversation: row });
+    } catch (error) {
+      console.error(`[widget] customer-end notification failed for ${row.id} — ${error.message}`);
+    }
+
+    res.json({ ok: true, status: "resolved", resolvedBy: "customer" });
   } catch (error) {
     next(error);
   }

@@ -155,7 +155,13 @@
     ".sbdw-typing span:nth-child(2){animation-delay:.15s}.sbdw-typing span:nth-child(3){animation-delay:.3s}",
     "@keyframes sbdw-typing{0%,80%,100%{transform:translateY(0);opacity:.45}40%{transform:translateY(-4px);opacity:1}}",
     ".sbdw-note{font-size:12px;color:#40506b;align-self:center;text-align:center}",
-    ".sbdw-note--team{background:#e8eefc;border-radius:9px;padding:7px 10px;align-self:stretch;text-align:left;color:#0b1f3a;font-weight:600}",
+    /* One status banner at the top of the transcript. It is derived from the
+       server status, not appended as a new message, so refreshes and team
+       replies can never stack a second copy under the conversation. */
+    ".sbdw-banner{align-self:stretch;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:600;text-align:center;line-height:1.4}",
+    ".sbdw-banner--team{background:#e8eefc;border:1px solid #b9cdf0;color:#0b1f3a}",
+    ".sbdw-banner--resolved{background:#eef8ef;border:1px solid #bfe3bf;color:#14532d}",
+    ".sbdw-new{align-self:center;border:0;border-radius:9px;padding:8px 12px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;background:#0b5cff;color:#fff}",
     ".sbdw-msg--system{align-self:stretch;background:#eef4ff;border:1px dashed #b9cdf0;color:#40506b;font-size:12px;max-width:100%;border-radius:9px;padding:8px 10px}",
     ".sbdw-offline{display:none;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid #e6eefb;background:#fffaf0}",
     ".sbdw-offline.is-open{display:flex}",
@@ -550,16 +556,61 @@
     send.textContent = state.busy ? "Sending…" : "Send";
   }
 
+  /* A "team joined" line is history written by the server. It is shown once as
+     a top banner (below), so the transcript itself drops every copy, including
+     duplicates written before this fix. Other system lines are shown once each. */
+  function isJoinNotice(message) {
+    return (
+      message &&
+      message.author === "system" &&
+      /has joined the conversation|representative (has )?joined/i.test(String(message.content || ""))
+    );
+  }
+
+  function transcriptMessages(messages, hideResolved) {
+    var seen = {};
+    return messages.filter(function (message) {
+      if (isJoinNotice(message)) return false;
+      /* The resolved banner already says this; a second identical line under
+         the last messages is the repetition this fix removes. */
+      if (
+        hideResolved &&
+        message.author === "system" &&
+        /^this conversation has been resolved\.?$/i.test(String(message.content || "").trim())
+      ) {
+        return false;
+      }
+      if (message.author === "system") {
+        var seenKey = "system:" + message.content;
+        if (seen[seenKey]) return false;
+        seen[seenKey] = true;
+      }
+      return true;
+    });
+  }
+
   /* The whole transcript is rebuilt from one source of truth every time, so a
      message cannot appear twice and the welcome line cannot be repeated. */
   function render(note) {
     log.innerHTML = "";
     var messages = state.viewing ? state.viewing.messages : state.messages;
+    /* The resolved status is always represented by the banner or the note; the
+       duplicate stored line never needs to be drawn as a message. */
+    var items = transcriptMessages(messages || [], true);
 
-    if (!messages.length) {
+    /* Exactly one status banner, first in the conversation. It follows the
+       server status, so it survives a refresh and moves down never. */
+    if (!state.viewing && state.status === "human_active") {
+      addNote("A representative joined the chat. Replies now come from our team.", "sbdw-banner sbdw-banner--team");
+    }
+    if (!state.viewing && isEnded()) {
+      addNote("This conversation has been resolved.", "sbdw-banner sbdw-banner--resolved");
+    }
+
+    if (!items.length && !isEnded()) {
       addMessage({ role: "assistant", author: "ai", content: config.welcomeMessage });
     } else {
-      messages.forEach(addMessage);
+      items.forEach(addMessage);
     }
 
     if (!state.viewing && state.status === "human_requested" && !state.takeover) {
@@ -570,11 +621,15 @@
         "sbdw-note"
       );
     }
-    if (!state.viewing && state.status === "human_active") {
-      addNote("A member of our team has joined this chat — replies now come from the team.", "sbdw-note sbdw-note--team");
-    }
     if (!state.viewing && isEnded()) {
-      addNote("This conversation has ended. Your chat is saved under Previous chats.");
+      /* A clear, one-tap way to reach a person again: a new conversation, never
+         a silent reopening of the resolved one. */
+      var again = el("button", "sbdw-new", "Start a new conversation");
+      again.type = "button";
+      again.addEventListener("click", function () {
+        startFresh(true);
+      });
+      log.appendChild(again);
     }
     if (!state.viewing && state.pending) {
       var box = el("div", "sbdw-retry");
@@ -663,7 +718,7 @@
         state.viewing.messages = data.messages || [];
         render(
           data.status === "resolved"
-            ? "This conversation has ended. Start a new chat whenever you are ready."
+            ? "This conversation has been resolved. Start a new chat whenever you are ready."
             : "You are reading an earlier conversation. Start a new chat to keep talking."
         );
       })
@@ -713,6 +768,10 @@
         if (state.status === "resolved") {
           stopPoll();
           stopStream();
+          /* A resolved chat is read-only history: a later refresh must not
+             restore it as the open conversation. The transcript stays on
+             screen until the visitor starts a new chat. */
+          writeStore(conversationStore, "");
         } else {
           startStream();
         }
@@ -853,6 +912,7 @@
         if (state.status === "resolved") {
           stopStream();
           stopPoll();
+          writeStore(conversationStore, "");
         }
         render();
       }

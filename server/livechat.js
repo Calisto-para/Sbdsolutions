@@ -87,6 +87,20 @@ export async function addSystemMessage(conversationId, content) {
   return row;
 }
 
+/* Status lines are written once per conversation. Accepting, taking over or
+   reloading can run the same transition more than once, so without this the
+   visitor would see the same "joined" notice stacked under later messages. */
+export async function addSystemMessageOnce(conversationId, content) {
+  const existing = await one(
+    `select id from messages
+      where conversation_id = $1 and author = 'system' and content = $2
+      limit 1`,
+    [conversationId, content]
+  );
+  if (existing) return null;
+  return addSystemMessage(conversationId, content);
+}
+
 export const shapeMessage = (row) =>
   row
     ? {
@@ -180,6 +194,33 @@ export async function notifyHumanContact({ conversation, contact }) {
     pushBody: `${who} left contact details after waiting for a human.`,
     tag: `sbd-human-contact-${conversation.id}`,
     forcePush: true,
+  });
+}
+
+/* The visitor ended the chat from the widget. The owner hears about it once,
+   through the same notification centre/email/push used by every other support
+   event, and both ends then read the same resolved status. */
+export async function notifyConversationEnded({ conversation }) {
+  const who = conversation.visitor_name || "A website visitor";
+  const reference = `CHAT-${String(conversation.id).slice(0, 8).toUpperCase()}`;
+  const stamp = new Date(conversation.resolved_at || Date.now()).toISOString().slice(0, 19);
+  return createNotification({
+    userId: conversation.user_id,
+    kind: "conversation_ended",
+    level: "info",
+    title: "Customer ended the conversation",
+    body: `${who} ended the chat. The full history is kept in Resolved.`,
+    link: `/dashboard?tab=live&filter=resolved&conversation=${conversation.id}`,
+    conversationId: conversation.id,
+    dedupeKey: `conversation-ended:${conversation.id}:${stamp}`,
+    emailSubject: `Conversation ended by the customer — ${reference}`,
+    emailText: [
+      `${who} ended the website chat.`,
+      `Reference: ${reference}`,
+      "The full conversation history is kept in the Resolved view of Live Chat.",
+    ].join("\n"),
+    pushBody: `${who} ended the chat.`,
+    tag: `sbd-ended-${conversation.id}`,
   });
 }
 

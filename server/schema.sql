@@ -447,6 +447,7 @@ create index if not exists push_devices_user_idx on push_devices (user_id, last_
    reset by a renewal. */
 alter table subscriptions add column if not exists bonus_credits numeric(18, 2) not null default 0;
 alter table subscriptions add column if not exists monthly_credits_used numeric(18, 6) not null default 0;
+alter table subscriptions add column if not exists migration_held boolean not null default false;
 alter table subscriptions add column if not exists blocked_services jsonb not null default '[]'::jsonb;
 alter table payments add column if not exists kind text not null default 'plan';
 alter table payments add column if not exists credit_amount integer;

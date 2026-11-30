@@ -596,80 +596,171 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const oldAllowance = oldPlan && !oldPlan.unlimited_credits && oldPlan.custom === false
       ? Number(oldPlan.credit_limit || 0)
       : 0;
-    /* If monthly_credits_used is tracked (fresh accounts via chargeAiUsage),
-       use it directly. For migrated accounts where monthly_credits_used is 0
-       but credits_used > 0, treat the entire credits_used as monthly usage
-       on the first renewal — after that, the separate counter keeps accurate
-       track. */
+    /* Determine whether we can safely distinguish monthly from purchased
+       consumption. Three cases:
+
+       1. monthly_credits_used > 0: freshly tracked account. The separate
+          counter tells us exactly how much monthly consumption happened.
+          Safe to reset only monthly_credits_used and subtract that amount
+          from the combined credits_used.
+
+       2. monthly_credits_used = 0 AND bonus_credits = 0: the account has
+          no purchased credits, so every credit consumed must be monthly.
+          Safe to reset credits_used entirely.
+
+       3. monthly_credits_used = 0 AND bonus_credits > 0 AND credits_used > 0:
+          migrated account with purchased credits and unknown breakdown.
+          We cannot tell which consumption was monthly vs purchased. The
+          conservative rule is to NEVER reset credits_used here — doing so
+          could restore purchased credits the customer already consumed.
+          Instead we keep the historical balance, record a migration_hold
+          transaction, and allocate the new monthly allowance as a fresh
+          addition without resetting the old counter. The customer keeps
+          their current total; the new monthly allowance is added on top.
+          An admin can reconcile manually from the credit-transactions audit
+          trail once ai_usage_events or credit_purchases make the breakdown
+          possible.
+
+       4. monthly_credits_used = 0 AND credits_used = 0: nothing to reset.
+          Fresh account or account that never used credits. Allocate normally. */
     const rawMonthlyUsed = Number(before?.monthly_credits_used || 0);
-    const trackedMonthly = rawMonthlyUsed > 0;
-    const oldMonthlyUsed = oldAllowance > 0
-      ? Math.min(trackedMonthly ? rawMonthlyUsed : Number(before?.credits_used || 0), oldAllowance)
-      : 0;
-    const oldMonthlyUnused = oldAllowance > 0 ? Math.max(0, oldAllowance - oldMonthlyUsed) : 0;
-    const oldTotalBalance = Number(before?.credits_used || 0) + Number(before?.bonus_credits || 0);
+    const bonusCredits = Number(before?.bonus_credits || 0);
+    const totalUsed = Number(before?.credits_used || 0);
+    const hasPurchased = bonusCredits > 0;
+    // Migration-hold: monthly_credits_used was never tracked (pre-migration),
+    // purchased credits exist, and there is consumption to account for.
+    // When monthly_credits_used = 0 and bonus_credits > 0 and credits_used > 0,
+    // we cannot distinguish monthly from purchased consumption. The conservative
+    // rule: hold the balance and do not reset. This never restores purchased
+    // credits.
+    //
+    // If monthly_credits_used > 0, the separate counter tells us the breakdown
+    // and normal reset is safe. If bonus_credits = 0, all consumption is monthly
+    // (no purchased credits to protect). If credits_used = 0, nothing to reset.
+    const hasUnknownConsumption = rawMonthlyUsed === 0 && hasPurchased && totalUsed > 0;
 
-    await query(
-      `update subscriptions
-          set plan_id = $2, status = 'active', cancel_at_period_end = false,
-              current_period_end = now() + interval '30 days',
-              period_start_at = now(),
-              tokens_used = 0,
-              /* A verified renewal is the only thing that resets the month's
-                 SBD AI credits and internal API spend — never a refresh or a
-                 new sign-in. Only monthly_credits_used is reset; credits_used
-                 retains the purchased-credit consumption record so purchased
-                 credits are never restored by renewal. */
-              monthly_credits_used = 0,
-              credits_used = greatest(0, coalesce(credits_used, 0) - $3::numeric),
-              spending_used = 0,
-              updated_at = now()
-        where user_id = $1`,
-      [payment.user_id, plan.id, oldMonthlyUsed]
-    );
-
-    /* Record the audit trail: old monthly credits (used + unused) expired,
-       and the new plan allowance is allocated. Purchased credits are untouched
-       and are not part of this exchange. */
-    if (oldAllowance > 0) {
-      const after = await one(
-        "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
-        [payment.user_id]
-      );
-      const newTotalBalance = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
+    if (hasUnknownConsumption) {
+      // Case 3: cannot distinguish. Do NOT reset credits_used.
+      // Allocate the new monthly allowance without resetting the old counter.
       const newAllowance = plan.unlimited_credits || plan.custom
         ? 0
         : Number(plan.credit_limit || 0);
 
-      /* Record expiration of old monthly credits (both used and unused portions).
-         The used portion is the monthly consumption; the unused portion is the
-         expired allowance. Purchased credits are not part of this transaction. */
-      const expiredAmount = -(oldMonthlyUsed + oldMonthlyUnused);
+      await query(
+        `update subscriptions
+            set plan_id = $2, status = 'active', cancel_at_period_end = false,
+                current_period_end = now() + interval '30 days',
+                period_start_at = now(),
+                tokens_used = 0,
+                monthly_credits_used = 0,
+                migration_held = true,
+                spending_used = 0,
+                updated_at = now()
+          where user_id = $1`,
+        [payment.user_id, plan.id]
+      );
+
+      // Record that we held the historical balance due to unknown breakdown.
       await recordCreditTransaction(payment.user_id, "monthly_expiry",
-        expiredAmount,
-        newTotalBalance,
+        0,
+        totalUsed + bonusCredits,
         {
           planId: oldPlanId,
           periodStart: before?.current_period_end ? new Date(before.current_period_end).getTime() - 30 * 24 * 60 * 60 * 1000 : null,
           periodEnd: before?.current_period_end || null,
           paymentId: payment.id,
-          note: `Monthly credits expired: ${oldMonthlyUsed.toLocaleString()} used, ${oldMonthlyUnused.toLocaleString()} unused (plan: ${oldPlan?.name || oldPlanId}). Purchased credits preserved: ${Math.max(0, Number(before?.bonus_credits || 0) - Math.max(0, Number(before?.credits_used || 0) - oldMonthlyUsed)).toLocaleString()} remaining.`,
+          note: `Monthly credits expired (migration hold): historical credits_used=${totalUsed.toLocaleString()}, bonus_credits=${bonusCredits.toLocaleString()}. Breakdown unknown — balance held to protect purchased credits. New allowance allocated separately. Contact support for reconciliation if ai_usage_events or credit_purchases can reconstruct the split.`,
         }
       );
 
-      /* Record allocation of the new monthly allowance. */
       if (newAllowance > 0) {
+        // Record the allocation but DO NOT add it to credits_used or make it
+        // available yet. The historical balance is held because we cannot
+        // distinguish monthly from purchased consumption. Making the new
+        // allowance available here could let the customer use credits they
+        // may not actually have (if historical consumption included purchased
+        // credits that we would incorrectly restore).
+        //
+        // The creditBreakdown for this account will show:
+        //   monthlyRemaining = 0 (no new allowance available until reconciled)
+        //   purchasedRemaining = max(0, bonus - credits_used) (conservative)
+        //
+        // An admin can reconcile manually using ai_usage_events and
+        // credit_purchases to reconstruct the monthly/purchased split,
+        // then update monthly_credits_used accordingly.
+        const after = await one("select credits_used, bonus_credits from subscriptions where user_id = $1", [payment.user_id]);
+        const heldBalance = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
         await recordCreditTransaction(payment.user_id, "monthly_allocation",
           newAllowance,
-          newTotalBalance,
+          heldBalance,
           {
             planId: plan.id,
             periodStart: new Date().toISOString(),
             periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
             paymentId: payment.id,
-            note: `New monthly allowance allocated: ${newAllowance.toLocaleString()} credits (plan: ${plan.name})`,
+            note: `New monthly allowance allocated but HELD for reconciliation: ${newAllowance.toLocaleString()} credits (plan: ${plan.name}). Historical balance held: ${totalUsed.toLocaleString()} credits_used + ${bonusCredits.toLocaleString()} bonus_credits = ${heldBalance.toLocaleString()} total. Breakdown unknown — monthly_credits_used is 0 and purchased credits exist. Contact support to reconcile using ai_usage_events and credit_purchases, then set monthly_credits_used to release the new allowance.`,
           }
         );
+      }
+    } else {
+      // Cases 1, 2, 4: safe to reset.
+      const oldMonthlyUsed = oldAllowance > 0
+        ? Math.min(rawMonthlyUsed > 0 ? rawMonthlyUsed : totalUsed, oldAllowance)
+        : 0;
+      const oldMonthlyUnused = oldAllowance > 0 ? Math.max(0, oldAllowance - oldMonthlyUsed) : 0;
+      const oldTotalBalance = totalUsed + bonusCredits;
+
+      await query(
+        `update subscriptions
+            set plan_id = $2, status = 'active', cancel_at_period_end = false,
+                current_period_end = now() + interval '30 days',
+                period_start_at = now(),
+                tokens_used = 0,
+                monthly_credits_used = 0,
+                credits_used = greatest(0, coalesce(credits_used, 0) - $3::numeric),
+                spending_used = 0,
+                updated_at = now()
+          where user_id = $1`,
+        [payment.user_id, plan.id, oldMonthlyUsed]
+      );
+
+      if (oldAllowance > 0) {
+        const after = await one(
+          "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
+          [payment.user_id]
+        );
+        const newTotalBalance = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
+        const newAllowance = plan.unlimited_credits || plan.custom
+          ? 0
+          : Number(plan.credit_limit || 0);
+
+        const expiredAmount = -(oldMonthlyUsed + oldMonthlyUnused);
+        await recordCreditTransaction(payment.user_id, "monthly_expiry",
+          expiredAmount,
+          newTotalBalance,
+          {
+            planId: oldPlanId,
+            periodStart: before?.current_period_end ? new Date(before.current_period_end).getTime() - 30 * 24 * 60 * 60 * 1000 : null,
+            periodEnd: before?.current_period_end || null,
+            paymentId: payment.id,
+            note: `Monthly credits expired: ${oldMonthlyUsed.toLocaleString()} used, ${oldMonthlyUnused.toLocaleString()} unused (plan: ${oldPlan?.name || oldPlanId}). Purchased credits preserved: ${Math.max(0, bonusCredits - Math.max(0, totalUsed - oldMonthlyUsed)).toLocaleString()} remaining.`,
+          }
+        );
+
+        if (newAllowance > 0) {
+          const balanceAfter = Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0);
+          await recordCreditTransaction(payment.user_id, "monthly_allocation",
+            newAllowance,
+            balanceAfter,
+            {
+              planId: plan.id,
+              periodStart: new Date().toISOString(),
+              periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+              paymentId: payment.id,
+              note: `New monthly allowance allocated: ${newAllowance.toLocaleString()} credits (plan: ${plan.name})`,
+            }
+          );
+        }
       }
     }
   }

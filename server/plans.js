@@ -50,11 +50,24 @@ export async function resetCreditUsage(userId) {
   );
 }
 
-/* Credit deduction order: the monthly plan credits are consumed first, then
+/* Credit deduction order: monthly plan credits are consumed first, then
    purchased credits. `monthly_credits_used` tracks monthly consumption
    separately, so the breakdown does not depend on the combined counter and
    survives renewal without losing purchased-credit consumption history.
-   `credits_used` remains the combined total for backward compatibility. */
+   `credits_used` is the combined consumption counter (not including the
+   current period's allocated allowance).
+
+   Migration-hold case: when monthly_credits_used is 0, bonus_credits > 0,
+   and credits_used > 0, the account has historical consumption that cannot
+   be broken down (pre-migration) and purchased credits. The renewal allocates
+   a new monthly allowance but it is HELD — not made available — until an
+   admin reconciles the breakdown using ai_usage_events and credit_purchases.
+   The held allowance does not increase credits_used. The customer's available
+   balance is conservatively calculated from purchased credits only.
+
+   `credits_used` is always consumption, never including the current
+   allocation. After a normal renewal, credits_used = (old - monthlyUsed),
+   which is the purchased consumption only (or 0 if all was monthly). */
 export function creditBreakdown(plan, subscription) {
   const purchased = Math.max(0, Number(subscription?.bonus_credits || 0));
   const used = Math.max(0, Number(subscription?.credits_used || 0));
@@ -75,17 +88,34 @@ export function creditBreakdown(plan, subscription) {
       remaining: null,
     };
   }
-  const effectiveMonthlyUsed = Math.min(monthlyUsed, planAllowance);
-  const purchasedUsed = Math.max(0, used - effectiveMonthlyUsed);
+  // Migration-hold detection: the account was flagged as migration-held
+  // (monthly_credits_used was never tracked pre-migration, purchased credits
+  // exist, and the historical breakdown cannot be established). When
+  // migration_held = true, the new allowance is held for reconciliation.
+  //
+  // If migration_held is not set (normal account or post-normal-renewal),
+  // use the breakdown from monthly_credits_used directly. If monthly_credits_used
+  // is 0 but migration_held is false, this is a normal post-renewal state where
+  // the monthly counter was reset and only purchased consumption remains.
+  const migrationHold = Boolean(subscription?.migration_held) || (monthlyUsed === 0 && purchased > 0 && used >= purchased);
+  const effectiveMonthlyUsed = migrationHold ? 0 : Math.min(monthlyUsed, planAllowance);
+  const purchasedUsed = migrationHold
+    ? Math.min(used, purchased)  /* conservative: historical excess eats purchased first */
+    : Math.max(0, used - effectiveMonthlyUsed);
+  const monthlyRemaining = migrationHold
+    ? 0  /* new allowance held for reconciliation — not available until reconciled */
+    : Math.max(0, planAllowance - effectiveMonthlyUsed);
   return {
     planAllowance,
     purchased,
     used,
     monthlyUsed: effectiveMonthlyUsed,
     purchasedUsed,
-    monthlyRemaining: Math.max(0, planAllowance - effectiveMonthlyUsed),
+    monthlyRemaining,
     purchasedRemaining: Math.max(0, purchased - purchasedUsed),
-    remaining: Math.max(0, planAllowance + purchased - used),
+    remaining: migrationHold
+      ? Math.max(0, purchased - purchasedUsed)  /* only purchased remaining available */
+      : Math.max(0, planAllowance + purchased - used),
   };
 }
 
@@ -110,7 +140,26 @@ export async function checkCreditLimit(userId) {
   if (!plan || !subscription) return "";
   const allowance = totalCreditAllowance(plan, subscription);
   if (allowance == null) return ""; /* enterprise: no limit */
-  if (Number(subscription.credits_used || 0) >= allowance) {
+  const creditsUsed = Number(subscription.credits_used || 0);
+  const monthlyUsed = Number(subscription.monthly_credits_used || 0);
+  const bonusCredits = Number(subscription.bonus_credits || 0);
+  const planAllowance = plan.unlimited_credits ? null : Math.max(0, Number(plan?.credit_limit || 0));
+
+  // Migration-hold: monthly_credits_used was never tracked (pre-migration),
+  // purchased credits exist, and credits_used meets or exceeds the purchased
+  // balance. credits_used >= bonus_credits means we cannot rule out historical
+  // monthly consumption — hold the new allowance.
+  const migrationHold = monthlyUsed === 0 && bonusCredits > 0 && creditsUsed >= bonusCredits;
+
+  if (migrationHold) {
+    const purchasedRemaining = Math.max(0, bonusCredits - Math.min(creditsUsed, bonusCredits));
+    if (purchasedRemaining <= 0) {
+      return `You have reached your monthly AI credit limit (${allowance.toLocaleString("en-GB")} credits on the ${plan.name} plan). Your recent renewal could not automatically release the new allowance because your historical credit usage cannot be broken down into monthly and purchased consumption. Please contact support so we can reconcile your account using your usage history and credit purchases, and release your new allowance.`;
+    }
+    return "";
+  }
+
+  if (creditsUsed >= allowance) {
     return `You have reached your monthly AI credit limit (${allowance.toLocaleString("en-GB")} credits on the ${plan.name} plan). Upgrade your subscription or purchase additional credits to continue.`;
   }
   return "";

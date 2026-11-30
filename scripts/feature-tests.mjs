@@ -165,7 +165,10 @@ await okAsync("credit limit blocks an exhausted account", async () => {
 });
 
 await okAsync("purchased credits extend the allowance and are tracked separately", async () => {
-  await query("update subscriptions set bonus_credits = 500 where user_id = $1", [alice.id]);
+  // Alice's credits_used = 3000 (full Starter allowance, all monthly usage).
+  // Set monthly_credits_used = 3000 so the system knows this was tracked
+  // monthly consumption, not migration-hold (which requires monthly_credits_used = 0).
+  await query("update subscriptions set monthly_credits_used = 3000, bonus_credits = 500 where user_id = $1", [alice.id]);
   const overview = await usageOverview(alice.id);
   assert(overview.credits.allowance === 3500, `allowance should be 3,500, got ${overview.credits.allowance}`);
   assert(overview.credits.purchased === 500, "purchased credits should be reported separately");
@@ -305,6 +308,10 @@ await okAsync("extra credits are added exactly once per payment", async () => {
 });
 
 await okAsync("a renewal resets plan credits but keeps purchased credits", async () => {
+  // Set monthly_credits_used to track that the 3,000 credits_used was monthly
+  // consumption (Starter plan allowance = 3,000). With monthly_credits_used = 3,000
+  // and bonus_credits = 500, renewal correctly resets only the monthly counter.
+  await query("update subscriptions set monthly_credits_used = 3000 where user_id = $1", [alice.id]);
   const renewal = await one(
     `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
                            local_amount, status, method, reference)
@@ -314,8 +321,9 @@ await okAsync("a renewal resets plan credits but keeps purchased credits", async
   );
   await activatePayment(renewal, { method: "flutterwave" });
   const sub = await one("select * from subscriptions where user_id = $1", [alice.id]);
-  near(sub.credits_used, 0, "plan credits reset on renewal");
+  near(sub.credits_used, 0, "plan credits reset on renewal (monthly consumed = 3,000)");
   assert(Number(sub.bonus_credits) >= 500, "purchased credits survive a renewal");
+  assert(Number(sub.monthly_credits_used) === 0, "monthly_credits_used reset to 0");
 });
 
 /* ---------- optional automatic renewal safety ---------- */

@@ -582,6 +582,254 @@ await testAsync("O — Credit transaction audit trail records all movements", as
   near(Number(purchasedAdd.credits), 1000, "purchased addition amount is 1,000");
 });
 
+/* ── Test P: Migration — monthly usage only, no purchased credits ── */
+await testAsync("P — Migration hold: monthly usage only (no purchased), safe to reset", async () => {
+  const alice = await newUser("alice-migration-monthly.test");
+  // Migrated customer: credits_used = 6000, monthly_credits_used = 0 (pre-migration),
+  // bonus_credits = 0 (no purchased credits). All consumption must be monthly.
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, 'professional', 'active', 6000, 0, 0, $2)`,
+    [alice.id, new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()]
+  );
+  const before = await sub(alice);
+  near(Number(before.credits_used), 6000, "historical credits_used = 6000");
+  near(Number(before.monthly_credits_used), 0, "monthly_credits_used = 0 (pre-migration)");
+  near(Number(before.bonus_credits), 0, "no purchased credits");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-MIGRATION-MONTHLY') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // Case 2: no purchased credits → safe to reset. credits_used should be 0.
+  near(Number(after.credits_used), 0, "credits_used reset to 0 (all was monthly, no purchased)");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used reset");
+  near(Number(after.bonus_credits), 0, "no purchased credits");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 10000, "new monthly allowance");
+  near(breakdown.remaining, 10000, "total remaining");
+
+  // Verify a monthly_expiry transaction was recorded
+  const expiry = await query(
+    "select * from credit_transactions where user_id = $1 and type = 'monthly_expiry' order by created_at desc limit 1",
+    [alice.id]
+  );
+  assert(expiry.length === 1, "monthly_expiry transaction recorded");
+  assert(expiry[0].note.includes("expired"), "expiry note mentions expiration");
+});
+
+/* ── Test Q: Migration — purchased credits, no consumption ── */
+await testAsync("Q — Migration: purchased credits, no consumption, safe to allocate", async () => {
+  const alice = await newUser("alice-migration-purchased-no-use.test");
+  // Migrated customer: credits_used = 0, monthly_credits_used = 0, bonus_credits = 2000
+  // Case 4: credits_used = 0 → no consumption to reset. Fresh allocation.
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, 'professional', 'active', 0, 0, 2000, $2)`,
+    [alice.id, new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()]
+  );
+  const before = await sub(alice);
+  near(Number(before.credits_used), 0, "no consumption");
+  near(Number(before.monthly_credits_used), 0, "monthly_credits_used = 0");
+  near(Number(before.bonus_credits), 2000, "purchased credits = 2000");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-MIGRATION-PURCHASED-NO-USE') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // Case 4: credits_used = 0, nothing to reset. New allowance allocated but
+  // credits_used stays 0 (allowance is implicit in the breakdown).
+  near(Number(after.credits_used), 0, "credits_used = 0 (nothing to reset)");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used = 0 (new period)");
+  near(Number(after.bonus_credits), 2000, "purchased credits preserved");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  near(breakdown.monthlyRemaining, 10000, "new monthly allowance available");
+  near(breakdown.purchasedRemaining, 2000, "purchased credits remain");
+  near(breakdown.remaining, 12000, "total remaining: 10,000 + 2,000");
+  assert(breakdown.remaining === 12000, `should be 12,000, not ${breakdown.remaining}`);
+});
+
+/* ── Test R: Migration — purchased credits with unknown breakdown (conservative hold) ── */
+await testAsync("R — Migration hold: purchased credits + unknown consumption, balance held, no restoration", async () => {
+  const alice = await newUser("alice-migration-hold.test");
+  // Migrated customer: credits_used = 10500 (unknown split), monthly_credits_used = 0,
+  // bonus_credits = 2000. Cannot distinguish monthly vs purchased consumption.
+  // Case 3: holds balance, does not reset.
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, 'professional', 'active', 10500, 0, 2000, $2)`,
+    [alice.id, new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()]
+  );
+  const before = await sub(alice);
+  near(Number(before.credits_used), 10500, "historical credits_used = 10,500 (unknown split)");
+  near(Number(before.monthly_credits_used), 0, "monthly_credits_used = 0 (pre-migration)");
+  near(Number(before.bonus_credits), 2000, "purchased credits = 2,000");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-MIGRATION-HOLD') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // Case 3: cannot distinguish. credits_used NOT reset, NOT added to.
+  near(Number(after.credits_used), 10500, "credits_used held at 10,500 (not reset)");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used = 0 (new period)");
+  near(Number(after.bonus_credits), 2000, "purchased credits preserved");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  // Migration-hold: monthlyRemaining = 0 (held), purchasedUsed = min(10500, 2000) = 2000,
+  // purchasedRemaining = 0, remaining = 0.
+  near(breakdown.monthlyRemaining, 0, "monthly allowance HELD for reconciliation");
+  near(breakdown.purchasedRemaining, 0, "purchased remaining: 0 (conservative — 10,500 historical > 2,000 purchased)");
+  near(breakdown.remaining, 0, "total remaining: 0 (held until reconciliation)");
+  assert(breakdown.monthlyRemaining === 0, "monthly allowance must be held");
+  assert(breakdown.remaining === 0, "no credits available until reconciliation");
+
+  // Verify migration_hold note in expiry transaction
+  const transactions = await query(
+    "select * from credit_transactions where user_id = $1 and type = 'monthly_expiry' order by created_at desc limit 1",
+    [alice.id]
+  );
+  assert(transactions.length === 1, "expiry transaction recorded");
+  assert(transactions[0].note.includes("held") || transactions[0].note.includes("Held"), "balance held noted");
+  assert(transactions[0].note.includes("reconcile") || transactions[0].note.includes("reconciliation"), "reconciliation mentioned");
+
+  // Verify monthly_allocation transaction with held note
+  const allocations = await query(
+    "select * from credit_transactions where user_id = $1 and type = 'monthly_allocation' order by created_at desc limit 1",
+    [alice.id]
+  );
+  assert(allocations.length === 1, "allocation transaction recorded");
+  assert(allocations[0].note.includes("HELD") || allocations[0].note.includes("held"), "allocation marked as held");
+});
+
+/* ── Test S: Migration — purchased credits fully consumed historically ── */
+await testAsync("S — Migration hold: purchased credits fully consumed, balance correctly at zero", async () => {
+  const alice = await newUser("alice-migration-fully-used.test");
+  // Migrated customer: credits_used = 2000 (all purchased consumed), monthly_credits_used = 0,
+  // bonus_credits = 2000 (purchased 2,000, consumed 2,000).
+  // Case 3: holds balance.
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, 'professional', 'active', 2000, 0, 2000, $2)`,
+    [alice.id, new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()]
+  );
+  const before = await sub(alice);
+  near(Number(before.credits_used), 2000, "historical credits_used = 2,000");
+  near(Number(before.monthly_credits_used), 0, "monthly_credits_used = 0");
+  near(Number(before.bonus_credits), 2000, "purchased = 2,000");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-MIGRATION-FULLY-USED') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // Case 3: credits_used NOT reset. Stays at 2,000.
+  near(Number(after.credits_used), 2000, "credits_used held at 2,000");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used = 0");
+  near(Number(after.bonus_credits), 2000, "purchased credits preserved");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  // Migration-hold: purchasedUsed = min(2000, 2000) = 2000, purchasedRemaining = 0,
+  // monthlyRemaining = 0 (held), remaining = 0.
+  near(breakdown.monthlyRemaining, 0, "monthly allowance HELD");
+  near(breakdown.purchasedRemaining, 0, "purchased remaining: 0 (fully consumed)");
+  near(breakdown.remaining, 0, "total remaining: 0 (held)");
+  assert(breakdown.purchasedRemaining === 0, "purchased credits correctly at 0");
+  assert(breakdown.monthlyRemaining === 0, "monthly allowance held for reconciliation");
+});
+
+/* ── Test T: Migration — breakdown impossible, ai_usage_events exists but can't be trusted ── */
+await testAsync("T — Migration hold: ai_usage_events exists but historical breakdown still held", async () => {
+  const alice = await newUser("alice-migration-ai-events.test");
+  // Migrated customer with ai_usage_events but unknown breakdown
+  // Case 3: holds balance.
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, credits_used, monthly_credits_used, bonus_credits, current_period_end)
+     values ($1, 'professional', 'active', 5000, 0, 3000, $2)`,
+    [alice.id, new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()]
+  );
+  // Add some ai_usage_events (these exist but we don't auto-reconstruct from them)
+  await query(
+    `insert into ai_usage_events (user_id, idempotency_key, model, source, prompt_tokens, cached_tokens, cache_write_tokens, completion_tokens, cost_usd, credits)
+     values ($1, 'old-usage-1', 'gpt-6-luna', 'widget', 10000, 0, 0, 2000, 0.007, 7)`,
+    [alice.id]
+  );
+
+  const before = await sub(alice);
+  near(Number(before.credits_used), 5000, "historical credits_used = 5,000");
+  near(Number(before.monthly_credits_used), 0, "monthly_credits_used = 0");
+  near(Number(before.bonus_credits), 3000, "purchased = 3,000");
+
+  const payment = await one(
+    `insert into payments (user_id, plan_id, kind, amount, currency, payment_currency,
+                           local_amount, status, method, reference)
+     values ($1, 'professional', 'plan', 35, 'USD', 'USD', 35, 'pending', 'flutterwave',
+             'SBD-MIGRATION-AI-EVENTS') returning *`,
+    [alice.id]
+  );
+  await activatePayment(payment, { method: "flutterwave" });
+
+  const after = await sub(alice);
+  // Case 3: still held. credits_used NOT reset.
+  near(Number(after.credits_used), 5000, "credits_used held at 5,000");
+  near(Number(after.monthly_credits_used), 0, "monthly_credits_used = 0");
+  near(Number(after.bonus_credits), 3000, "purchased preserved");
+
+  const breakdown = creditBreakdown(
+    { credit_limit: 10000 },
+    { credits_used: Number(after.credits_used), monthly_credits_used: Number(after.monthly_credits_used), bonus_credits: Number(after.bonus_credits) }
+  );
+  // Migration-hold: purchasedUsed = min(5000, 3000) = 3000, purchasedRemaining = 0,
+  // monthlyRemaining = 0 (held), remaining = 0.
+  near(breakdown.monthlyRemaining, 0, "monthly allowance HELD");
+  near(breakdown.purchasedRemaining, 0, "purchased remaining: 0 (conservative)");
+  near(breakdown.remaining, 0, "total remaining: 0 (held)");
+
+  // Verify reconciliation hint in transaction note
+  const transactions = await query(
+    "select * from credit_transactions where user_id = $1 and type = 'monthly_expiry' order by created_at desc limit 1",
+    [alice.id]
+  );
+  assert(transactions.length === 1, "expiry transaction recorded");
+  assert(transactions[0].note.includes("ai_usage_events") || transactions[0].note.includes("credit_purchases"), "reconciliation hint in note");
+});
+
 /* ── Test J: Usage history preserved ── */
 await testAsync("J — Usage history and billing records available after renewal", async () => {
   const alice = await newUser("alice-history.test");

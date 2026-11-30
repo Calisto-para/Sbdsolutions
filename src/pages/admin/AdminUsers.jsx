@@ -258,7 +258,9 @@ export default function AdminUsers() {
                   {Number(detail.subscription.creditsUsed || 0).toLocaleString()} credits used
                   {detail.subscription.bonusCredits ? ` · ${Number(detail.subscription.bonusCredits).toLocaleString()} purchased` : ""}
                   {detail.subscription.creditsAllowance != null ? ` · allowance ${Number(detail.subscription.creditsAllowance).toLocaleString()} credits` : " · unlimited credits"}
-                  {detail.subscription.customerLimit != null ? ` · ${detail.subscription.customerLimit.toLocaleString()} customers` : ""}
+                  {detail.subscription.creditsRemaining != null ? ` · ${Number(detail.subscription.creditsRemaining).toLocaleString()} credits remaining` : " · unlimited credits"}
+                  {detail.subscription.purchasedCreditsRemaining ? ` · ${Number(detail.subscription.purchasedCreditsRemaining).toLocaleString()} purchased remaining` : ""}
+                  {detail.subscription.autoRenew ? " · auto-renew on" : ""}
                   {detail.subscription.assistantLimit != null ? ` · ${detail.subscription.assistantLimit} AI agents/websites` : ""}
                 </p>
               ) : (

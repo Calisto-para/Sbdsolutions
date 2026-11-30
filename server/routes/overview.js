@@ -59,12 +59,26 @@ router.get("/", requireAuth, async (req, res, next) => {
     res.json({
       limits: {
         ...limits,
-        customers: monthly.customers,
-        customerLimit: planInfo.plan?.message_limit ?? 50,
+        /* Informational only — there is no unique-visitor allowance for the
+           website AI assistant. */
+        visitorsServed: monthly.customers,
         creditsUsed,
         creditLimit,
-        creditRemaining: creditLimit == null ? null : Math.max(0, creditLimit - creditsUsed),
-        creditPercent: creditLimit ? Math.min(100, Math.round((creditsUsed / creditLimit) * 100)) : null,
+        creditsRemaining:
+          creditLimit == null
+            ? null
+            : Math.max(0, creditLimit + Number(planInfo.subscription?.bonus_credits || 0) - creditsUsed),
+        creditRemaining:
+          creditLimit == null
+            ? null
+            : Math.max(0, creditLimit + Number(planInfo.subscription?.bonus_credits || 0) - creditsUsed),
+        creditPercent:
+          creditLimit == null || creditLimit <= 0
+            ? null
+            : Math.min(
+                100,
+                Math.round((creditsUsed / (creditLimit + Number(planInfo.subscription?.bonus_credits || 0))) * 100)
+              ),
         creditsExhausted: creditLimit != null && creditsUsed >= creditLimit,
         planActive: planInfo.subscription?.status === "active",
         renewalDate: planInfo.subscription?.current_period_end || null,

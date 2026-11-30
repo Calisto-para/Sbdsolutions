@@ -47,7 +47,7 @@ const CHATBOT_FEATURES = [
   },
   {
     title: "Usage you can see",
-    text: "Credits, conversations and unique customers are tracked per billing period, with warnings before a limit is reached.",
+    text: "Credits and conversations are tracked per billing period, with warnings before the credit allowance runs out.",
   },
   {
     title: "Test before launch",
@@ -68,8 +68,8 @@ const FAQ = [
     a: "A credit is the unit that pays for AI usage. Longer answers with more context use more credits. The dashboard shows credits used and remaining for the current billing period.",
   },
   {
-    q: "What counts as a unique customer?",
-    a: "Each different visitor the assistant speaks to in a billing period counts once, however many messages they send. Unique customers are tracked separately from credits.",
+    q: "Is there a limit on website visitors?",
+    a: "No. The Website AI Assistant has no unique-visitor or unique-customer limit. Any number of different visitors can chat; only the available SBD AI credits control chargeable AI usage.",
   },
   {
     q: "What happens when credits run out?",
@@ -214,8 +214,8 @@ export default function Products() {
               </table>
             </div>
             <p className="hm-note">
-              Credits pay for AI usage; unique customers are counted separately and are not limited by these plans.
-              Repeated answers to the same visitor do not create a new customer. Prices in US Dollars.
+              Credits pay for AI usage; website visitors are unlimited on every plan. Repeated answers to the same
+              visitor do not use a separate allowance. Prices in US Dollars.
             </p>
             <div className="hm-actions">
               <Link className="hm-btn hm-btn--primary" to="/register">Get started {arrow}</Link>

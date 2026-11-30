@@ -225,7 +225,19 @@ router.get("/users/:id", async (req, res, next) => {
             planName: planRow?.name || "",
             customPlan: Boolean(planRow?.custom && planRow?.custom_request_id),
             creditsAllowance: planRow ? (planRow.unlimited_credits ? null : Number(planRow.credit_limit || 0)) : null,
-            customerLimit: planRow ? Number(planRow.message_limit || 0) : null,
+            /* Website AI has no unique-visitor allowance; WhatsApp limits live
+               in their own system and are not shown here. */
+            creditsRemaining: planRow && !planRow.unlimited_credits
+              ? Math.max(0, Number(planRow.credit_limit || 0) + Number(subscription.bonus_credits || 0) - Number(subscription.credits_used || 0))
+              : null,
+            monthlyCreditsRemaining: planRow && !planRow.unlimited_credits
+              ? Math.max(0, Number(planRow.credit_limit || 0) - Number(subscription.credits_used || 0))
+              : null,
+            purchasedCreditsRemaining: (() => {
+              if (!planRow || planRow.unlimited_credits) return Number(subscription.bonus_credits || 0);
+              const planUsed = Math.min(Number(subscription.credits_used || 0), Number(planRow.credit_limit || 0));
+              return Math.max(0, Number(subscription.bonus_credits || 0) - (Number(subscription.credits_used || 0) - planUsed));
+            })(),
             assistantLimit: planRow ? Number(planRow.assistant_limit || 0) : null,
             customActivatedAt: subscription.custom_activated_at || null,
             customPreviousPlanId: subscription.custom_previous_plan_id || null,
@@ -236,6 +248,9 @@ router.get("/users/:id", async (req, res, next) => {
             cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
             creditsUsed: Number(subscription.credits_used || 0),
             bonusCredits: Number(subscription.bonus_credits || 0),
+            autoRenew: Boolean(subscription.auto_renew),
+            renewalMethodSaved: Boolean(subscription.renewal_authorization),
+            renewalLastError: subscription.renewal_last_error || "",
           }
         : null,
       payments: payments.map((row) => ({

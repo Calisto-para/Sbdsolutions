@@ -27,7 +27,6 @@ export default function Overview({ onNavigate }) {
   ];
 
   const agentPercent = percent(limits.used ?? data.stats.assistants, limits.limit ?? 1);
-  const customerPercent = percent(limits.customers ?? 0, limits.customerLimit ?? 50);
   const creditPercent = limits.creditLimit ? Math.min(100, Math.round((limits.creditsUsed / limits.creditLimit) * 100)) : 0;
   const atAgentLimit = limits.canCreate === false;
   const creditsExhausted = Boolean(limits.creditsExhausted);
@@ -140,13 +139,12 @@ export default function Overview({ onNavigate }) {
 
           <div className="usage-item">
             <div className="usage-head">
-              <span>Customers this month</span>
-              <strong>
-                {limits.customers ?? 0} / {limits.customerLimit ?? 50}
-              </strong>
+              <span>Visitors this month</span>
+              <strong>{limits.visitorsServed ?? 0}</strong>
             </div>
-            <div className="usage-bar">
-              <span style={{ width: `${customerPercent}%` }} />
+            <div className="usage-head">
+              <span>Visitor limit</span>
+              <strong>Unlimited</strong>
             </div>
           </div>
 

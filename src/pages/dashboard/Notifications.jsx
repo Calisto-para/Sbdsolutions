@@ -14,7 +14,7 @@ const PREF_LABELS = [
   { key: "humanRequests", label: "New human support requests", note: "A visitor asks for a person, or leaves an offline enquiry." },
   { key: "newMessages", label: "New customer messages", note: "A visitor replies while you are handling their chat." },
   { key: "unanswered", label: "Unanswered conversations", note: "Chats waiting for a reply." },
-  { key: "usageWarnings", label: "Usage warnings", note: "Credit and unique-customer thresholds." },
+  { key: "usageWarnings", label: "Usage warnings", note: "SBD AI credit thresholds for the billing period." },
   { key: "push", label: "Phone notifications", note: "Push to the devices you enable below." },
 ];
 

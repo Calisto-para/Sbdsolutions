@@ -160,7 +160,7 @@ export default function Pricing() {
             </div>
             <p className="hm-head-lead">
               Credits pay for AI usage. Website allowance is how many sites can run the same trained assistant.
-              Unique customers are counted separately and are not capped by these plans.
+              Any number of website visitors can chat — these plans have no unique-visitor limit.
             </p>
           </div>
 
@@ -276,7 +276,7 @@ export default function Pricing() {
           <div className="hm-head">
             <div>
               <p className="hm-eyebrow">Understanding the limits</p>
-              <h2>Credits, customers and websites are three different things.</h2>
+              <h2>Credits and websites are what your plan controls.</h2>
             </div>
           </div>
           <div className="hm-feature-grid hm-feature-grid--three">
@@ -288,10 +288,10 @@ export default function Pricing() {
               </p>
             </article>
             <article className="hm-panel-card">
-              <h3>Unique customers</h3>
+              <h3>Website visitors</h3>
               <p>
-                How many different people the assistant spoke to in the period. The same visitor returning ten times
-                counts once. This is measured on the WhatsApp plans and shown in the dashboard.
+                Unlimited on the Website AI Assistant. Any number of different people can chat; only the SBD AI credit
+                balance controls chargeable AI usage. (WhatsApp keeps its own separate customer allowance.)
               </p>
             </article>
             <article className="hm-panel-card">

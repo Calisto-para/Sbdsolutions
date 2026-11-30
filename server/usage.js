@@ -1,59 +1,48 @@
-import { one } from "./db.js";
-import { currentPlan, totalCreditAllowance, usageFor } from "./plans.js";
+import { one, query } from "./db.js";
+import { creditBreakdown, currentPlan, totalCreditAllowance, usageFor } from "./plans.js";
 import { createNotification } from "./notify.js";
 import { env } from "./env.js";
 
-/* Subscription usage monitoring.
+/* Website AI usage monitoring.
  *
- * Two independent allowances are tracked:
- *   - monthly SBD AI credits (plan allowance + purchased credits)
- *   - unique customers this month (the plan's customer limit)
+ * The only metered allowance is SBD AI credits (monthly plan credits plus
+ * purchased credits). There is deliberately NO unique-visitor/customer limit:
+ * a business may serve any number of different website visitors, and only the
+ * remaining credits pause chargeable AI replies.
  *
- * Warnings are generated from the actual percentages, stored once per billing
- * period and threshold, and never repeat for the same period.
+ * Warnings are generated from the actual recorded usage, stored once per
+ * billing period and threshold, and never repeat for the same period.
  */
 
-export const THRESHOLDS = [70, 85, 95, 100];
+/* The 5% threshold is intentionally not enabled yet: its meaning (5% consumed
+   or 5% remaining) is still awaiting sign-off. 50/75/100 are confirmed. */
+export const THRESHOLDS = [50, 75, 100];
 
 const percentOf = (used, limit) => {
   if (!limit || limit <= 0) return 0;
   return Math.min(100, Math.round((Number(used || 0) / limit) * 100));
 };
 
-/* The exact copy the product agreed for each threshold and allowance. */
-export function warningText(kind, threshold) {
-  const credits = kind === "credits";
+/* The exact copy the product agreed for each threshold. */
+export function warningText(threshold) {
   const table = {
-    70: credits
-      ? "Your AI credit usage has reached 70%. Consider monitoring your remaining allowance."
-      : "Your unique-customer usage has reached 70%. Consider monitoring your remaining allowance.",
-    85: credits
-      ? "Your AI credits are almost exhausted. Consider upgrading your subscription to avoid interruption."
-      : "Your unique-customer allowance is almost exhausted. Consider upgrading your subscription to avoid interruption.",
-    95: credits
-      ? "Your AI credits are nearly finished. Upgrade your plan or purchase additional credits to continue."
-      : "Your unique-customer allowance is nearly finished. Upgrade your plan to keep serving new customers.",
-    100: credits
-      ? "You have reached your monthly AI credit limit. Upgrade your subscription or purchase additional credits to continue."
-      : "You have reached your monthly unique-customer limit. Upgrade your subscription to keep serving new customers.",
+    50: "You have used 50% of your SBD AI credits for this billing period.",
+    75: "You have used 75% of your SBD AI credits. Consider upgrading or buying extra credits before they run out.",
+    100: "You have reached your SBD AI credit allowance. Billable AI replies are paused until you renew, upgrade or buy extra credits.",
   };
   return table[threshold] || "";
 }
 
-export function warningMeta(kind, threshold) {
+export function warningMeta(threshold) {
   return {
-    kind,
+    kind: "credits",
     threshold,
-    level: threshold >= 95 ? "critical" : threshold >= 85 ? "warning" : "notice",
+    level: threshold >= 100 ? "critical" : threshold >= 75 ? "warning" : "notice",
     title:
       threshold === 100
-        ? kind === "credits"
-          ? "AI credit limit reached"
-          : "Unique-customer limit reached"
-        : kind === "credits"
-          ? `AI credits at ${threshold}%`
-          : `Unique customers at ${threshold}%`,
-    body: warningText(kind, threshold),
+        ? "SBD AI credits exhausted"
+        : `SBD AI credits at ${threshold}%`,
+    body: warningText(threshold),
   };
 }
 
@@ -70,30 +59,23 @@ export async function usageOverview(userId) {
   const { subscription, plan } = await currentPlan(userId);
   const counts = await usageFor(userId);
   const creditAllowance = totalCreditAllowance(plan, subscription);
+  const breakdown = creditBreakdown(plan, subscription);
   const creditsUsed = Number(subscription.credits_used || 0);
-  const customerLimit = Number(plan?.message_limit ?? 50);
-  const customersUsed = Number(counts.customers || 0);
-
   const creditsPercent = creditAllowance == null ? 0 : percentOf(creditsUsed, creditAllowance);
-  const customersPercent = percentOf(customersUsed, customerLimit);
 
   const credits = {
     used: creditsUsed,
     allowance: creditAllowance,
-    planAllowance: plan?.credit_limit != null && !plan?.unlimited_credits ? Number(plan.credit_limit) : null,
-    purchased: Math.max(0, Number(subscription.bonus_credits || 0)),
-    remaining: creditAllowance == null ? null : Math.max(0, creditAllowance - creditsUsed),
+    planAllowance: breakdown.planAllowance,
+    /* Credits bought on top of the plan. They never expire and are never reset
+       by a renewal; they are shown separately in the dashboard. */
+    purchased: breakdown.purchased,
+    monthlyRemaining: breakdown.monthlyRemaining,
+    purchasedRemaining: breakdown.purchasedRemaining,
+    remaining: creditAllowance == null ? null : breakdown.remaining,
     percent: creditsPercent,
     unlimited: creditAllowance == null,
     exhausted: creditAllowance != null && creditsUsed >= creditAllowance,
-  };
-
-  const customers = {
-    used: customersUsed,
-    limit: customerLimit,
-    remaining: Math.max(0, customerLimit - customersUsed),
-    percent: customersPercent,
-    exhausted: customersUsed >= customerLimit,
   };
 
   return {
@@ -107,7 +89,6 @@ export async function usageOverview(userId) {
           customExpiresAt: plan.custom_request_id ? subscription.current_period_end : null,
           assistantLimit: assistantLimitForSafe(plan, subscription),
           billingNote: plan.billing_note || "",
-          assistantLimit: assistantLimitForSafe(plan, subscription),
         }
       : null,
     status: subscription.status,
@@ -117,20 +98,19 @@ export async function usageOverview(userId) {
     periodStart: subscription.period_start_at || subscription.started_at,
     renewalDate: subscription.current_period_end,
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
+    autoRenew: Boolean(subscription.auto_renew),
+    renewalMethodSaved: Boolean(subscription.renewal_authorization),
+    renewalLastError: subscription.renewal_last_error || "",
     credits,
-    customers,
     agents: {
       used: Number(counts.assistants || 0),
       limit: assistantLimitForSafe(plan, subscription),
     },
+    /* Informational only — never an allowance or a gate. */
+    visitorsServed: Number(counts.customers || 0),
     conversations: Number(counts.conversations || 0),
     leads: Number(counts.leads || 0),
-    warnings: [
-      ...(creditsPercent >= 70 ? [warningMeta("credits", reachedThreshold(creditsPercent))] : []),
-      ...(customersPercent >= 70
-        ? [warningMeta("customers", reachedThreshold(customersPercent))]
-        : []),
-    ].filter((warning) => warning.threshold >= 70),
+    warnings: THRESHOLDS.filter((threshold) => creditsPercent >= threshold).map(warningMeta),
   };
 }
 
@@ -146,41 +126,69 @@ function assistantLimitForSafe(plan, subscription) {
   return Math.max(0, Number(plan.assistant_limit || 0));
 }
 
+/* Administrators hear about every usage threshold exactly once per account,
+   billing period and threshold. */
+async function notifyAdministrators({ meta, data, label }) {
+  try {
+    const admins = await query("select id from users where role = 'admin'");
+    for (const admin of admins) {
+      await createNotification({
+        userId: admin.id,
+        kind: "usage_warning",
+        level: meta.level,
+        title: `Customer credits: ${meta.title}`,
+        body: `${data.plan?.name || "A customer"} account has used ${label}% of its SBD AI credits.`,
+        link: "/admin?tab=revenue",
+        dedupeKey: `usage-admin:${data.userId}:${meta.threshold}:${periodKey(data.periodStart)}:${admin.id}`,
+        emailSubject: `Customer at ${meta.threshold}% of SBD AI credits`,
+        emailText: [
+          `A customer account has reached ${meta.threshold}% of its SBD AI credit allowance.`,
+          `Credits used: ${Number(data.credits.used).toLocaleString("en-GB")} of ${Number(
+            data.credits.allowance
+          ).toLocaleString("en-GB")}.`,
+          "Open the administrator revenue view for the full record.",
+        ].join("\n"),
+        pushBody: `A customer has used ${meta.threshold}% of their SBD AI credits.`,
+        tag: `sbd-usage-admin-${meta.threshold}`,
+      });
+    }
+  } catch (error) {
+    console.error(`[usage] administrator warning failed: ${error.message}`);
+  }
+}
+
 /**
- * Create the in-app/email/push warning rows for any threshold this account has
- * crossed in the current billing period. Idempotent: the dedupe key contains
- * the period start, so each warning is announced once per period.
+ * Create the in-app/email/push warning rows for every threshold this account
+ * has crossed in the current billing period. Idempotent: the dedupe key
+ * contains the period start, so each warning is announced once per period —
+ * for the customer and for the administrators.
  */
 export async function syncUsageWarnings(userId, overview = null) {
   const data = overview || (await usageOverview(userId));
+  data.userId = userId;
   const period = periodKey(data.periodStart);
+  if (data.credits.unlimited) return [];
+
   const created = [];
-
-  const jobs = [];
-  if (!data.credits.unlimited && data.credits.percent >= 70) {
-    jobs.push(["credits", data.credits.percent, data.credits.used, data.credits.allowance]);
-  }
-  if (data.customers.percent >= 70) {
-    jobs.push(["customers", data.customers.percent, data.customers.used, data.customers.limit]);
-  }
-
-  for (const [kind, percent, used, limit] of jobs) {
-    const threshold = reachedThreshold(percent);
-    if (!threshold) continue;
-    const meta = warningMeta(kind, threshold);
-    const label = kind === "credits" ? "AI credits" : "unique customers";
+  for (const threshold of THRESHOLDS) {
+    if (data.credits.percent < threshold) continue;
+    const meta = warningMeta(threshold);
     const result = await createNotification({
       userId,
       kind: "usage_warning",
       level: meta.level,
       title: meta.title,
       body: meta.body,
-      link: `/dashboard?tab=usage&warning=${kind}-${threshold}`,
-      dedupeKey: `usage:${kind}:${threshold}:${period}`,
+      link: `/dashboard?tab=usage&warning=credits-${threshold}`,
+      dedupeKey: `usage:credits:${threshold}:${period}`,
       emailSubject: `${meta.title} — ${data.plan?.name || "your"} plan`,
       emailText: [
         meta.body,
-        `${label}: ${Number(used).toLocaleString("en-GB")} of ${Number(limit).toLocaleString("en-GB")} used (${percent}%).`,
+        `AI credits: ${Number(data.credits.used).toLocaleString("en-GB")} of ${Number(
+          data.credits.allowance
+        ).toLocaleString("en-GB")} used (${data.credits.percent}%).`,
+        `Monthly credits remaining: ${Number(data.credits.monthlyRemaining || 0).toLocaleString("en-GB")}.`,
+        `Purchased credits remaining: ${Number(data.credits.purchasedRemaining || 0).toLocaleString("en-GB")}.`,
         data.renewalDate
           ? `Your current period renews on ${new Date(data.renewalDate).toLocaleDateString("en-GB", {
               day: "2-digit",
@@ -188,17 +196,15 @@ export async function syncUsageWarnings(userId, overview = null) {
               year: "numeric",
             })}.`
           : "",
-        kind === "credits" ? "You can upgrade your plan or purchase additional credits in the dashboard." : "",
+        "You can renew, upgrade your plan or purchase additional credits in the dashboard.",
       ]
         .filter(Boolean)
         .join("\n"),
-      pushBody:
-        kind === "credits"
-          ? `You have used ${percent}% of your monthly AI credits.`
-          : `You have used ${percent}% of your unique-customer allowance.`,
-      tag: `sbd-usage-${kind}-${threshold}-${period}`,
+      pushBody: `You have used ${data.credits.percent}% of your SBD AI credits.`,
+      tag: `sbd-usage-credits-${threshold}-${period}`,
     });
     if (result.inserted) created.push(meta);
+    await notifyAdministrators({ meta, data, label: data.credits.percent });
   }
 
   return created;

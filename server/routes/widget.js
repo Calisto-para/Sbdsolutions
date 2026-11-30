@@ -4,7 +4,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
-import { messageAllowanceError, requireActiveAiAccount } from "../plans.js";
+import { requireActiveAiAccount } from "../plans.js";
 import { env } from "../env.js";
 import {
   sendChatLeadAcknowledgementEmail,
@@ -147,11 +147,9 @@ router.post("/:key/chat", limiter, async (req, res, next) => {
 
     const visitorKey = body.visitorId || "";
 
-    /* A visitor who is already counted this month is never blocked by the
-       allowance, even when the limit is otherwise reached. */
-    const ownerBlocked = await messageAllowanceError(assistant.user_id, visitorKey);
-    if (ownerBlocked) return res.status(429).json({ error: ownerBlocked, code: "MESSAGE_LIMIT" });
-
+    /* Website AI has no unique-visitor limit: any number of different visitors
+       may chat. Chargeable AI usage is controlled only by the account's SBD AI
+       credits, checked by requireActiveAiAccount() above. */
     let conversation = null;
 
     if (body.conversationId) {
@@ -751,7 +749,10 @@ router.get("/:key/visitor/:visitorId/conversations", limiter, async (req, res, n
       [assistant.id, req.params.visitorId]
     );
 
-    const open = rows.find((row) => normalizeStatus(row.status) === STATUS.AI);
+    /* The conversation to restore is any conversation that is not resolved —
+       including a human-requested or human-active chat. Returning to an open
+       human conversation must not start a new one. */
+    const open = rows.find((row) => normalizeStatus(row.status) !== STATUS.RESOLVED);
     res.json({
       open: open ? { id: open.id, status: STATUS.AI } : null,
       conversations: rows.map((row) => ({

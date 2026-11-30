@@ -29,6 +29,7 @@ import usageRoutes from "./routes/usage.js";
 import notificationRoutes from "./routes/notifications.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
+import { startAutoRenewSweeper } from "./renewals.js";
 import crypto from "node:crypto";
 import {
   configureWebsiteSyncTarget,
@@ -415,6 +416,7 @@ server.on("error", (error) => {
 
 let websiteSyncStarted = false;
 let supportSweeperStarted = false;
+let autoRenewStarted = false;
 
 async function runMigration() {
   const here = path.dirname(new URL(import.meta.url).pathname);
@@ -497,6 +499,13 @@ async function connectDatabase(attempt = 1) {
     if (!supportSweeperStarted) {
       supportSweeperStarted = true;
       startSupportQueueSweeper();
+    }
+
+    /* Optional automatic monthly renewal. Only accounts that explicitly opted
+       in and have a saved provider authorisation are ever charged. */
+    if (!autoRenewStarted) {
+      autoRenewStarted = true;
+      startAutoRenewSweeper();
     }
   } catch (error) {
     dbState.ready = false;

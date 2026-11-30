@@ -198,8 +198,8 @@ const FAQ = [
     a: "No. Each plan includes a monthly credit allowance that pays for AI usage. When the allowance is used up, the assistant pauses billable AI replies and you can upgrade or buy additional credits. Your conversations, leads and settings are kept either way.",
   },
   {
-    q: "What is the difference between credits and unique customers?",
-    a: "Credits measure AI usage — longer answers and more context cost more. Unique customers measure how many different people the assistant spoke to in the month, so one busy conversation does not count as many customers.",
+    q: "Is there a limit on website visitors?",
+    a: "No. Credits measure AI usage — longer answers and more context cost more — and that is the only allowance for the website assistant. Any number of different visitors can chat; WhatsApp keeps its own separate customer allowance.",
   },
   {
     q: "Is the WhatsApp automation available today?",

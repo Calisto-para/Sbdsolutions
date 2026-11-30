@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
+import { createNotification } from "./notify.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
    and the subscription moves only when that invoice is verified — instantly by
@@ -191,6 +192,7 @@ export async function verifyFlutterwave(reference) {
     currency,
     reference: data.tx_ref || reference,
     providerReference: data.id == null ? "" : String(data.id),
+    authorizationCode: data.card?.token || "",
   };
 }
 
@@ -210,7 +212,58 @@ export async function verifyOnlinePayment(payment) {
     currency: String(data.currency || "").toUpperCase(),
     reference: data.reference || payment.reference,
     providerReference: data.reference || "",
+    /* Paystack returns a reusable authorisation token for an approved card.
+       It is not a card number and is the only thing automatic renewal needs. */
+    authorizationCode: data.authorization?.authorization_code || "",
   };
+}
+
+/* Store the provider's authorisation token for optional automatic renewal.
+   No card number, CVV or expiry is ever kept. */
+export async function saveRenewalAuthorization(userId, provider, authorizationCode) {
+  if (!userId || !authorizationCode) return false;
+  await query(
+    `update subscriptions
+        set renewal_authorization = $2, renewal_provider = $3, updated_at = now()
+      where user_id = $1`,
+    [userId, String(authorizationCode).slice(0, 255), String(provider || "").slice(0, 40)]
+  );
+  return true;
+}
+
+/* Automatic renewal can charge a saved authorisation only on Paystack. When
+   the configured provider cannot do that, the option stays unavailable rather
+   than pretending a renewal happened. */
+export function autoRenewChargeSupported() {
+  return onlineProvider() === "paystack" && paystackEnabled();
+}
+
+/* Charge one renewal against the saved authorisation. Returns whether the
+   provider reports success; credits are only allocated later, by the ordinary
+   verified-payment activation path. */
+export async function chargeStoredAuthorization({ payment, email, authorizationCode }) {
+  if (!autoRenewChargeSupported()) {
+    throw new Error(
+      "Automatic renewal is not available with the configured payment provider. Renew manually from the dashboard."
+    );
+  }
+  if (!authorizationCode) throw new Error("No saved card authorisation is on this account.");
+  const currency = String(payment.payment_currency || payment.currency || "USD").toUpperCase();
+  const amount = toMinorUnits(payment.local_amount ?? payment.amount, currency);
+  const data = await paystack("/transaction/charge_authorization", {
+    method: "POST",
+    body: JSON.stringify({
+      authorization_code: authorizationCode,
+      email,
+      amount,
+      currency,
+      /* The invoice reference is reused, so a retried sweep asks the provider
+         about the same transaction instead of charging a new one. */
+      reference: payment.reference,
+      metadata: { invoiceId: payment.id, renewal: true },
+    }),
+  });
+  return { paid: providerSaysPaid(data), data };
 }
 
 /* Providers report success differently; this keeps the route readable. */
@@ -365,6 +418,15 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
       where id = $1`,
     [payment.id, provider, providerReference]
   );
+  try {
+    await saveRenewalAuthorization(
+      payment.user_id,
+      provider,
+      data?.authorization?.authorization_code || data?.card?.token || ""
+    );
+  } catch (error) {
+    console.error(`[payments] could not save renewal authorisation: ${error.message}`);
+  }
 
   const activated = await activatePayment(payment, { method: provider });
   const what =
@@ -547,7 +609,65 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
       returning *`,
     [payment.id, method, verifiedBy, planRow?.underlying_cost ?? null]
   );
+  /* Only the request that actually moved the invoice to paid announces it, so
+     a duplicate webhook or a double click never sends a second confirmation. */
+  if (updated) await notifyPaymentConfirmed({ payment, kind }).catch(() => {});
   return updated || payment;
+}
+
+/* One confirmation to the customer and one to every administrator, after the
+   payment has been independently verified. Deduplicated in the database. */
+async function notifyPaymentConfirmed({ payment, kind }) {
+  try {
+    const plan = await one("select name from plans where id = $1", [
+      payment.target_plan_id || payment.plan_id,
+    ]);
+    const planName = plan?.name || payment.plan_id || "your plan";
+    const what =
+      kind === "credits"
+        ? `${Number(payment.credit_amount || 0).toLocaleString("en-GB")} additional SBD AI credits`
+        : kind === "upgrade"
+          ? `your upgrade to the ${planName} plan`
+          : `the ${planName} plan`;
+    const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
+
+    await createNotification({
+      userId: payment.user_id,
+      kind: "payment",
+      level: "success",
+      title: kind === "credits" ? "Extra credits added" : "Payment confirmed",
+      body: `We verified your payment of ${amount}. ${what} is active now.`,
+      link: kind === "credits" ? "/dashboard?tab=usage" : "/dashboard?tab=subscriptions",
+      dedupeKey: `payment-confirmed:${payment.id}`,
+      emailSubject: `Payment confirmed — ${amount}`,
+      emailText: [
+        `We verified your payment of ${amount}.`,
+        `${what.charAt(0).toUpperCase() + what.slice(1)} is active now.`,
+        "You can see the payment and your balances in the dashboard.",
+      ].join("\n"),
+      pushBody: `Payment confirmed: ${amount}.`,
+      tag: `sbd-payment-${payment.id}`,
+    });
+
+    const admins = await query("select id from users where role = 'admin'");
+    for (const admin of admins) {
+      await createNotification({
+        userId: admin.id,
+        kind: "payment",
+        level: "success",
+        title: "Payment received",
+        body: `${amount} confirmed for ${planName}.`,
+        link: "/admin?tab=payments",
+        dedupeKey: `admin-payment:${payment.id}:${admin.id}`,
+        emailSubject: `Payment received — ${amount}`,
+        emailText: `A verified payment of ${amount} was received for ${planName}.`,
+        pushBody: `Payment received: ${amount}.`,
+        tag: `sbd-admin-payment-${payment.id}`,
+      });
+    }
+  } catch (error) {
+    console.error(`[payments] confirmation notification failed: ${error.message}`);
+  }
 }
 
 /* Provider verification. The reference, currency and amount must all match the

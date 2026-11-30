@@ -229,12 +229,19 @@
   var historyButton = el("button", "sbdw-tool", "Previous chats");
   historyButton.type = "button";
   historyButton.style.display = "none";
+  /* Reading an earlier conversation is a read-only detour. This button is the
+     explicit way back to the live chat, so the open conversation is never
+     left behind (and never ended just to escape the history view). */
+  var backButton = el("button", "sbdw-tool", "← Back to chat");
+  backButton.type = "button";
+  backButton.style.display = "none";
   var humanButton = el("button", "sbdw-tool sbdw-tool--human", "Talk to a Human");
   humanButton.type = "button";
   tools.appendChild(newChatButton);
   tools.appendChild(humanButton);
   tools.appendChild(endChatButton);
   tools.appendChild(historyButton);
+  tools.appendChild(backButton);
 
   var historyBox = el("div", "sbdw-history");
   /* The list is hidden by default, so the button has to open it: without this
@@ -529,6 +536,12 @@
   }
 
   function paintControls() {
+    /* While a previous conversation is on screen the only navigation is the
+       way back. "New chat" is hidden on purpose: from a read-only history view
+       it used to end the still-active conversation, which is exactly the bug
+       this fix removes. */
+    backButton.style.display = state.viewing ? "inline-flex" : "none";
+    newChatButton.style.display = state.viewing ? "none" : "inline-flex";
     endChatButton.style.display =
       state.conversationId && !isEnded() && !state.viewing ? "inline-flex" : "none";
     /* Hidden while the request is already in the queue (including after a
@@ -710,6 +723,12 @@
     setStatus("");
     historyBox.className = "sbdw-history";
     historyButton.setAttribute("aria-expanded", "false");
+    /* Tapping the conversation that is already open is "return to the live
+       chat", not "open a read-only copy of it". */
+    if (item.id && item.id === state.conversationId) {
+      exitView();
+      return;
+    }
     state.viewing = { id: item.id, title: item.title, messages: [] };
     render("Loading that conversation…");
     fetch(base + "/api/widget/" + key + "/conversation/" + encodeURIComponent(item.id))
@@ -735,6 +754,24 @@
         setStatus("Could not open that conversation.");
         render();
       });
+  }
+
+  /* Back to the live conversation. The stored conversation id is untouched, so
+     this restores the exact same chat with its full transcript. */
+  function exitView() {
+    state.viewing = null;
+    setStatus("");
+    if (!state.conversationId) {
+      state.messages = [];
+      render();
+      return Promise.resolve();
+    }
+    return loadConversation().then(function () {
+      if (!isEnded()) {
+        startStream();
+        poll();
+      }
+    });
   }
 
   function loadConversation() {
@@ -943,6 +980,9 @@
     open = true;
     panel.style.display = "flex";
     bubble.setAttribute("aria-label", "Close chat");
+    /* Closing and reopening the widget restores the active conversation, not
+       the last history page that happened to be open. */
+    if (state.viewing) state.viewing = null;
     paintControls();
     if (state.conversationId) {
       loadConversation().then(function () {
@@ -967,11 +1007,21 @@
   });
   close.addEventListener("click", hidePanel);
 
+  backButton.addEventListener("click", function () {
+    exitView();
+  });
+
   detailsLink.addEventListener("click", function () {
     details.className = details.className.indexOf("is-open") >= 0 ? "sbdw-details" : "sbdw-details is-open";
   });
 
   newChatButton.addEventListener("click", function () {
+    /* Never call an end/resolve endpoint because of a navigation action. From
+       a history view "New chat" simply goes back to the live conversation. */
+    if (state.viewing) {
+      exitView();
+      return;
+    }
     var previous = state.conversationId;
     /* Only a conversation that already exists needs ending; an untouched chat
        simply resets. */

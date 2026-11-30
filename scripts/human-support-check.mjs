@@ -744,6 +744,147 @@ try {
     expired.body.canWait === true,
     `${expired.body.canWait}`
   );
+
+  /* ---------- Previous Chats navigation is read-only ----------
+     Reading history or listing previous chats must never end, resolve or
+     replace the active conversation. These checks drive the same read-only
+     endpoints the widget calls when it opens the history list. */
+  const navVisitor = visitor("nav");
+  const navStart = await widget(seed.b.publicKey, "/conversation", { visitorId: navVisitor });
+  const navId = navStart.body.conversationId;
+  check("navigation: a new conversation starts", Boolean(navId), `${navStart.status}`);
+
+  const navSent = await widget(seed.b.publicKey, "/chat", {
+    message: "Hello, this is the active conversation.",
+    conversationId: navId,
+    visitorId: navVisitor,
+    clientMessageId: `nav-msg-${stamp}`,
+  });
+  check(
+    "navigation: the active conversation accepts messages",
+    navSent.body.conversationId === navId,
+    `${navSent.body.conversationId}`
+  );
+
+  const listBefore = await widget(seed.b.publicKey, `/visitor/${navVisitor}/conversations`);
+  check(
+    "navigation: Previous Chats lists the active conversation as open",
+    listBefore.body.open?.id === navId,
+    `${listBefore.body.open?.id || "none"}`
+  );
+  const navLive = await widget(seed.b.publicKey, `/conversation/${navId}`);
+  check(
+    "navigation: opening Previous Chats leaves the conversation active",
+    navLive.body.status === "ai_active",
+    navLive.body.status
+  );
+
+  /* Open the same conversation the way the widget does (a full read), several
+     times, exactly like viewing a past chat and coming back. */
+  for (let i = 0; i < 5; i += 1) {
+    const read = await widget(seed.b.publicKey, `/conversation/${navId}`);
+    const support = await widget(seed.b.publicKey, `/conversation/${navId}/support`);
+    if (read.status !== 200 || support.status !== 200) {
+      check("navigation: repeated reads succeed", false, `${read.status}/${support.status}`);
+      break;
+    }
+  }
+  const afterReads = await widget(seed.b.publicKey, `/conversation/${navId}`);
+  check(
+    "navigation: repeated history reads never end the active conversation",
+    afterReads.body.status === "ai_active",
+    afterReads.body.status
+  );
+
+  /* Returning to the active chat keeps the same id instead of creating one. */
+  const listAgain = await widget(seed.b.publicKey, `/visitor/${navVisitor}/conversations`);
+  check(
+    "navigation: returning restores the exact same conversation id",
+    listAgain.body.open?.id === navId,
+    `${listAgain.body.open?.id}`
+  );
+  check(
+    "navigation: no new conversation is created by navigating",
+    (listAgain.body.conversations || []).length === 1,
+    `${(listAgain.body.conversations || []).length}`
+  );
+
+  /* A human-support conversation survives the same navigation. */
+  const navHuman = await widget(seed.b.publicKey, `/conversation/${navId}/human`, {
+    visitorId: navVisitor,
+  });
+  check("navigation: human request accepted", navHuman.body.status === "human_requested", navHuman.body.status);
+  const navHumanState = await widget(seed.b.publicKey, `/conversation/${navId}`);
+  check(
+    "navigation: human request is stored and readable",
+    navHumanState.body.status === "human_requested",
+    `${navHuman.body.status}/${navHumanState.body.status}`
+  );
+  const navListHuman = await widget(seed.b.publicKey, `/visitor/${navVisitor}/conversations`);
+  const humanRow = await widget(seed.b.publicKey, `/conversation/${navId}`);
+  check(
+    "navigation: a waiting human conversation stays active and open",
+    humanRow.body.status === "human_requested",
+    humanRow.body.status
+  );
+  check(
+    "navigation: Previous Chats offers the waiting conversation for return",
+    navListHuman.body.open?.id === navId,
+    `${navListHuman.body.open?.id || "none"}`
+  );
+
+  /* Deliberate customer end still works, and a resolved chat is read-only. */
+  const deliberateEnd = await widget(seed.b.publicKey, `/conversation/${navId}/end`, { visitorId: navVisitor });
+  check(
+    "navigation: deliberate customer end still resolves the conversation",
+    deliberateEnd.body.status === "resolved",
+    `${deliberateEnd.body.status}`
+  );
+  const navResolvedList = await widget(seed.b.publicKey, `/visitor/${navVisitor}/conversations`);
+  check(
+    "navigation: a resolved conversation is not offered as the open chat",
+    navResolvedList.body.open?.id !== navId,
+    `${navResolvedList.body.open?.id || "none"}`
+  );
+  const sendAfterEnd = await widget(seed.b.publicKey, "/chat", {
+    message: "Trying to continue a closed chat",
+    conversationId: navId,
+    visitorId: navVisitor,
+    clientMessageId: `nav-ended-${stamp}`,
+  });
+  check(
+    "navigation: a resolved conversation stays read-only",
+    sendAfterEnd.status === 409 && sendAfterEnd.body.code === "CONVERSATION_ENDED",
+    `${sendAfterEnd.status}/${sendAfterEnd.body.code}`
+  );
+
+  /* The served widget itself must not end anything on navigation. `/end` is
+     only ever called by the explicit New chat / End chat handlers. */
+  const widgetSource = fs.readFileSync("server/widget-embed.js", "utf8");
+  const viewFn = widgetSource.slice(
+    widgetSource.indexOf("function viewConversation"),
+    widgetSource.indexOf("function loadConversation")
+  );
+  check(
+    "navigation: opening a previous conversation never calls an end endpoint",
+    !viewFn.includes("endRemotely") && !viewFn.includes("/end"),
+    "viewConversation"
+  );
+  check(
+    "navigation: there is an explicit way back to the active chat",
+    widgetSource.includes("Back to chat") && widgetSource.includes("function exitView"),
+    "back button"
+  );
+  check(
+    "navigation: reopening the widget clears a stale history view",
+    /if \(state\.viewing\) state\.viewing = null;/.test(widgetSource),
+    "showPanel"
+  );
+  check(
+    "navigation: New chat never ends a conversation from the history view",
+    /if \(state\.viewing\) \{\s*exitView\(\);\s*return;/.test(widgetSource),
+    "newChatButton"
+  );
 } catch (error) {
   console.log(`FAIL harness — ${error.message}`);
   failures += 1;

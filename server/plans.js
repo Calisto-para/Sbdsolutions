@@ -49,6 +49,43 @@ export async function resetCreditUsage(userId) {
   );
 }
 
+/* Credit deduction order: the monthly plan credits are consumed first, then
+   purchased credits. `credits_used` is the single combined counter, so the two
+   balances are derived from it rather than stored twice (which is what would
+   let the figures drift apart). */
+export function creditBreakdown(plan, subscription) {
+  const purchased = Math.max(0, Number(subscription?.bonus_credits || 0));
+  const used = Math.max(0, Number(subscription?.credits_used || 0));
+  const unlimited = Boolean(plan?.unlimited_credits);
+  const planAllowance = unlimited
+    ? null
+    : Math.max(0, Number(plan?.credit_limit || 0));
+  if (planAllowance == null) {
+    return {
+      planAllowance: null,
+      purchased,
+      used,
+      monthlyUsed: 0,
+      purchasedUsed: 0,
+      monthlyRemaining: null,
+      purchasedRemaining: purchased,
+      remaining: null,
+    };
+  }
+  const monthlyUsed = Math.min(used, planAllowance);
+  const purchasedUsed = Math.max(0, used - planAllowance);
+  return {
+    planAllowance,
+    purchased,
+    used,
+    monthlyUsed,
+    purchasedUsed,
+    monthlyRemaining: Math.max(0, planAllowance - monthlyUsed),
+    purchasedRemaining: Math.max(0, purchased - purchasedUsed),
+    remaining: Math.max(0, planAllowance + purchased - used),
+  };
+}
+
 /* The effective monthly allowance is the plan's credits plus any extra credits
    the customer bought. Purchased credits are tracked separately
    (subscriptions.bonus_credits), never folded into the plan figure, and a
@@ -409,6 +446,8 @@ export async function subscriptionSummary(userId) {
     status: subscription.status,
     active,
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
+    autoRenew: Boolean(subscription.auto_renew),
+    renewalMethodSaved: Boolean(subscription.renewal_authorization),
     startedAt: subscription.started_at,
     currentPeriodEnd: subscription.current_period_end,
     usage: {
@@ -426,16 +465,14 @@ export async function subscriptionSummary(userId) {
       messageLimit: plan?.message_limit ?? 50,
       tokensUsed: subscription.tokens_used ?? 0,
       tokenLimit: plan?.token_limit ?? 0,
-      creditsUsed: subscription.credits_used ?? 0,
+      creditsUsed: Number(subscription.credits_used || 0),
       /* extra credits bought on top of the plan, kept separate on purpose */
       bonusCredits: Number(subscription.bonus_credits || 0),
-      planCredits: plan?.credit_limit != null && !plan?.unlimited_credits ? Number(plan.credit_limit) : null,
+      planCredits: creditBreakdown(plan, subscription).planAllowance,
       creditLimit: totalCreditAllowance(plan, subscription),
-      creditsRemaining: (() => {
-        const allowance = totalCreditAllowance(plan, subscription);
-        if (allowance == null) return null;
-        return Math.max(0, allowance - Number(subscription.credits_used || 0));
-      })(),
+      creditsRemaining: creditBreakdown(plan, subscription).remaining,
+      monthlyCreditsRemaining: creditBreakdown(plan, subscription).monthlyRemaining,
+      purchasedCreditsRemaining: creditBreakdown(plan, subscription).purchasedRemaining,
       spendingUsed: subscription.spending_used ?? 0,
       spendingLimit: (!plan?.custom && Number(plan.underlying_cost || 0)) || null,
       customRequestId: plan?.custom_request_id || null,
@@ -449,33 +486,9 @@ export async function subscriptionSummary(userId) {
    Visitor messages are counted for the business owner's plan (the owner of
    the widget/assistant being chatting with), so a busy widget is charged to
    the business's monthly visitor-message allowance, not to the visitor. */
-/* The monthly allowance counts unique customers, not messages. */
-export async function messageAllowanceError(userId, visitorKey = "") {
-  const { plan } = await currentPlan(userId);
-  const usage = await usageFor(userId);
-  const limit = plan?.message_limit ?? 50;
-  if (usage.customers < limit) return "";
-
-  /* The allowance is spent, but a customer who is already counted this month
-     must still be able to continue their conversation. */
-  if (visitorKey) {
-    const known = await one(
-      `select 1
-         from conversations c
-         join messages m on m.conversation_id = c.id
-        where c.user_id = $1
-          and (c.visitor_key = $2 or c.visitor_email = $2 or c.visitor_phone = $2)
-          and m.role = 'user'
-          and m.created_at >= date_trunc('month', now())
-        limit 1`,
-      [userId, visitorKey]
-    );
-    if (known) return "";
-  }
-
-  return `This month's ${limit}-customer allowance on the ${plan?.name || "Starter"} plan is used up. Upgrade the plan to keep answering new customers.`;
-}
-
+/* Website AI answers are never blocked by a count of unique visitors. The only
+   usage gate is the SBD AI credit allowance (requireActiveAiAccount / 
+   aiAllowanceError above). WhatsApp keeps its own separate allowance system. */
 export async function assistantAllowanceError(userId) {
   const usage = await agentUsage(userId);
   if (usage.canCreate) return "";

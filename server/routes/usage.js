@@ -69,7 +69,6 @@ router.get("/upgrades", async (req, res, next) => {
         name: plan.name,
         price: Number(plan.price),
         creditLimit: Number(plan.credit_limit || 0),
-        customerLimit: plan.message_limit,
         assistantLimit: plan.assistant_limit,
         quote: upgradeQuote({
           currentPlan: current,

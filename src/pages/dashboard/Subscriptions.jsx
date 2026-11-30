@@ -148,10 +148,6 @@ export default function Subscriptions() {
   const checkoutInfo = checkout?.checkout;
   const selectedCountry = findCountry(checkoutInfo?.country || country) || findCountry("US");
 
-  const messagePercent = Math.min(
-    100,
-    Math.round((data.usage.customers / Math.max(1, data.usage.messageLimit)) * 100)
-  );
   const assistantPercent = Math.min(
     100,
     Math.round((data.usage.assistants / Math.max(1, data.usage.assistantLimit)) * 100)
@@ -196,10 +192,17 @@ export default function Subscriptions() {
         <div className="usage-grid">
           <div className="usage-item">
             <div className="usage-head">
-              <span>Customers this month</span>
-              <strong>{data.usage.customers} / {data.usage.messageLimit}</strong>
+              <span>Purchased credits remaining</span>
+              <strong>{Number(data.usage.purchasedCreditsRemaining || 0).toLocaleString("en-GB")}</strong>
             </div>
-            <div className="usage-bar"><span style={{ width: `${messagePercent}%` }} /></div>
+            <div className="usage-head">
+              <span>Monthly credits remaining</span>
+              <strong>
+                {data.usage.monthlyCreditsRemaining == null
+                  ? "Custom"
+                  : Number(data.usage.monthlyCreditsRemaining).toLocaleString("en-GB")}
+              </strong>
+            </div>
           </div>
           <div className="usage-item">
             <div className="usage-head">
@@ -235,8 +238,9 @@ export default function Subscriptions() {
 
         {data.active ? (
           <p className="panel-note">
-            Renews on {dateFormat.format(new Date(data.currentPeriodEnd))}. Plans are billed by the SBD team; every
-            payment is recorded below.
+            Renews on {dateFormat.format(new Date(data.currentPeriodEnd))}.
+            {data.autoRenew ? " Automatic renewal is on." : " Automatic renewal is off."} Plans are billed by the SBD
+            team; every payment is recorded below. Website visitors are unlimited — SBD AI credits control usage.
           </p>
         ) : null}
       </section>

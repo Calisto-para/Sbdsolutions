@@ -284,18 +284,9 @@ export async function subscriptionSummary(userId) {
   };
 }
 
-/* Used before accepting a visitor message. Returns an error string when the
-   plan's monthly allowance is used up, otherwise an empty string.
-
-   Visitor messages are counted for the business owner's plan (the owner of
-   the widget/assistant being chatting with), so a busy widget is charged to
-   the business's monthly visitor-message allowance, not to the visitor. */
-export async function messageAllowanceError(userId) {
-  const { plan } = await currentPlan(userId);
-  const usage = await usageFor(userId);
-  if (usage.messages < (plan?.message_limit ?? 200)) return "";
-  return `This month's ${plan?.message_limit ?? 200}-message allowance on the ${plan?.name || "Starter"} plan is used up. Upgrade the plan to keep answering visitors.`;
-}
+/* The website AI assistant has no unique-visitor or message allowance: any
+   number of visitors may chat, and only the SBD AI credit allowance gates
+   chargeable usage. This legacy entry point is intentionally gone. */
 
 export async function assistantAllowanceError(userId) {
   const { plan } = await currentPlan(userId);

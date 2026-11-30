@@ -3,11 +3,12 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireAuth } from "../auth.js";
 import { env } from "../env.js";
-import { currentPlan, subscriptionSummary } from "../plans.js";
+import { creditBreakdown, currentPlan, subscriptionSummary } from "../plans.js";
 import {
   activatePayment,
   checkProviderPayment,
   initializeOnlinePayment,
+  saveRenewalAuthorization,
   newReference,
   onlineEnabled,
   onlineProvider,
@@ -117,7 +118,6 @@ router.get("/", requireAuth, async (req, res, next) => {
         price: Number(plan.price),
         currency: plan.currency,
         assistantLimit: plan.assistant_limit,
-        messageLimit: plan.message_limit,
         features: Array.isArray(plan.features) ? plan.features : [],
         custom: Boolean(plan.custom),
         billingNote: plan.billing_note || "",
@@ -355,6 +355,7 @@ router.post("/payments/:id/verify", requireAuth, async (req, res, next) => {
       [payment.id, providerReference, provider]
     );
     await activatePayment({ ...payment, status: payment.status }, { method: provider });
+    await saveRenewalAuthorization(req.user.id, provider, data.authorizationCode || "");
     res.json({
       ...(await subscriptionSummary(req.user.id)),
       payments: await paymentsFor(req.user.id),
@@ -395,6 +396,179 @@ router.post("/payments/:id/submit", requireAuth, async (req, res, next) => {
       payments: await paymentsFor(req.user.id),
       message:
         "Reference received. The SBD team checks it and verifies the payment — your plan activates as soon as it is confirmed.",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ---------- Renew Now ----------
+   A voluntary early renewal: a fresh monthly period and allowance, starting
+   when the verified payment completes. Purchased credits are kept. */
+
+function nextPeriodDates(now = new Date()) {
+  const start = new Date(now);
+  const end = new Date(start.getTime() + 30 * 24 * 60 * 60 * 1000);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+router.get("/renew-quote", requireAuth, async (req, res, next) => {
+  try {
+    const { subscription, plan } = await currentPlan(req.user.id);
+    if (!plan) return res.status(404).json({ error: "No plan found for this account." });
+    if (plan.custom) {
+      return res.status(400).json({
+        error: "Your Enterprise plan is renewed by agreement. Message the team and we will arrange it.",
+        code: "CUSTOM_PLAN",
+      });
+    }
+    const credits = creditBreakdown(plan, subscription);
+    const period = nextPeriodDates();
+    res.json({
+      plan: { id: plan.id, name: plan.name, price: Number(plan.price), currency: plan.currency || "USD" },
+      monthlyCredits: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
+      purchasedCredits: credits.purchased,
+      currentPeriodEnd: subscription.current_period_end,
+      newPeriodStart: period.start,
+      newPeriodEnd: period.end,
+      autoRenew: Boolean(subscription.auto_renew),
+      policy:
+        "Renew Now starts a new 30-day billing period and resets the monthly AI credits to your plan allowance when the payment is verified. Purchased credits are never reset.",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/renew", requireAuth, async (req, res, next) => {
+  try {
+    const { subscription, plan } = await currentPlan(req.user.id);
+    if (!plan) return res.status(404).json({ error: "No plan found for this account." });
+    if (plan.custom) {
+      return res.status(400).json({
+        error: "Your Enterprise plan is renewed by agreement. Message the team and we will arrange it.",
+        code: "CUSTOM_PLAN",
+      });
+    }
+    if (!paymentMethodsConfigured()) {
+      return res.status(503).json({
+        error: "Payments are not set up yet. Message us on WhatsApp (+234 906 392 4288) and we will renew your plan manually.",
+        code: "PAYMENT_NOT_CONFIGURED",
+      });
+    }
+
+    /* One open renewal invoice per plan: a double click cannot create two
+       charges, and the provider sees one reference for one renewal. */
+    const open = await one(
+      `select * from payments
+        where user_id = $1 and plan_id = $2 and kind = 'plan' and status = 'pending'
+        order by created_at desc limit 1`,
+      [req.user.id, plan.id]
+    );
+
+    const amount = Number(plan.price);
+    const description = `${plan.name} plan renewal — USD ${amount.toFixed(2)} for a new 30-day period`;
+    const payment = open
+      ? await one(
+          `update payments set description = $2, amount = $3, charged_amount = $3, base_amount_usd = $3
+            where id = $1 returning *`,
+          [open.id, description, amount]
+        )
+      : await one(
+          `insert into payments
+             (user_id, plan_id, kind, amount, currency, base_amount_usd, base_currency,
+              status, method, description, reference, charged_amount, token_limit, underlying_cost, provider)
+           values ($1, $2, 'plan', $3, 'USD', $3, 'USD', 'pending', $4, $5, $6, $3, $7, $8, $9)
+           returning *`,
+          [
+            req.user.id,
+            plan.id,
+            amount,
+            onlineEnabled() ? onlineProvider() : "transfer",
+            description,
+            newReference(),
+            plan.token_limit,
+            plan.underlying_cost ? Number(plan.underlying_cost) : null,
+            onlineEnabled() ? onlineProvider() : "",
+          ]
+        );
+
+    let authorizationUrl = "";
+    let onlineError = "";
+    if (onlineEnabled()) {
+      try {
+        const init = await initializeOnlinePayment({
+          email: req.user.email,
+          payment,
+          plan,
+          callbackUrl: `${env.appUrl}/dashboard?tab=usage&payment=${payment.id}&renew=1`,
+        });
+        authorizationUrl = init.authorizationUrl;
+      } catch (error) {
+        console.error(`[payments] renewal initialize failed:`, error.message);
+        onlineError = error.message;
+      }
+    }
+
+    const period = nextPeriodDates();
+    res.status(201).json({
+      payment: paymentView(payment),
+      plan: { id: plan.id, name: plan.name, price: amount, currency: plan.currency || "USD" },
+      monthlyCredits: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
+      purchasedCredits: creditBreakdown(plan, subscription).purchased,
+      newPeriodStart: period.start,
+      newPeriodEnd: period.end,
+      authorizationUrl,
+      onlineError,
+      message: authorizationUrl
+        ? `Renewal ready. Pay to start the new ${plan.name} period — it activates when the payment is verified.`
+        : `Renewal invoice ${payment.reference} created. The new period starts when the team verifies your payment.`,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ---------- optional automatic monthly renewal ---------- */
+
+router.patch("/auto-renew", requireAuth, async (req, res, next) => {
+  try {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body || {});
+    const { subscription, plan } = await currentPlan(req.user.id);
+    if (enabled) {
+      if (plan?.custom) {
+        return res.status(400).json({
+          error: "Automatic renewal for an Enterprise plan is handled by agreement. Message the team.",
+          code: "CUSTOM_PLAN",
+        });
+      }
+      if (!subscription.renewal_authorization) {
+        return res.status(400).json({
+          error:
+            "Automatic renewal needs an authorised saved card. Make a successful card payment first — the platform stores only the payment provider's authorisation token, never card details.",
+          code: "NO_SAVED_METHOD",
+        });
+      }
+      if (!onlineEnabled()) {
+        return res.status(400).json({
+          error: "Automatic renewal needs the online payment provider to be configured. Message the team to renew manually.",
+          code: "AUTO_RENEW_UNAVAILABLE",
+        });
+      }
+    }
+
+    await query(
+      `update subscriptions
+          set auto_renew = $2, renewal_last_error = '', updated_at = now()
+        where user_id = $1`,
+      [req.user.id, enabled]
+    );
+    const summary = await subscriptionSummary(req.user.id);
+    res.json({
+      ...summary,
+      message: enabled
+        ? "Automatic renewal is on. Your saved card is charged when the period ends and credits are allocated only after the payment is verified. You can turn it off at any time."
+        : "Automatic renewal is off. You will not be charged automatically.",
     });
   } catch (error) {
     next(error);
@@ -462,14 +636,22 @@ router.get("/upgrade-quote", requireAuth, async (req, res, next) => {
       localAmount: fx.localAmount,
       fxRate: fx.rate,
       country: country?.code || "",
-      credits: {
-        used: Number(subscription.credits_used || 0),
-        allowance: target.credit_limit == null ? null : Number(target.credit_limit),
-      },
-      customers: {
-        used: (await subscriptionSummary(req.user.id)).usage.customers,
-        limit: target.message_limit,
-      },
+      credits: (() => {
+        const now = creditBreakdown(plan, subscription);
+        return {
+          used: now.used,
+          currentAllowance: now.planAllowance,
+          purchased: now.purchased,
+          allowance:
+            target.unlimited_credits || target.credit_limit == null
+              ? null
+              : Number(target.credit_limit),
+          /* An upgrade raises the monthly allowance to the new plan's figure.
+             It does not add the new plan's credits on top of the old ones. */
+          monthlyRemaining: now.monthlyRemaining,
+          purchasedRemaining: now.purchasedRemaining,
+        };
+      })(),
     });
   } catch (error) {
     next(error);

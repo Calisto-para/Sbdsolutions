@@ -26,12 +26,18 @@ export default function Usage({ onNavigate }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   const [country, setCountry] = useState("US");
+  const [renewQuote, setRenewQuote] = useState(null);
 
   const load = () =>
-    Promise.all([api("/usage"), api("/usage/upgrades").catch(() => null)])
-      .then(([overview, options]) => {
+    Promise.all([
+      api("/usage"),
+      api("/usage/upgrades").catch(() => null),
+      api("/subscriptions/renew-quote").catch(() => null),
+    ])
+      .then(([overview, options, quote]) => {
         setData(overview);
         setUpgrades(options);
+        setRenewQuote(quote);
       })
       .catch((err) => setError(err.message));
 
@@ -60,7 +66,6 @@ export default function Usage({ onNavigate }) {
   }, []);
 
   const creditTone = useMemo(() => percent(data?.credits?.percent), [data]);
-  const customerTone = useMemo(() => percent(data?.customers?.percent), [data]);
 
   if (error && !data) return <div className="form-alert form-alert--error">{error}</div>;
   if (!data) return <div className="dash-loading">Loading your usage…</div>;
@@ -78,6 +83,53 @@ export default function Usage({ onNavigate }) {
         window.location.assign(result.authorizationUrl);
         return;
       }
+      setNotice(result.message);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function renewNow() {
+    if (!renewQuote) return;
+    const confirmed = window.confirm(
+      `Renew the ${renewQuote.plan.name} plan now?\n\n` +
+        `Price: ${formatMoney(renewQuote.plan.price, renewQuote.plan.currency)}\n` +
+        `New monthly credits: ${renewQuote.monthlyCredits == null ? "Custom" : num(renewQuote.monthlyCredits)}\n` +
+        `New period ends: ${dateFormat.format(new Date(renewQuote.newPeriodEnd))}\n` +
+        `Purchased credits kept: ${num(renewQuote.purchasedCredits)}\n\n` +
+        "The new period and credits start only after the payment is verified."
+    );
+    if (!confirmed) return;
+    setBusy("renew");
+    setError("");
+    setNotice("");
+    try {
+      const result = await api("/subscriptions/renew", { method: "POST" });
+      if (result.authorizationUrl) {
+        window.location.assign(result.authorizationUrl);
+        return;
+      }
+      setNotice(result.message);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function toggleAutoRenew() {
+    setBusy("auto-renew");
+    setError("");
+    setNotice("");
+    try {
+      const result = await api("/subscriptions/auto-renew", {
+        method: "PATCH",
+        body: { enabled: !data.autoRenew },
+      });
       setNotice(result.message);
       await load();
     } catch (err) {
@@ -111,7 +163,6 @@ export default function Usage({ onNavigate }) {
 
   const plan = data.plan || {};
   const credits = data.credits;
-  const customers = data.customers;
   const packages = data.creditPackages || [];
   const countryName = findCountry(country)?.name || "";
 
@@ -177,16 +228,14 @@ export default function Usage({ onNavigate }) {
             <small>{credits.exhausted ? "Limit reached" : "Available this month"}</small>
           </div>
           <div className="usage-stat">
-            <span className="usage-stat-label">Unique customers used</span>
-            <strong>
-              {num(customers.used)} <span className="usage-of">/ {num(customers.limit)}</span>
-            </strong>
-            <small>{customerTone}% of allowance</small>
+            <span className="usage-stat-label">Monthly credits remaining</span>
+            <strong>{credits.unlimited ? "Unlimited" : num(credits.monthlyRemaining, 1)}</strong>
+            <small>Plan allowance only — resets at renewal</small>
           </div>
           <div className="usage-stat">
-            <span className="usage-stat-label">Remaining customers</span>
-            <strong>{num(customers.remaining)}</strong>
-            <small>{customers.exhausted ? "Limit reached" : "New customers this period"}</small>
+            <span className="usage-stat-label">Purchased credits remaining</span>
+            <strong>{num(credits.purchasedRemaining, 1)}</strong>
+            <small>Never expire, kept across renewals and upgrades</small>
           </div>
           <div className="usage-stat">
             <span className="usage-stat-label">Renews on</span>
@@ -220,22 +269,89 @@ export default function Usage({ onNavigate }) {
           ) : null}
         </div>
 
-        <div className="usage-meter">
-          <div className="usage-head">
-            <span>Unique-customer allowance</span>
-            <strong>
-              {num(customers.used)} / {num(customers.limit)} · {customerTone}%
-            </strong>
-          </div>
-          <div className={`usage-bar usage-bar--lg ${barTone(customerTone)}`}>
-            <span style={{ width: `${customerTone}%` }} />
-          </div>
-          {customers.exhausted ? (
-            <p className="usage-note usage-note--critical">
-              You have reached this month's unique-customer limit. Existing customers can still continue their
-              conversations, but new customers are paused until you upgrade or the period renews.
+        <p className="panel-note">
+          Website visitors are unlimited: any number of different people can chat, and only your SBD AI credit
+          balance controls chargeable AI usage. {num(data.visitorsServed)} visitor
+          {Number(data.visitorsServed) === 1 ? "" : "s"} served this period.
+        </p>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head panel-head--row">
+          <div>
+            <h2>Renewal</h2>
+            <p>
+              Renew now for a fresh monthly period, or let the plan renew automatically. Nothing is charged or
+              credited until a payment is verified.
             </p>
+          </div>
+          <span className={`admin-pill${data.autoRenew ? "" : " admin-pill--muted"}`}>
+            Auto-renew {data.autoRenew ? "on" : "off"}
+          </span>
+        </div>
+
+        <dl className="upgrade-facts">
+          <div>
+            <dt>Current plan</dt>
+            <dd>
+              {plan.name} · {formatMoney(plan.price, plan.currency || "USD")} per month
+            </dd>
+          </div>
+          <div>
+            <dt>Plan credits each month</dt>
+            <dd>{credits.planAllowance == null ? "Custom" : num(credits.planAllowance)} SBD AI credits</dd>
+          </div>
+          <div>
+            <dt>Next billing date</dt>
+            <dd>{data.renewalDate ? dateFormat.format(new Date(data.renewalDate)) : "—"}</dd>
+          </div>
+          {renewQuote ? (
+            <div>
+              <dt>If you renew now</dt>
+              <dd>
+                New 30-day period ends {dateFormat.format(new Date(renewQuote.newPeriodEnd))} ·{" "}
+                {renewQuote.monthlyCredits == null ? "custom credits" : `${num(renewQuote.monthlyCredits)} credits`} ·{" "}
+                {num(renewQuote.purchasedCredits)} purchased credits kept
+              </dd>
+            </div>
           ) : null}
+        </dl>
+
+        <p className="panel-note">
+          Automatic renewal is optional and off by default. It charges the card authorisation saved by your
+          payment provider — the platform never stores card numbers. You can turn it off at any time.
+        </p>
+        {!data.renewalMethodSaved ? (
+          <p className="panel-note">
+            To enable automatic renewal, complete a successful card payment first so the provider can save a
+            reusable authorisation. Bank transfers and manual renewals are still available.
+          </p>
+        ) : null}
+        {data.renewalLastError ? (
+          <p className="usage-note usage-note--critical">Last automatic renewal error: {data.renewalLastError}</p>
+        ) : null}
+
+        <div className="panel-actions">
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            disabled={Boolean(busy) || !renewQuote}
+            onClick={renewNow}
+          >
+            {busy === "renew" ? "Opening renewal…" : "Renew now"}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            disabled={Boolean(busy) || (!data.renewalMethodSaved && !data.autoRenew)}
+            onClick={toggleAutoRenew}
+          >
+            {busy === "auto-renew"
+              ? "Saving…"
+              : data.autoRenew
+                ? "Turn off automatic renewal"
+                : "Turn on automatic renewal"}
+          </button>
         </div>
       </section>
 
@@ -281,8 +397,8 @@ export default function Usage({ onNavigate }) {
                     <dd>{num(option.creditLimit)} per month</dd>
                   </div>
                   <div>
-                    <dt>Unique customers</dt>
-                    <dd>{num(option.customerLimit)} per month</dd>
+                    <dt>Visitor limit</dt>
+                    <dd>Unlimited — credits control usage</dd>
                   </div>
                   <div>
                     <dt>Unused value today</dt>

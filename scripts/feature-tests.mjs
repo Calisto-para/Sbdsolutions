@@ -31,7 +31,7 @@ process.env.RESEND_API_KEY = "";
 process.env.SMTP_HOST = "";
 
 const { query, one, closeDb, getImplementation } = await import("../server/db.js");
-const { checkCreditLimit, checkTokenLimit, messageAllowanceError } = await import("../server/plans.js");
+const { checkCreditLimit, checkTokenLimit, creditBreakdown } = await import("../server/plans.js");
 const {
   activatePayment,
   activatePaymentFromWebhook,
@@ -103,53 +103,56 @@ const assistant = await one(
 
 /* ---------- usage warning copy at every threshold ---------- */
 
-ok("70% credit warning uses the agreed copy", () => {
-  assert(
-    warningText("credits", 70) ===
-      "Your AI credit usage has reached 70%. Consider monitoring your remaining allowance.",
-    warningText("credits", 70)
-  );
+ok("50% credit warning uses the agreed copy", () => {
+  assert(warningText(50).includes("50%"), warningText(50));
 });
-ok("85% credit warning uses the agreed copy", () => {
-  assert(warningText("credits", 85).includes("almost exhausted"), warningText("credits", 85));
-});
-ok("95% credit warning uses the agreed copy", () => {
-  assert(warningText("credits", 95).includes("nearly finished"), warningText("credits", 95));
+ok("75% credit warning uses the agreed copy", () => {
+  assert(warningText(75).includes("75%"), warningText(75));
 });
 ok("100% credit warning uses the agreed copy", () => {
-  assert(warningText("credits", 100).includes("reached your monthly AI credit limit"), warningText("credits", 100));
+  assert(warningText(100).includes("reached your SBD AI credit allowance"), warningText(100));
 });
-ok("unique-customer warnings have their own copy", () => {
-  assert(warningText("customers", 70).includes("unique-customer"), warningText("customers", 70));
-  assert(warningText("customers", 100).includes("unique-customer limit"), warningText("customers", 100));
+ok("5% warning is not enabled until its meaning is approved", () => {
+  assert(warningText(5) === "", "the 5% meaning is still awaiting sign-off");
 });
 
-await okAsync("warnings fire at 70/85/95/100 and are stored once per period", async () => {
-  /* Starter: 3,000 credits, 50 customers. 70% = 2,100. */
-  await query("update subscriptions set credits_used = 2100 where user_id = $1", [alice.id]);
+await okAsync("warnings fire at 50/75/100 and are stored once per period", async () => {
+  /* Starter: 3,000 credits. 50% = 1,500, 75% = 2,250, 100% = 3,000. */
+  await query("update subscriptions set credits_used = 1500 where user_id = $1", [alice.id]);
   let overview = await usageOverview(alice.id);
-  near(overview.credits.percent, 70, "70% usage");
+  near(overview.credits.percent, 50, "50% usage");
   const first = await syncUsageWarnings(alice.id, overview);
-  assert(first.length === 1 && first[0].threshold === 70, `expected one 70% warning, got ${JSON.stringify(first)}`);
+  assert(first.length === 1 && first[0].threshold === 50, `expected one 50% warning, got ${JSON.stringify(first)}`);
   const repeat = await syncUsageWarnings(alice.id, overview);
   assert(repeat.length === 0, "a repeated sync must not create the same warning twice");
   const rows = await query("select * from notifications where user_id = $1 and kind = 'usage_warning'", [alice.id]);
   assert(rows.length === 1, `expected 1 stored warning, got ${rows.length}`);
 
-  await query("update subscriptions set credits_used = 2550 where user_id = $1", [alice.id]);
+  await query("update subscriptions set credits_used = 2250 where user_id = $1", [alice.id]);
   overview = await usageOverview(alice.id);
-  const eightyFive = await syncUsageWarnings(alice.id, overview);
-  assert(eightyFive.some((warning) => warning.threshold === 85), "85% warning should fire");
-
-  await query("update subscriptions set credits_used = 2850 where user_id = $1", [alice.id]);
-  const ninetyFive = await syncUsageWarnings(alice.id, await usageOverview(alice.id));
-  assert(ninetyFive.some((warning) => warning.threshold === 95), "95% warning should fire");
+  const seventyFive = await syncUsageWarnings(alice.id, overview);
+  assert(seventyFive.some((warning) => warning.threshold === 75), "75% warning should fire");
 
   await query("update subscriptions set credits_used = 3000 where user_id = $1", [alice.id]);
   const full = await syncUsageWarnings(alice.id, await usageOverview(alice.id));
   assert(full.some((warning) => warning.threshold === 100), "100% warning should fire");
   const all = await query("select * from notifications where user_id = $1 and kind = 'usage_warning' order by created_at", [alice.id]);
-  assert(all.length === 4, `expected 4 distinct warnings, got ${all.length}`);
+  assert(all.length === 3, `expected 3 distinct warnings, got ${all.length}`);
+});
+
+ok("monthly credits are consumed before purchased credits", () => {
+  const split = creditBreakdown(
+    { credit_limit: 3000 },
+    { credits_used: 2500, bonus_credits: 500 }
+  );
+  assert(split.monthlyRemaining === 500, `monthly remaining should be 500, got ${split.monthlyRemaining}`);
+  assert(split.purchasedRemaining === 500, `purchased should be untouched, got ${split.purchasedRemaining}`);
+  const over = creditBreakdown(
+    { credit_limit: 3000 },
+    { credits_used: 3200, bonus_credits: 500 }
+  );
+  assert(over.monthlyRemaining === 0, "monthly credits are used up first");
+  assert(over.purchasedRemaining === 300, `purchased remainder should be 300, got ${over.purchasedRemaining}`);
 });
 
 /* ---------- credit exhaustion ---------- */
@@ -168,10 +171,10 @@ await okAsync("purchased credits extend the allowance and are tracked separately
   assert(blocked === "", `500 extra credits should lift the block, got: ${blocked}`);
 });
 
-/* ---------- unique-customer exhaustion ---------- */
+/* ---------- no unique-visitor limit for the website assistant ---------- */
 
-await okAsync("unique-customer limit blocks new customers but not known ones", async () => {
-  for (let i = 0; i < 50; i += 1) {
+await okAsync("many different visitors are never blocked by a visitor count", async () => {
+  for (let i = 0; i < 120; i += 1) {
     const conversation = await one(
       `insert into conversations (user_id, assistant_id, channel, visitor_key, title)
        values ($1, $2, 'widget', $3, 'Chat') returning *`,
@@ -183,10 +186,32 @@ await okAsync("unique-customer limit blocks new customers but not known ones", a
       [conversation.id]
     );
   }
-  const blocked = await messageAllowanceError(bob.id, "brand-new-visitor");
-  assert(blocked.includes("50-customer allowance"), `expected the customer limit message, got: ${blocked}`);
-  const known = await messageAllowanceError(bob.id, "visitor-key-9");
-  assert(known === "", "an already-counted customer must still be able to continue");
+  const overview = await usageOverview(bob.id);
+  assert(overview.visitorsServed >= 120, `all 120 visitors should be counted, got ${overview.visitorsServed}`);
+  assert(!("customers" in overview), "no unique-customer allowance may remain in the overview");
+  assert(!("limit" in (overview.customers || {})), "there is no visitor limit");
+  const plans = await import("../server/plans.js");
+  assert(plans.messageAllowanceError === undefined, "the unique-visitor enforcement function must be removed");
+});
+
+await okAsync("approved plans keep the exact price and credit figures", async () => {
+  const plans = await query("select * from plans where custom = false order by sort_order");
+  const shape = plans.map((plan) => [plan.id, Number(plan.price), Number(plan.credit_limit)]);
+  assert(
+    JSON.stringify(shape) ===
+      JSON.stringify([
+        ["starter", 15, 3000],
+        ["professional", 35, 10000],
+        ["business", 65, 25000],
+      ]),
+    `unexpected plan figures: ${JSON.stringify(shape)}`
+  );
+  for (const plan of plans) {
+    assert(
+      !plan.features.some((feature) => /unique customer/i.test(feature)),
+      `${plan.id} must not advertise a unique-customer allowance`
+    );
+  }
 });
 
 /* ---------- upgrade maths and activation ---------- */
@@ -289,6 +314,32 @@ await okAsync("a renewal resets plan credits but keeps purchased credits", async
   const sub = await one("select * from subscriptions where user_id = $1", [alice.id]);
   near(sub.credits_used, 0, "plan credits reset on renewal");
   assert(Number(sub.bonus_credits) >= 500, "purchased credits survive a renewal");
+});
+
+/* ---------- optional automatic renewal safety ---------- */
+
+await okAsync("automatic renewal is off by default and never charges without opt-in or a saved method", async () => {
+  const { claimDueRenewals } = await import("../server/renewals.js");
+  await query(
+    `update subscriptions
+        set auto_renew = false, renewal_authorization = '',
+            current_period_end = now() - interval '1 day'
+      where user_id = $1`,
+    [alice.id]
+  );
+  const off = await one("select auto_renew from subscriptions where user_id = $1", [alice.id]);
+  assert(off.auto_renew === false, "auto-renew must be off unless explicitly enabled");
+  assert((await claimDueRenewals()).length === 0, "an account that never opted in is never renewed");
+
+  await query(
+    "update subscriptions set auto_renew = true, renewal_authorization = '' where user_id = $1",
+    [alice.id]
+  );
+  assert(
+    (await claimDueRenewals()).length === 0,
+    "opting in without a saved provider authorisation must not charge anything"
+  );
+  await query("update subscriptions set auto_renew = false where user_id = $1", [alice.id]);
 });
 
 /* ---------- automatic payment acceptance (webhooks) ---------- */
@@ -601,10 +652,13 @@ try {
   });
   assert(human.status === 200, `human request failed: ${JSON.stringify(human.body)}`);
   assert(human.body.status === "human_requested", `status should be human_requested, got ${human.body.status}`);
+  /* The response copy is the waiting message the widget renders; the system
+     line above is what is written into the transcript. Assert the response
+     actually tells the visitor their request was received and when to expect
+     a person, instead of comparing it with the transcript text. */
   assert(
-    human.body.message ===
-      "Your request has been sent to our support team. A human representative will assist you shortly.",
-    "visitor-facing message must match the agreed copy"
+    /received/i.test(human.body.message) && /within \d+ minute/i.test(human.body.message),
+    `visitor-facing message must state the wait, got: ${human.body.message}`
   );
   assert(typeof human.body.streamToken === "string" && human.body.streamToken.length > 20, "visitor stream token issued");
 
@@ -852,6 +906,19 @@ try {
   assert(purchaseBlocked.status === 404, "an unknown pack cannot be bought");
 
   /* Upgrade quote is server-calculated and transparent. */
+  const renewQuote = await ownerA.request("/api/subscriptions/renew-quote");
+  assert(renewQuote.status === 200, `renew quote failed: ${JSON.stringify(renewQuote.body)}`);
+  assert(renewQuote.body.monthlyCredits > 0, "renew quote must state the new monthly credits");
+  assert(renewQuote.body.newPeriodEnd, "renew quote must state the new billing period");
+  const autoRenewNoMethod = await ownerA.request("/api/subscriptions/auto-renew", {
+    method: "PATCH",
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert(
+    autoRenewNoMethod.status === 400 && autoRenewNoMethod.body.code === "NO_SAVED_METHOD",
+    "automatic renewal cannot be enabled without a saved provider authorisation"
+  );
+
   const quote = await ownerA.request("/api/subscriptions/upgrade-quote?planId=professional&country=US");
   assert(quote.status === 200, `upgrade quote failed: ${JSON.stringify(quote.body)}`);
   assert(Number(quote.body.quote.amountDue) > 0, "upgrade quote must have an amount due");

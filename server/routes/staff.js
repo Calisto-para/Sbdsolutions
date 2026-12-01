@@ -83,20 +83,23 @@ router.post("/invite/:token/accept", async (req, res, next) => {
 
 router.get("/me", requireAuth, async (req, res, next) => {
   try {
-    if (req.user.role === "staff") {
-      const staff = await findStaffForUser(req.user.id);
-      if (!staff || staff.status !== "active") {
-        return res.status(403).json({
-          error: "Your support seat is not active. Ask the business owner to re-enable it.",
-          code: "STAFF_INACTIVE",
-        });
-      }
+    /* Always check for a staff record first. A user who accepted an invitation
+       but is no longer active (or whose user role was downgraded) sees a clear
+       inactive message rather than an owner dashboard with the wrong business. */
+    const existingStaff = await findStaffForUser(req.user.id);
+    if (existingStaff && existingStaff.status !== "active") {
+      return res.status(403).json({
+        error: "Your support seat is not active. Ask the business owner to re-enable it.",
+        code: "STAFF_INACTIVE",
+      });
+    }
+    if (existingStaff && existingStaff.status === "active") {
       return res.json({
         role: "staff",
-        businessName: staff.business_name || staff.owner_business_name || staff.owner_name || "Your business",
-        ownerName: staff.owner_name,
-        permissions: staffPermissions(staff),
-        staff: shapeStaff(staff),
+        businessName: existingStaff.business_name || existingStaff.owner_business_name || existingStaff.owner_name || "Your business",
+        ownerName: existingStaff.owner_name,
+        permissions: staffPermissions(existingStaff),
+        staff: shapeStaff(existingStaff),
       });
     }
     const [seats, staff] = await Promise.all([staffSeatInfo(req.user.id), listStaff(req.user.id)]);

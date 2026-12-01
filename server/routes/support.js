@@ -1,13 +1,13 @@
 import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { createNotification } from "../notify.js";
 import { env } from "../env.js";
 import { sendNotificationEmail } from "../mail.js";
 
 const router = express.Router();
-router.use(requireAuth);
+router.use(requireOwnerAuth);
 
 const CATEGORIES = ["general", "billing", "technical", "whatsapp", "chatbot", "account"];
 const PRIORITIES = ["low", "normal", "high", "urgent"];

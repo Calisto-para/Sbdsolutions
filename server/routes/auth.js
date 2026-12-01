@@ -13,6 +13,7 @@ import {
 import { query, one } from "../db.js";
 import { env, emailConfigured } from "../env.js";
 import { sendVerificationEmail, sendPasswordResetEmail } from "../mail.js";
+import { findStaffForUser, staffPermissions } from "../staff.js";
 
 const router = express.Router();
 const VERIFY_HOURS = 24;
@@ -227,8 +228,28 @@ router.post("/logout", (req, res) => {
 
 router.get("/me", requireAuth, async (req, res, next) => {
   try {
+    /* A staff account gets its own business context: which business it belongs
+       to and what it may do there. Owner-only data is never included. */
+    if (req.user.role === "staff") {
+      const staff = await findStaffForUser(req.user.id);
+      if (!staff || staff.status !== "active") {
+        return res.json({ user: publicUser(req.user), business: null, staff: null, staffInactive: true });
+      }
+      return res.json({
+        user: publicUser(req.user),
+        business: null,
+        staff: {
+          id: staff.id,
+          role: staff.role,
+          status: staff.status,
+          permissions: staffPermissions(staff),
+          ownerName: staff.owner_name || "",
+          businessName: staff.business_name || staff.owner_business_name || staff.owner_name || "Your business",
+        },
+      });
+    }
     const business = await one("select * from businesses where user_id = $1", [req.user.id]);
-    res.json({ user: publicUser(req.user), business: business || null });
+    res.json({ user: publicUser(req.user), business: business || null, staff: null });
   } catch (error) {
     next(error);
   }

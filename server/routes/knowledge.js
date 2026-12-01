@@ -2,7 +2,7 @@ import express from "express";
 import multer from "multer";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import {
   addTokenUsage,
@@ -134,7 +134,7 @@ async function ownedAssistant(userId, assistantId) {
   return one("select * from assistants where id = $1 and user_id = $2", [assistantId, userId]);
 }
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     /* Website pages have their own dashboard section and are not listed as
        uploaded documents. */
@@ -161,7 +161,7 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
-router.put("/business", requireAuth, async (req, res, next) => {
+router.put("/business", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z.object(businessShape).parse(req.body);
     const row = await saveBusiness(req.user.id, body);
@@ -174,7 +174,7 @@ router.put("/business", requireAuth, async (req, res, next) => {
 /* Saving is what the assistant reads, so "publish" only records that the owner
    has reviewed and released these changes. It never hides information the
    assistant already uses. */
-router.post("/publish", requireAuth, async (req, res, next) => {
+router.post("/publish", requireOwnerAuth, async (req, res, next) => {
   try {
     const existing = await one("select * from businesses where user_id = $1", [req.user.id]);
     const parsed = z.object(businessShape).partial().parse(req.body || {});
@@ -200,7 +200,7 @@ router.post("/publish", requireAuth, async (req, res, next) => {
 
 /* ---------- products and services ---------- */
 
-router.post("/offerings", requireAuth, async (req, res, next) => {
+router.post("/offerings", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z.object(offeringShape).parse(req.body);
     const row = await one(
@@ -214,7 +214,7 @@ router.post("/offerings", requireAuth, async (req, res, next) => {
   }
 });
 
-router.patch("/offerings/:id", requireAuth, async (req, res, next) => {
+router.patch("/offerings/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const existing = await one("select * from business_offerings where id = $1 and user_id = $2", [
       req.params.id,
@@ -235,7 +235,7 @@ router.patch("/offerings/:id", requireAuth, async (req, res, next) => {
   }
 });
 
-router.delete("/offerings/:id", requireAuth, async (req, res, next) => {
+router.delete("/offerings/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     await query("delete from business_offerings where id = $1 and user_id = $2", [req.params.id, req.user.id]);
     res.json({ ok: true });
@@ -246,7 +246,7 @@ router.delete("/offerings/:id", requireAuth, async (req, res, next) => {
 
 /* ---------- FAQs ---------- */
 
-router.post("/faqs", requireAuth, async (req, res, next) => {
+router.post("/faqs", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z.object(faqShape).parse(req.body);
     const row = await one(
@@ -260,7 +260,7 @@ router.post("/faqs", requireAuth, async (req, res, next) => {
   }
 });
 
-router.patch("/faqs/:id", requireAuth, async (req, res, next) => {
+router.patch("/faqs/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const existing = await one(
       "select * from knowledge_items where id = $1 and user_id = $2 and kind = 'faq' and assistant_id is null",
@@ -279,7 +279,7 @@ router.patch("/faqs/:id", requireAuth, async (req, res, next) => {
   }
 });
 
-router.delete("/faqs/:id", requireAuth, async (req, res, next) => {
+router.delete("/faqs/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     await query(
       "delete from knowledge_items where id = $1 and user_id = $2 and kind = 'faq' and assistant_id is null",
@@ -293,7 +293,7 @@ router.delete("/faqs/:id", requireAuth, async (req, res, next) => {
 
 /* ---------- documents ---------- */
 
-router.get("/documents/:id", requireAuth, async (req, res, next) => {
+router.get("/documents/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const row = await one(
       "select * from knowledge_items where id = $1 and user_id = $2 and kind = 'document'",
@@ -306,7 +306,7 @@ router.get("/documents/:id", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/documents", requireAuth, upload.single("file"), async (req, res, next) => {
+router.post("/documents", requireOwnerAuth, upload.single("file"), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: "Choose a PDF, DOCX or TXT file to upload." });
 
@@ -341,7 +341,7 @@ router.post("/documents", requireAuth, upload.single("file"), async (req, res, n
   }
 });
 
-router.delete("/documents/:id", requireAuth, async (req, res, next) => {
+router.delete("/documents/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     await query(
       "delete from knowledge_items where id = $1 and user_id = $2 and kind = 'document' and assistant_id is null",
@@ -357,7 +357,7 @@ router.delete("/documents/:id", requireAuth, async (req, res, next) => {
 
 /* Everything the Website sync tab needs: the current schedule, the pages that
    were discovered, recent runs and any price conflicts that need a decision. */
-router.get("/website", requireAuth, async (req, res, next) => {
+router.get("/website", requireOwnerAuth, async (req, res, next) => {
   try {
     const settings = await ensureSettings(req.user.id);
     let siteOrigin = "";
@@ -405,7 +405,7 @@ router.get("/website", requireAuth, async (req, res, next) => {
   }
 });
 
-router.put("/website", requireAuth, async (req, res, next) => {
+router.put("/website", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -432,7 +432,7 @@ router.put("/website", requireAuth, async (req, res, next) => {
 /* Starting a run returns immediately: a real site can take a minute to read,
    and the dashboard polls for progress instead of holding an HTTP request open
    until a proxy times it out. */
-router.post("/website/sync", requireAuth, async (req, res, next) => {
+router.post("/website/sync", requireOwnerAuth, async (req, res, next) => {
   try {
     if (isSyncRunning(req.user.id)) {
       return res.status(409).json({ error: "A synchronisation is already running.", code: "SYNC_RUNNING" });
@@ -450,7 +450,7 @@ router.post("/website/sync", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/website/pages/:id/retry", requireAuth, async (req, res, next) => {
+router.post("/website/pages/:id/retry", requireOwnerAuth, async (req, res, next) => {
   try {
     const page = await retryPage(req.user.id, req.params.id);
     res.json({ page, message: `${page.title} was read again and indexed.` });
@@ -463,7 +463,7 @@ router.post("/website/pages/:id/retry", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/website/conflicts/:id/resolve", requireAuth, async (req, res, next) => {
+router.post("/website/conflicts/:id/resolve", requireOwnerAuth, async (req, res, next) => {
   try {
     const row = await one(
       "update website_sync_conflicts set resolved_at = now() where id = $1 and user_id = $2 returning id",
@@ -478,7 +478,7 @@ router.post("/website/conflicts/:id/resolve", requireAuth, async (req, res, next
 
 /* ---------- test the assistant before publishing ---------- */
 
-router.post("/test", requireAuth, async (req, res, next) => {
+router.post("/test", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z
       .object({

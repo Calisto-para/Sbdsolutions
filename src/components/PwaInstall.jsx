@@ -26,10 +26,20 @@ export default function PwaInstall() {
 
   useEffect(() => {
     if (pwa.installed || pwa.dismissed) return undefined;
-    const authPage = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"].includes(
-      location.pathname
-    );
-    if (authPage) return undefined;
+    /* Never cover a sign-in, verification or invitation form with the install
+       prompt: its dialog sat over the submit button on small screens. */
+    const authPage = [
+      "/login",
+      "/register",
+      "/forgot-password",
+      "/reset-password",
+      "/verify-email",
+      "/accept-invite",
+    ].includes(location.pathname);
+    if (authPage) {
+      setVisible(false);
+      return undefined;
+    }
     /* Give the page a moment before asking; never on first paint. */
     const timer = window.setTimeout(() => setVisible(true), 6000);
     return () => window.clearTimeout(timer);

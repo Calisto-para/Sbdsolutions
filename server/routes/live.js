@@ -23,9 +23,14 @@ import {
   saveSupportSettings,
   waitingCount,
 } from "../support-settings.js";
+import { permissionDenied, recordStaffActivity, resolveSupportActor } from "../staff.js";
+import { eraseConversationData } from "../retention.js";
+import { createNotification } from "../notify.js";
 
-/* Live Chat inbox. Every query is scoped to req.user.id, so one business can
-   never read, reply to or change another business's conversations. */
+/* Live Chat inbox. Every query is scoped to the resolved tenant (the owner's
+   id for an owner, the inviting business for an active staff member), so one
+   business can never read, reply to or change another business's
+   conversations. */
 const router = express.Router();
 
 const sendLimiter = rateLimit({
@@ -37,6 +42,10 @@ const sendLimiter = rateLimit({
 });
 
 router.use(requireAuth);
+/* Resolves the business for this request. An owner gets their own id; an active
+   staff member gets the business that invited them, never an id from the
+   browser. */
+router.use(resolveSupportActor);
 
 /* The queue views required by the support flow. Waiting excludes requests whose
    expected time elapsed (they move to missed), and missed is never resolved. */
@@ -74,6 +83,7 @@ const summaryShape = (row) => ({
   messageCount: Number(row.message_count || 0),
   unread: Number(row.unread || 0),
   assignedTo: row.human_assigned_to || null,
+  assignedStaffMemberId: row.assigned_staff_member_id || null,
   requestedAt: row.human_requested_at || null,
   waitMinutes: row.human_wait_minutes ?? null,
   expiresAt: row.human_expires_at || null,
@@ -91,7 +101,7 @@ router.get("/summary", async (req, res, next) => {
   try {
     /* Lazy sweep: a request that passed its deadline becomes a missed request
        (and alerts the owner once) even if no timer is running. */
-    await expireWaitingRequests(req.user.id);
+    await expireWaitingRequests(req.tenantOwnerId);
     const row = await one(
       `select
          count(*)::int as total,
@@ -102,7 +112,7 @@ router.get("/summary", async (req, res, next) => {
          count(*) filter (where status = 'human_active')::int as human,
          count(*) filter (where status = 'resolved')::int as resolved
        from conversations where user_id = $1`,
-      [req.user.id]
+      [req.tenantOwnerId]
     );
     const unread = await one(
       `select count(*)::int as count
@@ -111,7 +121,7 @@ router.get("/summary", async (req, res, next) => {
           and exists (select 1 from messages m
                        where m.conversation_id = c.id and m.role = 'user'
                          and m.created_at > c.owner_last_read_at)`,
-      [req.user.id]
+      [req.tenantOwnerId]
     );
     res.json({
       counts: {
@@ -128,7 +138,7 @@ router.get("/summary", async (req, res, next) => {
          timezone drives message timestamps in the thread, so the owner always
          reads them in the business's own time. */
       serverNow: new Date().toISOString(),
-      timezone: (await getSupportSettings(req.user.id)).timezone || "UTC",
+      timezone: (await getSupportSettings(req.tenantOwnerId)).timezone || "UTC",
     });
   } catch (error) {
     next(error);
@@ -137,9 +147,16 @@ router.get("/summary", async (req, res, next) => {
 
 router.get("/conversations", async (req, res, next) => {
   try {
-    await expireWaitingRequests(req.user.id);
+    await expireWaitingRequests(req.tenantOwnerId);
     const filter = FILTERS[String(req.query.filter || "all")] ?? FILTERS.all;
     const q = `%${String(req.query.q || "").trim().replace(/[%_]/g, "")}%`;
+    /* A representative without the "view whole queue" permission sees the
+       waiting requests (to accept) plus the conversations already theirs —
+       never another colleague's private threads. The owner sees everything. */
+    const staffScope =
+      req.staff && !req.staffPermissions.canViewAllQueue
+        ? `and (c.status = 'human_requested' or c.assigned_staff_member_id = $3::uuid or c.human_assigned_to = $4::uuid)`
+        : "";
     const rows = await query(
       `select c.*, a.name as assistant_name,
               (select count(*)::int from messages m where m.conversation_id = c.id) as message_count,
@@ -154,14 +171,16 @@ router.get("/conversations", async (req, res, next) => {
           and ($2 = '%%' or c.title ilike $2 or c.visitor_name ilike $2
                or c.visitor_email ilike $2 or c.visitor_phone ilike $2
                or exists (select 1 from messages m where m.conversation_id = c.id and m.content ilike $2))
-          ${filter}
+          ${filter} ${staffScope}
         order by
           case when c.status = 'human_requested' and c.human_expired_at is null then 0
                when c.status = 'human_requested' then 1
                when c.status = 'human_active' then 2 else 3 end,
           coalesce(c.human_requested_at, c.last_message_at, c.updated_at) desc
         limit 200`,
-      [req.user.id, q]
+      staffScope
+        ? [req.tenantOwnerId, q, req.staff.id, req.user.id]
+        : [req.tenantOwnerId, q]
     );
     res.json({
       conversations: rows.map(summaryShape),
@@ -176,14 +195,14 @@ router.get("/conversations", async (req, res, next) => {
 
 router.get("/support-settings", async (req, res, next) => {
   try {
-    const settings = await getSupportSettings(req.user.id);
+    const settings = await getSupportSettings(req.tenantOwnerId);
     /* `effective` explains the state visitors get right now, so an owner can
        never again see "Available" on this screen while the widget is closed by
        an unnoticed schedule. */
     res.json({
       settings,
       effective: availabilityNow(settings),
-      waiting: await waitingCount(req.user.id),
+      waiting: await waitingCount(req.tenantOwnerId),
       serverNow: new Date().toISOString(),
     });
   } catch (error) {
@@ -193,6 +212,8 @@ router.get("/support-settings", async (req, res, next) => {
 
 router.put("/support-settings", async (req, res, next) => {
   try {
+    /* Only the business owner may change availability and opening hours. */
+    if (req.staff) return permissionDenied(res, "Only the business owner can change human support settings.");
     const body = z
       .object({
         availability: z.enum(["available", "temporarily_unavailable", "unavailable"]).optional(),
@@ -206,7 +227,7 @@ router.put("/support-settings", async (req, res, next) => {
       })
       .strict()
       .parse(req.body || {});
-    const settings = await saveSupportSettings(req.user.id, body);
+    const settings = await saveSupportSettings(req.tenantOwnerId, body);
     res.json({ settings, message: "Human support settings saved." });
   } catch (error) {
     next(error);
@@ -215,8 +236,14 @@ router.put("/support-settings", async (req, res, next) => {
 
 router.get("/conversations/:id", async (req, res, next) => {
   try {
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+    if (req.staff && !req.staffPermissions.canViewAllQueue &&
+        conversation.status !== "human_requested" &&
+        conversation.assigned_staff_member_id !== req.staff.id &&
+        conversation.human_assigned_to !== req.user.id) {
+      return permissionDenied(res, "This conversation is assigned to another representative.");
+    }
 
     const [messages, assistant, lead, operator] = await Promise.all([
       query(
@@ -235,7 +262,7 @@ router.get("/conversations/:id", async (req, res, next) => {
     /* Opening the thread clears its unread badge for this owner only. */
     await query(
       "update conversations set owner_last_read_at = now() where id = $1 and user_id = $2",
-      [conversation.id, req.user.id]
+      [conversation.id, req.tenantOwnerId]
     );
 
     res.json({
@@ -277,37 +304,41 @@ router.get("/conversations/:id", async (req, res, next) => {
    The countdown stops because the status is no longer human_requested. */
 router.post("/conversations/:id/accept", async (req, res, next) => {
   try {
-    const owned = await findOwnedConversation(req.user.id, req.params.id);
+    const owned = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!owned) return res.status(404).json({ error: "Support request not found." });
 
+    /* The conditional update is what stops two representatives (or two tabs)
+       taking the same request: only one row transition can win. */
     const row = await one(
       `update conversations
           set status = 'human_active',
               takeover = true,
               resolved_by = '',
-              human_assigned_to = $2,
+              human_assigned_to = $3,
+              assigned_staff_member_id = $4,
               human_assigned_at = now(),
               human_accepted_at = now(),
               owner_last_read_at = now(),
               updated_at = now()
         where id = $1 and user_id = $2 and status = 'human_requested'
+          and (assigned_staff_member_id is null or assigned_staff_member_id = $4)
         returning *`,
-      [owned.id, req.user.id]
+      [owned.id, req.tenantOwnerId, req.user.id, req.staff?.id || null]
     );
 
     if (!row) {
       const current = await one(
-        `select c.status, c.human_assigned_to, u.full_name
+        `select c.status, c.human_assigned_to, c.assigned_staff_member_id, u.full_name
            from conversations c
            left join users u on u.id = c.human_assigned_to
           where c.id = $1 and c.user_id = $2`,
-        [owned.id, req.user.id]
+        [owned.id, req.tenantOwnerId]
       );
       if (!current) return res.status(404).json({ error: "Support request not found." });
       if (current.status === "human_active") {
         return res.status(409).json({
           error: current.full_name
-            ? `This request was already accepted by ${current.full_name}.`
+            ? `This request was already accepted by ${current.full_name === req.user.full_name ? "you in another tab" : current.full_name}.`
             : "This request was already accepted by another operator.",
           code: "ALREADY_ACCEPTED",
         });
@@ -325,6 +356,14 @@ router.post("/conversations/:id/accept", async (req, res, next) => {
        over and the conversation is with a person. */
     await addSystemMessageOnce(row.id, "A team member has joined the conversation. How can we help you?");
     broadcastStatus(row);
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: req.staff?.id || null,
+      actorId: req.user.id,
+      conversationId: row.id,
+      action: "conversation.accept",
+      meta: { via: req.staff ? "staff" : "owner" },
+    });
 
     res.json({
       conversation: summaryShape(row),
@@ -340,10 +379,14 @@ router.post("/conversations/:id/accept", async (req, res, next) => {
    as the person handling it. */
 router.post("/conversations/:id/takeover", async (req, res, next) => {
   try {
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
     if (normalizeStatus(conversation.status) === STATUS.RESOLVED) {
       return res.status(409).json({ error: "This conversation is resolved. Reopen it before taking over." });
+    }
+    if (req.staff && !req.staffPermissions.canViewAllQueue &&
+        conversation.assigned_staff_member_id && conversation.assigned_staff_member_id !== req.staff.id) {
+      return permissionDenied(res, "This conversation is already handled by another representative.");
     }
 
     const row = await one(
@@ -352,13 +395,14 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
               takeover = true,
               resolved_by = '',
               human_assigned_to = $3,
+              assigned_staff_member_id = $4,
               human_assigned_at = now(),
               human_accepted_at = coalesce(human_accepted_at, now()),
               owner_last_read_at = now(),
               updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
-      [conversation.id, req.user.id, req.user.id]
+      [conversation.id, req.tenantOwnerId, req.user.id, req.staff?.id || null]
     );
 
     /* Taking over twice (or a second tab doing it) still leaves one notice. */
@@ -367,6 +411,13 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
       "A team member has joined the conversation. How can we help you?"
     );
     broadcastStatus(row);
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: req.staff?.id || null,
+      actorId: req.user.id,
+      conversationId: row.id,
+      action: "conversation.takeover",
+    });
 
     res.json({
       conversation: summaryShape(row),
@@ -377,14 +428,96 @@ router.post("/conversations/:id/takeover", async (req, res, next) => {
   }
 });
 
+/* Assignment: the owner, or a representative allowed to assign work, moves a
+   conversation to an active staff member. Conditional assignment of the same
+   conversation cannot leave two owners. */
+router.post("/conversations/:id/assign", async (req, res, next) => {
+  try {
+    if (!req.staffPermissions.canAssign) {
+      return permissionDenied(res, "Only the business owner or a manager can assign conversations.");
+    }
+    const body = z.object({ staffId: z.string().uuid().nullable().optional() }).parse(req.body || {});
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
+    if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+    if (normalizeStatus(conversation.status) === STATUS.RESOLVED) {
+      return res.status(409).json({ error: "This conversation is resolved. Reopen it before assigning it." });
+    }
+
+    if (!body.staffId) {
+      const released = await one(
+        `update conversations
+            set status = 'human_requested', takeover = true,
+                human_assigned_to = null, assigned_staff_member_id = null,
+                human_requested_at = coalesce(human_requested_at, now()),
+                human_expired_at = null,
+                human_expires_at = now() + make_interval(mins => coalesce(human_wait_minutes, 5)),
+                updated_at = now()
+          where id = $1 and user_id = $2 returning *`,
+        [conversation.id, req.tenantOwnerId]
+      );
+      await addSystemMessageOnce(conversation.id, "A team member is reconnecting with you.");
+      broadcastStatus(released);
+      return res.json({ conversation: summaryShape(released), message: "Conversation returned to the waiting queue." });
+    }
+
+    const target = await one(
+      `select * from staff_members where id = $1 and owner_id = $2 and status = 'active'`,
+      [body.staffId, req.tenantOwnerId]
+    );
+    if (!target?.user_id) return res.status(400).json({ error: "Choose an active staff member of this business." });
+
+    const row = await one(
+      `update conversations
+          set status = 'human_active', takeover = true, resolved_by = '',
+              human_assigned_to = $3, assigned_staff_member_id = $4,
+              human_assigned_at = now(), human_accepted_at = coalesce(human_accepted_at, now()),
+              updated_at = now()
+        where id = $1 and user_id = $2
+        returning *`,
+      [conversation.id, req.tenantOwnerId, target.user_id, target.id]
+    );
+    await addSystemMessageOnce(conversation.id, "A team member has joined the conversation. How can we help you?");
+    broadcastStatus(row);
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: target.id,
+      actorId: req.user.id,
+      conversationId: row.id,
+      action: "conversation.assigned",
+      meta: { assignedTo: target.email },
+    });
+    await createNotification({
+      userId: target.user_id,
+      kind: "staff_assignment",
+      level: "info",
+      title: "A conversation was assigned to you",
+      body: "Open your support inbox to help this customer.",
+      link: "/dashboard?tab=live",
+      conversationId: row.id,
+      dedupeKey: `staff-assigned:${row.id}:${target.id}:${Date.now()}`,
+    }).catch(() => {});
+
+    res.json({
+      conversation: summaryShape(row),
+      message: `Conversation assigned to ${target.full_name || target.email}.`,
+    });
+  } catch (error) {
+    if (error?.name === "ZodError") return res.status(400).json({ error: error.issues[0]?.message || "Check the details." });
+    next(error);
+  }
+});
+
 /* Return control to the assistant. The whole transcript stays, and the next
    visitor message is answered by the AI exactly once. */
 router.post("/conversations/:id/return", async (req, res, next) => {
   try {
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
     if (normalizeStatus(conversation.status) === STATUS.RESOLVED) {
       return res.status(409).json({ error: "This conversation is resolved. Reopen it before returning it to the assistant." });
+    }
+    if (req.staff && !req.staffPermissions.canAssign && conversation.assigned_staff_member_id && conversation.assigned_staff_member_id !== req.staff.id) {
+      return permissionDenied(res, "Only the assigned representative, a manager or the owner can hand this chat back to the AI.");
     }
 
     const row = await one(
@@ -393,6 +526,7 @@ router.post("/conversations/:id/return", async (req, res, next) => {
               takeover = false,
               resolved_by = '',
               human_assigned_to = null,
+              assigned_staff_member_id = null,
               human_assigned_at = null,
               human_requested_at = null,
               human_wait_minutes = null,
@@ -402,11 +536,18 @@ router.post("/conversations/:id/return", async (req, res, next) => {
               updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
-      [conversation.id, req.user.id]
+      [conversation.id, req.tenantOwnerId]
     );
 
     await addSystemMessage(conversation.id, "The AI assistant is back and can help from here.");
     broadcastStatus(row);
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: req.staff?.id || null,
+      actorId: req.user.id,
+      conversationId: row.id,
+      action: "conversation.returned_to_ai",
+    });
 
     res.json({
       conversation: summaryShape(row),
@@ -419,7 +560,10 @@ router.post("/conversations/:id/return", async (req, res, next) => {
 
 router.post("/conversations/:id/resolve", async (req, res, next) => {
   try {
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    if (!req.staffPermissions.canResolve) {
+      return permissionDenied(res, "Your support permissions do not allow resolving conversations.");
+    }
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
 
     const row = await one(
@@ -428,16 +572,23 @@ router.post("/conversations/:id/resolve", async (req, res, next) => {
               takeover = false,
               human_assigned_to = null,
               resolved_at = now(),
-              resolved_by = 'owner',
+              resolved_by = $3,
               owner_last_read_at = now(),
               updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
-      [conversation.id, req.user.id]
+      [conversation.id, req.tenantOwnerId, req.staff ? "staff" : "owner"]
     );
     /* The visitor's widget shows the same final status, exactly once. */
     await addSystemMessageOnce(conversation.id, "This conversation has been resolved.");
     broadcastStatus(row);
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: req.staff?.id || null,
+      actorId: req.user.id,
+      conversationId: row.id,
+      action: "conversation.resolved",
+    });
     res.json({ conversation: summaryShape(row), message: "Conversation marked as resolved." });
   } catch (error) {
     next(error);
@@ -446,7 +597,10 @@ router.post("/conversations/:id/resolve", async (req, res, next) => {
 
 router.post("/conversations/:id/reopen", async (req, res, next) => {
   try {
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    if (!req.staffPermissions.canResolve) {
+      return permissionDenied(res, "Your support permissions do not allow reopening conversations.");
+    }
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
 
     const row = await one(
@@ -454,10 +608,33 @@ router.post("/conversations/:id/reopen", async (req, res, next) => {
           set status = 'ai_active', resolved_at = null, resolved_by = '', takeover = false, updated_at = now()
         where id = $1 and user_id = $2
         returning *`,
-      [conversation.id, req.user.id]
+      [conversation.id, req.tenantOwnerId]
     );
     broadcastStatus(row);
     res.json({ conversation: summaryShape(row), message: "Conversation reopened." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* A customer data deletion request, handled by the business owner (or a
+   manager granted the permission). Scoped to one conversation of this
+   business and never touching other conversations, payments or staff. */
+router.post("/conversations/:id/erase", async (req, res, next) => {
+  try {
+    if (!req.staffPermissions.canEraseData) {
+      return permissionDenied(res, "Only the business owner can erase customer data.");
+    }
+    const result = await eraseConversationData(req.tenantOwnerId, req.params.id);
+    if (!result) return res.status(404).json({ error: "Conversation not found." });
+    await recordStaffActivity({
+      ownerId: req.tenantOwnerId,
+      staffId: req.staff?.id || null,
+      actorId: req.user.id,
+      conversationId: result.id,
+      action: "conversation.data_erased",
+    });
+    res.json({ ok: true, message: "The transcript and visitor contact details for this conversation were deleted." });
   } catch (error) {
     next(error);
   }
@@ -474,10 +651,14 @@ router.post("/conversations/:id/messages", sendLimiter, async (req, res, next) =
       })
       .parse(req.body);
 
-    const conversation = await findOwnedConversation(req.user.id, req.params.id);
+    const conversation = await findOwnedConversation(req.tenantOwnerId, req.params.id);
     if (!conversation) return res.status(404).json({ error: "Conversation not found." });
     if (normalizeStatus(conversation.status) === STATUS.RESOLVED) {
       return res.status(409).json({ error: "This conversation is resolved. Reopen it to reply." });
+    }
+    if (req.staff && !req.staffPermissions.canViewAllQueue &&
+        conversation.assigned_staff_member_id && conversation.assigned_staff_member_id !== req.staff.id) {
+      return permissionDenied(res, "This conversation is handled by another representative.");
     }
 
     /* Replying implies taking the chat over, so AI and human can never answer
@@ -487,10 +668,11 @@ router.post("/conversations/:id/messages", sendLimiter, async (req, res, next) =
       current = await one(
         `update conversations
             set status = 'human_active', takeover = true, human_assigned_to = $3,
+                assigned_staff_member_id = $4,
                 human_assigned_at = coalesce(human_assigned_at, now()), updated_at = now()
           where id = $1 and user_id = $2
           returning *`,
-        [conversation.id, req.user.id, req.user.id]
+        [conversation.id, req.tenantOwnerId, req.user.id, req.staff?.id || null]
       );
       broadcastStatus(current);
     }
@@ -525,7 +707,16 @@ router.post("/conversations/:id/messages", sendLimiter, async (req, res, next) =
       [conversation.id]
     );
 
-    if (!duplicate) broadcastMessage(current, row);
+    if (!duplicate) {
+      broadcastMessage(current, row);
+      await recordStaffActivity({
+        ownerId: req.tenantOwnerId,
+        staffId: req.staff?.id || null,
+        actorId: req.user.id,
+        conversationId: conversation.id,
+        action: "conversation.reply",
+      });
+    }
 
     res.status(duplicate ? 200 : 201).json({
       message: shapeMessage(row),
@@ -542,7 +733,7 @@ router.post("/conversations/:id/read", async (req, res, next) => {
     const row = await one(
       `update conversations set owner_last_read_at = now()
         where id = $1 and user_id = $2 returning id`,
-      [req.params.id, req.user.id]
+      [req.params.id, req.tenantOwnerId]
     );
     if (!row) return res.status(404).json({ error: "Conversation not found." });
     res.json({ ok: true });
@@ -554,7 +745,9 @@ router.post("/conversations/:id/read", async (req, res, next) => {
 /* Server-sent events: one stream per signed-in owner. EventSource sends the
    session cookie, and requireAuth has already resolved the account. */
 router.get("/stream", (req, res) => {
-  subscribeOwner(req, res, req.user.id);
+  /* Staff receive the same business stream as the owner, so a conversation
+     accepted in one tab updates every representative looking at the queue. */
+  subscribeOwner(req, res, req.tenantOwnerId);
 });
 
 export default router;

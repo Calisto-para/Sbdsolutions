@@ -15,6 +15,8 @@ import Usage from "./Usage";
 import LiveChat from "./LiveChat";
 import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
+import Team from "./Team";
+import StaffDashboard from "../staff/StaffDashboard";
 
 const SECTIONS = [
   { key: "overview", label: "Dashboard Overview", icon: "M4 13h6V4H4v9Zm10 7h6v-9h-6v9ZM4 20h6v-4H4v4Zm10-13h6V4h-6v3Z" },
@@ -25,6 +27,7 @@ const SECTIONS = [
   { key: "usage", label: "Usage & Credits", icon: "M4 19V5M4 19h16M8 16V10m4 6V7m4 9v-4" },
   { key: "live", label: "Unified inbox", icon: "M21 12a8 8 0 0 1-12 7L4 21l1.6-4.4A8 8 0 1 1 21 12Z" },
   { key: "human", label: "Human support", icon: "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm-8 20a8 8 0 0 1 16 0M19 6h3M20.5 4.5v3" },
+  { key: "team", label: "Support team", icon: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20a6 6 0 0 1 12 0M15 20a6 6 0 0 1 6-6" },
   { key: "notifications", label: "Notifications", icon: "M12 4a5 5 0 0 1 5 5v4l2 3H5l2-3V9a5 5 0 0 1 5-5Zm-2 15h4" },
   { key: "subscriptions", label: "Subscription", icon: "M4 7h16v10H4zM4 10h16M8 16h3" },
   { key: "requests", label: "Custom requests", icon: "M4 7h16M4 12h10M4 17h7" },
@@ -51,6 +54,13 @@ export default function Dashboard() {
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  /* Support representatives get their own workspace and never the owner's
+     dashboard. This is a routing convenience; every owner-only API is also
+     refused server-side for a staff account. */
+  if (user.role === "staff") {
+    return <StaffDashboard />;
   }
 
   const requestedTab = params.get("tab") || "overview";
@@ -166,6 +176,7 @@ export default function Dashboard() {
             />
           ) : null}
           {tab === "human" ? <HumanSupport /> : null}
+          {tab === "team" ? <Team /> : null}
           {tab === "notifications" ? <Notifications onNavigate={go} /> : null}
           {tab === "subscriptions" ? <Subscriptions /> : null}
           {tab === "requests" ? <Requests user={user} /> : null}

@@ -282,6 +282,22 @@ export default function Subscriptions() {
           </div>
           <div className="usage-item">
             <div className="usage-head">
+              <span>Support staff</span>
+              <strong>
+                {data.usage.staffLimit == null
+                  ? data.plan?.custom
+                    ? "Custom"
+                    : "Not included"
+                  : `${data.usage.staffUsed ?? 0} / ${data.usage.staffLimit}`}
+              </strong>
+            </div>
+            <div className="usage-head">
+              <span>Your own account is not a seat</span>
+              <strong>Owner</strong>
+            </div>
+          </div>
+          <div className="usage-item">
+            <div className="usage-head">
               <span>Conversations this month</span>
               <strong>{data.usage.conversations}</strong>
             </div>

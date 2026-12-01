@@ -69,6 +69,10 @@ export const META = {
     title: "Verify Your Email | SBD Solutions",
     description: "Confirm your email address to activate your SBD Solutions account.",
   },
+  "/accept-invite": {
+    title: "Join a Support Team | SBD Solutions",
+    description: "Accept your invitation to join a business support team on SBD Solutions.",
+  },
   "/dashboard": {
     title: "My Dashboard | SBD Solutions",
     description: "Your private SBD Solutions dashboard: AI assistants, training material and conversations.",

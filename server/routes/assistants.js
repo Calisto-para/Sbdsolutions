@@ -2,7 +2,7 @@ import express from "express";
 import multer from "multer";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
 import {
@@ -71,7 +71,7 @@ async function ownedAssistant(userId, assistantId) {
   return one("select * from assistants where id = $1 and user_id = $2", [assistantId, userId]);
 }
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const rows = await query(
       `select a.*,
@@ -95,7 +95,7 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/", requireAuth, async (req, res, next) => {
+router.post("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const allowance = await assistantAllowanceError(req.user.id);
     if (allowance) return res.status(403).json({ error: allowance, code: "PLAN_LIMIT" });
@@ -151,7 +151,7 @@ router.post("/", requireAuth, async (req, res, next) => {
   }
 });
 
-router.get("/:id", requireAuth, async (req, res, next) => {
+router.get("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const row = await ownedAssistant(req.user.id, req.params.id);
     if (!row) return res.status(404).json({ error: "Assistant not found." });
@@ -161,7 +161,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
   }
 });
 
-router.patch("/:id", requireAuth, async (req, res, next) => {
+router.patch("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const existing = await ownedAssistant(req.user.id, req.params.id);
     if (!existing) return res.status(404).json({ error: "Assistant not found." });
@@ -199,7 +199,7 @@ router.patch("/:id", requireAuth, async (req, res, next) => {
 
 /* A new key invalidates the old snippet, for a business that moved the chat to
    a new site or wants to switch the old install off. */
-router.post("/:id/widget-key", requireAuth, async (req, res, next) => {
+router.post("/:id/widget-key", requireOwnerAuth, async (req, res, next) => {
   try {
     const row = await one(
       `update assistants
@@ -215,7 +215,7 @@ router.post("/:id/widget-key", requireAuth, async (req, res, next) => {
   }
 });
 
-router.delete("/:id", requireAuth, async (req, res, next) => {
+router.delete("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const existing = await ownedAssistant(req.user.id, req.params.id);
     if (!existing) return res.status(404).json({ error: "Assistant not found." });
@@ -228,7 +228,7 @@ router.delete("/:id", requireAuth, async (req, res, next) => {
 
 /* ---------- training material ---------- */
 
-router.get("/:id/knowledge", requireAuth, async (req, res, next) => {
+router.get("/:id/knowledge", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -245,7 +245,7 @@ router.get("/:id/knowledge", requireAuth, async (req, res, next) => {
   }
 });
 
-router.get("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
+router.get("/:id/knowledge/:itemId", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -263,7 +263,7 @@ router.get("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
 
 /* Ask questions about one document on its own, without the rest of the
    assistant's training. Useful for a long price list or service guide. */
-router.post("/:id/knowledge/:itemId/ask", requireAuth, async (req, res, next) => {
+router.post("/:id/knowledge/:itemId/ask", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -312,7 +312,7 @@ router.post("/:id/knowledge/:itemId/ask", requireAuth, async (req, res, next) =>
   }
 });
 
-router.post("/:id/knowledge", requireAuth, async (req, res, next) => {
+router.post("/:id/knowledge", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -336,7 +336,7 @@ router.post("/:id/knowledge", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/:id/knowledge/pdf", requireAuth, upload.single("file"), async (req, res, next) => {
+router.post("/:id/knowledge/pdf", requireOwnerAuth, upload.single("file"), async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -422,7 +422,7 @@ router.post("/:id/knowledge/pdf", requireAuth, upload.single("file"), async (req
   }
 });
 
-router.patch("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
+router.patch("/:id/knowledge/:itemId", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -448,7 +448,7 @@ router.patch("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
   }
 });
 
-router.delete("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
+router.delete("/:id/knowledge/:itemId", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -465,7 +465,7 @@ router.delete("/:id/knowledge/:itemId", requireAuth, async (req, res, next) => {
 
 /* ---------- conversations and testing ---------- */
 
-router.get("/:id/conversations", requireAuth, async (req, res, next) => {
+router.get("/:id/conversations", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -494,7 +494,7 @@ router.get("/:id/conversations", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/:id/chat", requireAuth, async (req, res, next) => {
+router.post("/:id/chat", requireOwnerAuth, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });

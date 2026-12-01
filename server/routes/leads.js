@@ -1,13 +1,13 @@
 import express from "express";
 import { query } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 
 const router = express.Router();
 
 const searchTerm = (value) => `%${String(value || "").trim().replace(/[%_]/g, "")}%`;
 
 /* Enquiries the assistants collected from website visitors. */
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const q = searchTerm(req.query.q);
     const rows = await query(

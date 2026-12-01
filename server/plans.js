@@ -537,6 +537,7 @@ const shape = (plan) =>
         price: Number(plan.price),
         currency: plan.currency,
         assistantLimit: plan.assistant_limit,
+        staffLimit: plan.staff_limit ?? null,
         messageLimit: plan.message_limit,
         tokenLimit: plan.token_limit ?? 0,
         creditLimit: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
@@ -551,6 +552,11 @@ const shape = (plan) =>
 export async function subscriptionSummary(userId) {
   const { subscription, plan } = await currentPlan(userId);
   const usage = await usageFor(userId);
+  const staffCount = await one(
+    `select count(*)::int as count from staff_members
+      where owner_id = $1 and status in ('invited', 'active')`,
+    [userId]
+  );
   /* An unpaid period is not active, whatever the status column still says.
      This is what makes a lapsed custom agreement fall back to the standard
      plan instead of keeping its allowances. */
@@ -578,6 +584,11 @@ export async function subscriptionSummary(userId) {
       leads: usage.leads,
       assistantLimit: assistantLimitFor(plan, subscription),
       agentAllowance: subscription.agent_allowance ?? null,
+      staffLimit: plan?.custom
+        ? plan.staff_limit ?? subscription.staff_allowance ?? null
+        : plan?.staff_limit ?? null,
+      staffAllowance: subscription.staff_allowance ?? null,
+      staffUsed: Number(staffCount?.count || 0),
       agentRemaining: Math.max(0, assistantLimitFor(plan, subscription) - usage.assistants),
       canCreateAgent: usage.assistants < assistantLimitFor(plan, subscription),
       planCustom: Boolean(plan?.custom && plan.custom_request_id),

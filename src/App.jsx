@@ -18,6 +18,7 @@ import Login from "./pages/auth/Login";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import ResetPassword from "./pages/auth/ResetPassword";
 import VerifyEmail from "./pages/auth/VerifyEmail";
+import AcceptInvite from "./pages/auth/AcceptInvite";
 import Dashboard from "./pages/dashboard/Dashboard";
 import Admin from "./pages/admin/Admin";
 
@@ -37,6 +38,7 @@ const LEGACY = {
   "/forgot-password.html": "/forgot-password",
   "/reset-password.html": "/reset-password",
   "/verify-email.html": "/verify-email",
+  "/accept-invite.html": "/accept-invite",
   "/dashboard.html": "/dashboard",
 };
 
@@ -55,6 +57,7 @@ export default function App() {
         <Route path="forgot-password" element={<ForgotPassword />} />
         <Route path="reset-password" element={<ResetPassword />} />
         <Route path="verify-email" element={<VerifyEmail />} />
+        <Route path="accept-invite" element={<AcceptInvite />} />
         <Route path="dashboard" element={<Dashboard />} />
 
         {/* Unlisted operator area: no page links to it. */}

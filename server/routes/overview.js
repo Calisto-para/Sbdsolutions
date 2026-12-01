@@ -1,11 +1,11 @@
 import express from "express";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { agentUsage, currentPlan, usageFor } from "../plans.js";
 
 const router = express.Router();
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const stats = await one(
       `select

@@ -27,9 +27,11 @@ import paymentWebhooks from "./routes/payment-webhooks.js";
 import liveRoutes from "./routes/live.js";
 import usageRoutes from "./routes/usage.js";
 import notificationRoutes from "./routes/notifications.js";
+import staffRoutes from "./routes/staff.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
+import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
   configureWebsiteSyncTarget,
@@ -234,6 +236,7 @@ app.use("/api/projects", projectRoutes);
 app.use("/api/live", liveRoutes);
 app.use("/api/usage", usageRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/staff", staffRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/custom-requests", customRequestRoutes);
 
@@ -513,6 +516,9 @@ async function connectDatabase(attempt = 1) {
       autoRenewStarted = true;
       startAutoRenewSweeper();
     }
+
+    /* Resolved conversations keep their message history for 90 days. */
+    startRetentionSweeper();
   } catch (error) {
     dbState.ready = false;
     dbState.error = error.message;

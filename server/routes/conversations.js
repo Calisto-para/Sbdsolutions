@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 
 const router = express.Router();
 
@@ -23,7 +23,7 @@ const toSummary = (row) => ({
   updatedAt: row.updated_at,
 });
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const q = searchTerm(req.query.q);
     const requested = String(req.query.status || "");
@@ -61,7 +61,7 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
-router.get("/:id", requireAuth, async (req, res, next) => {
+router.get("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const conversation = await one("select * from conversations where id = $1 and user_id = $2", [
       req.params.id,
@@ -122,7 +122,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
 });
 
 /* Resolve, reopen, or take the conversation over from the assistant. */
-router.patch("/:id", requireAuth, async (req, res, next) => {
+router.patch("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -188,7 +188,7 @@ router.patch("/:id", requireAuth, async (req, res, next) => {
 });
 
 /* A person replying to the visitor. Answering implies taking the chat over. */
-router.post("/:id/messages", requireAuth, async (req, res, next) => {
+router.post("/:id/messages", requireOwnerAuth, async (req, res, next) => {
   try {
     const { message } = z
       .object({ message: z.string().trim().min(1, "Type a reply first.").max(4000) })
@@ -227,7 +227,7 @@ router.post("/:id/messages", requireAuth, async (req, res, next) => {
   }
 });
 
-router.delete("/:id", requireAuth, async (req, res, next) => {
+router.delete("/:id", requireOwnerAuth, async (req, res, next) => {
   try {
     const conversation = await one("select id from conversations where id = $1 and user_id = $2", [
       req.params.id,

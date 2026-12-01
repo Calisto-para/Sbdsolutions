@@ -59,7 +59,7 @@ export const publicUser = (row) => ({
   phone: row.phone,
   country: row.country,
   emailVerified: Boolean(row.email_verified_at),
-  role: row.role === "admin" ? "admin" : "client",
+  role: row.role === "admin" ? "admin" : row.role === "staff" ? "staff" : "client",
   suspended: Boolean(row.suspended_at),
   suspendedReason: row.suspended_reason || "",
   preferences: row.preferences || {},
@@ -87,6 +87,22 @@ export async function requireAuth(req, res, next) {
   req.user = user;
   next();
 }
+
+/* Business support staff work only inside the support inbox and their own
+   staff endpoints. Owner-only areas (billing, assistants, knowledge, business
+   settings) refuse them server-side, whatever the interface shows. */
+export function denyStaff(req, res, next) {
+  if (req.user?.role === "staff") {
+    return res.status(403).json({
+      error: "Support staff accounts cannot access this area. Ask the business owner to make the change.",
+      code: "STAFF_FORBIDDEN",
+    });
+  }
+  next();
+}
+
+/* Business-owner authentication for owner-only routers. */
+export const requireOwnerAuth = [requireAuth, denyStaff];
 
 /* Operator endpoints answer "not found" to everyone else so the area does not
    advertise itself to signed-in clients. */

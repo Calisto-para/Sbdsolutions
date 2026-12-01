@@ -773,3 +773,65 @@ create table if not exists push_events (
   created_at timestamptz not null default now()
 );
 create index if not exists push_events_user_idx on push_events (user_id, created_at desc);
+
+/* ---------- Business support staff (Phase 4) ---------- */
+/* Seat allowance per Website AI plan. Enterprise has no invented figure: its
+   allowance is set per account by an operator (subscriptions.staff_allowance). */
+alter table plans add column if not exists staff_limit integer;
+update plans set staff_limit = 5 where id = 'starter';
+update plans set staff_limit = 10 where id = 'professional';
+update plans set staff_limit = 20 where id = 'business';
+update plans set staff_limit = null where id = 'enterprise';
+alter table subscriptions add column if not exists staff_allowance integer;
+
+/* One row per invited or active support representative. A staff member is a
+   real user account (individual credentials), linked to exactly one business.
+   Invitations are hashed at rest, expire, and are single-use. */
+create table if not exists staff_members (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references users(id) on delete cascade,
+  user_id uuid references users(id) on delete set null,
+  email text not null,
+  full_name text not null default '',
+  role text not null default 'agent' check (role in ('manager', 'agent')),
+  permissions jsonb not null default '{}'::jsonb,
+  status text not null default 'invited' check (status in ('invited', 'active', 'inactive')),
+  invite_token_hash text,
+  invite_expires_at timestamptz,
+  invited_at timestamptz not null default now(),
+  accepted_at timestamptz,
+  deactivated_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+/* A business cannot invite the same address twice, and a user account can be
+   staff of only one business. */
+create unique index if not exists staff_owner_email_idx on staff_members (owner_id, lower(email));
+create unique index if not exists staff_user_idx on staff_members (user_id) where user_id is not null;
+create index if not exists staff_owner_status_idx on staff_members (owner_id, status);
+
+/* Who currently holds a conversation. human_assigned_to remains the user id
+   used by the existing handover flow; this links the staff record. */
+alter table conversations add column if not exists assigned_staff_member_id uuid references staff_members(id) on delete set null;
+create index if not exists conversations_staff_idx on conversations (assigned_staff_member_id, status);
+
+/* Audit trail for staff actions (assignment, reply, resolve, removal). */
+create table if not exists staff_activity (
+  id bigserial primary key,
+  owner_id uuid not null references users(id) on delete cascade,
+  staff_id uuid references staff_members(id) on delete set null,
+  actor_id uuid references users(id) on delete set null,
+  conversation_id uuid references conversations(id) on delete set null,
+  action text not null,
+  meta jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists staff_activity_owner_idx on staff_activity (owner_id, created_at desc);
+create index if not exists staff_activity_staff_idx on staff_activity (staff_id, created_at desc);
+
+/* ---------- Conversation retention (90 days after resolution) ---------- */
+/* purged_at records when a resolved conversation's message history was
+   deleted. The conversation row itself stays so Previous Chats keeps the
+   record and billing/analytics are unaffected. */
+alter table conversations add column if not exists purged_at timestamptz;
+create index if not exists conversations_retention_idx on conversations (status, resolved_at)
+  where status = 'resolved' and purged_at is null;

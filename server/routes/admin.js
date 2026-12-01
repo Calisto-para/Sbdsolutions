@@ -1265,7 +1265,9 @@ router.get("/subscriptions", async (req, res, next) => {
     const q = String(req.query.q || "").trim();
     const rows = await query(
       `select s.*, u.full_name, u.email, u.business_name, p.name as plan_name, p.price, p.currency,
-              p.credit_limit, p.message_limit
+              p.credit_limit, p.message_limit, p.staff_limit,
+              (select count(*)::int from staff_members sm
+                where sm.owner_id = s.user_id and sm.status in ('invited', 'active')) as staff_used
          from subscriptions s
          join users u on u.id = s.user_id
          left join plans p on p.id = s.plan_id
@@ -1290,13 +1292,17 @@ router.get("/subscriptions", async (req, res, next) => {
         creditsUsed: Number(row.credits_used || 0),
         creditLimit: row.credit_limit == null ? null : Number(row.credit_limit),
         agentAllowance: row.agent_allowance ?? null,
+        staffAllowance: row.staff_allowance ?? null,
+        staffLimit: row.staff_limit == null ? null : Number(row.staff_limit),
+        staffUsed: Number(row.staff_used || 0),
       })),
-      plans: (await query("select id, name, price, currency, custom from plans order by sort_order asc")).map((row) => ({
+      plans: (await query("select id, name, price, currency, custom, staff_limit from plans order by sort_order asc")).map((row) => ({
         id: row.id,
         name: row.name,
         price: Number(row.price),
         currency: row.currency,
         custom: Boolean(row.custom),
+        staffLimit: row.staff_limit == null ? null : Number(row.staff_limit),
       })),
     });
   } catch (error) {
@@ -1386,8 +1392,13 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       .object({
         status: z.enum(["active", "past_due", "expired"]).optional(),
         planId: z.string().trim().min(1).max(60).optional(),
+        /* Enterprise staff allowance is agreed per account; no number is
+           invented by the platform. null clears it. */
+        staffAllowance: z.coerce.number().int().min(0).max(1000).nullable().optional(),
       })
-      .refine((data) => data.status || data.planId, { message: "Choose a status or a plan." })
+      .refine((data) => data.status || data.planId || data.staffAllowance !== undefined, {
+        message: "Choose a status, a plan or a staff allowance.",
+      })
       .parse(req.body || {});
 
     if (body.planId) {
@@ -1399,10 +1410,17 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       `update subscriptions
           set status = coalesce($2, status),
               plan_id = coalesce($3, plan_id),
+              staff_allowance = case when $4::boolean then $5::integer else staff_allowance end,
               updated_at = now()
         where user_id = $1
         returning *`,
-      [req.params.userId, body.status || null, body.planId || null]
+      [
+        req.params.userId,
+        body.status || null,
+        body.planId || null,
+        body.staffAllowance !== undefined,
+        body.staffAllowance ?? null,
+      ]
     );
     if (!updated) return res.status(404).json({ error: "Subscription not found." });
 
@@ -1410,7 +1428,7 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       actorId: req.user.id,
       action: "subscription.update",
       target: req.params.userId,
-      meta: { status: updated.status, planId: updated.plan_id },
+      meta: { status: updated.status, planId: updated.plan_id, staffAllowance: updated.staff_allowance ?? null },
     });
 
     res.json({

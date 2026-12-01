@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 
 const router = express.Router();
 
@@ -29,7 +29,7 @@ const toApi = (row) =>
       }
     : null;
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const row = await one("select * from businesses where user_id = $1", [req.user.id]);
     res.json({ business: toApi(row) });
@@ -38,7 +38,7 @@ router.get("/", requireAuth, async (req, res, next) => {
   }
 });
 
-router.put("/", requireAuth, async (req, res, next) => {
+router.put("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const body = z.object(shape).parse(req.body);
     const row = await one(

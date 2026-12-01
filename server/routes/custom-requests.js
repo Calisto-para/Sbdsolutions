@@ -1,11 +1,11 @@
 import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
 
 const router = express.Router();
-router.use(requireAuth);
+router.use(requireOwnerAuth);
 
 const STATUSES = ["pending", "reviewing", "offer_sent", "awaiting_customer", "approved", "rejected", "completed"];
 

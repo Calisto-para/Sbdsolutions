@@ -1,6 +1,6 @@
 import express from "express";
 import { query } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { unreadCount } from "../notify.js";
 import { syncUsageWarnings, usageOverview } from "../usage.js";
 import { upgradeQuote } from "./subscriptions.js";
@@ -9,7 +9,7 @@ import { upgradeQuote } from "./subscriptions.js";
    nothing here is demo data. */
 const router = express.Router();
 
-router.use(requireAuth);
+router.use(requireOwnerAuth);
 
 router.get("/", async (req, res, next) => {
   try {

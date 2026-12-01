@@ -23,10 +23,10 @@ const arrow = (
 );
 
 const CHATBOT_PLANS = [
-  { name: "Starter", price: "$15", credits: "3,000", websites: "1 website" },
-  { name: "Professional", price: "$35", credits: "10,000", websites: "Up to 3 websites", featured: true },
-  { name: "Business", price: "$65", credits: "25,000", websites: "Up to 10 websites" },
-  { name: "Enterprise", price: "Custom", credits: "Custom", websites: "Custom" },
+  { name: "Starter", price: "$15", credits: "3,000", websites: "1 website", staff: "5 staff" },
+  { name: "Professional", price: "$35", credits: "10,000", websites: "Up to 3 websites", staff: "10 staff", featured: true },
+  { name: "Business", price: "$65", credits: "25,000", websites: "Up to 10 websites", staff: "20 staff" },
+  { name: "Enterprise", price: "Custom", credits: "Custom", websites: "Custom", staff: "Custom" },
 ];
 
 const WHATSAPP_PLANS = [
@@ -173,6 +173,7 @@ export default function Pricing() {
                   <th scope="col">Monthly price</th>
                   <th scope="col">AI credits / month</th>
                   <th scope="col">Website allowance</th>
+                  <th scope="col">Support staff</th>
                   <th scope="col" />
                 </tr>
               </thead>
@@ -186,6 +187,7 @@ export default function Pricing() {
                     <td data-label="Monthly price">{plan.price}</td>
                     <td data-label="AI credits / month">{plan.credits}</td>
                     <td data-label="Website allowance">{plan.websites}</td>
+                    <td data-label="Support staff">{plan.staff}</td>
                     <td className="hm-table-action">
                       {plan.name === "Enterprise" ? (
                         <Link className="hm-link" to="/start-a-project">Talk to us {arrow}</Link>

@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireAuth } from "../auth.js";
+import { requireOwnerAuth } from "../auth.js";
 import { env } from "../env.js";
 import { creditBreakdown, currentPlan, subscriptionSummary } from "../plans.js";
 import {
@@ -107,7 +107,7 @@ router.get("/currencies", async (req, res, next) => {
   }
 });
 
-router.get("/", requireAuth, async (req, res, next) => {
+router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const [summary, plans, payments] = await Promise.all([
       subscriptionSummary(req.user.id),
@@ -140,7 +140,7 @@ router.get("/", requireAuth, async (req, res, next) => {
 
 /* Choosing a plan creates an invoice. It does not change the plan — that waits
    until the money is verified. */
-router.post("/", requireAuth, async (req, res, next) => {
+router.post("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const input = z
       .object({
@@ -305,7 +305,7 @@ router.post("/", requireAuth, async (req, res, next) => {
 });
 
 /* Instant confirmation for an online payment: ask the provider, then activate. */
-router.post("/payments/:id/verify", requireAuth, async (req, res, next) => {
+router.post("/payments/:id/verify", requireOwnerAuth, async (req, res, next) => {
   try {
     const payment = await one("select * from payments where id = $1 and user_id = $2", [
       req.params.id,
@@ -379,7 +379,7 @@ router.post("/payments/:id/verify", requireAuth, async (req, res, next) => {
 });
 
 /* Bank transfer: the customer submits the reference they used. */
-router.post("/payments/:id/submit", requireAuth, async (req, res, next) => {
+router.post("/payments/:id/submit", requireOwnerAuth, async (req, res, next) => {
   try {
     const { note } = z.object({ note: z.string().trim().min(3, "Enter the transfer reference.").max(300) }).parse(req.body);
     const payment = await one("select * from payments where id = $1 and user_id = $2", [
@@ -420,7 +420,7 @@ function nextPeriodDates(now = new Date()) {
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
-router.get("/renew-quote", requireAuth, async (req, res, next) => {
+router.get("/renew-quote", requireOwnerAuth, async (req, res, next) => {
   try {
     const { subscription, plan } = await currentPlan(req.user.id);
     if (!plan) return res.status(404).json({ error: "No plan found for this account." });
@@ -448,7 +448,7 @@ router.get("/renew-quote", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/renew", requireAuth, async (req, res, next) => {
+router.post("/renew", requireOwnerAuth, async (req, res, next) => {
   try {
     const { subscription, plan } = await currentPlan(req.user.id);
     if (!plan) return res.status(404).json({ error: "No plan found for this account." });
@@ -539,7 +539,7 @@ router.post("/renew", requireAuth, async (req, res, next) => {
 
 /* ---------- optional automatic monthly renewal ---------- */
 
-router.patch("/auto-renew", requireAuth, async (req, res, next) => {
+router.patch("/auto-renew", requireOwnerAuth, async (req, res, next) => {
   try {
     const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body || {});
     const { subscription, plan } = await currentPlan(req.user.id);
@@ -583,7 +583,7 @@ router.patch("/auto-renew", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/cancel", requireAuth, async (req, res, next) => {
+router.post("/cancel", requireOwnerAuth, async (req, res, next) => {
   try {
     const { subscription, plan } = await currentPlan(req.user.id);
     if (!plan) return res.status(404).json({ error: "No plan found for this account." });
@@ -647,7 +647,7 @@ router.post("/cancel", requireAuth, async (req, res, next) => {
 
 /* Reactivate a canceled AI service. Preserves existing configuration and
    conversation history. Does not duplicate credits or recreate configurations. */
-router.post("/reactivate", requireAuth, async (req, res, next) => {
+router.post("/reactivate", requireOwnerAuth, async (req, res, next) => {
   try {
     const { service } = z
       .object({
@@ -700,7 +700,7 @@ async function paymentCurrencyFor(input) {
   return { country, currency };
 }
 
-router.get("/upgrade-quote", requireAuth, async (req, res, next) => {
+router.get("/upgrade-quote", requireOwnerAuth, async (req, res, next) => {
   try {
     const planId = z.string().trim().min(2).max(40).parse(String(req.query.planId || ""));
     const { country, currency } = await paymentCurrencyFor({
@@ -753,7 +753,7 @@ router.get("/upgrade-quote", requireAuth, async (req, res, next) => {
 
 /* Creates one invoice for the prorated difference. Nothing changes until the
    payment is verified by the provider or the operator. */
-router.post("/upgrade", requireAuth, async (req, res, next) => {
+router.post("/upgrade", requireOwnerAuth, async (req, res, next) => {
   try {
     const input = z
       .object({
@@ -884,7 +884,7 @@ router.post("/upgrade", requireAuth, async (req, res, next) => {
 /* ---------- additional credits ---------- */
 
 /* Purchasing stays disabled until an operator has configured a package. */
-router.post("/credits/:packageId/purchase", requireAuth, async (req, res, next) => {
+router.post("/credits/:packageId/purchase", requireOwnerAuth, async (req, res, next) => {
   try {
     const input = z
       .object({
@@ -1055,7 +1055,7 @@ This receipt reflects the payment record held on your account. Refunds are proce
 
 /* Credit transaction history for the account owner. Shows monthly allocations,
    expirations, purchased credit additions, and usage deductions. */
-router.get("/credit-transactions", requireAuth, async (req, res, next) => {
+router.get("/credit-transactions", requireOwnerAuth, async (req, res, next) => {
   try {
     const transactions = await query(
       `select ct.*, p.name as plan_name, pay.reference as payment_reference,

@@ -210,7 +210,7 @@ export default function Overview({ onNavigate }) {
         <section className="panel">
           <div className="panel-head">
             <h2>Recent conversations</h2>
-            <button type="button" className="panel-link" onClick={() => onNavigate({ tab: "conversations" })}>
+            <button type="button" className="panel-link" onClick={() => onNavigate({ tab: "live" })}>
               View all
             </button>
           </div>
@@ -267,7 +267,7 @@ export default function Overview({ onNavigate }) {
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate({ tab: "business" })}>
             Complete business profile
           </button>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate({ tab: "conversations" })}>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate({ tab: "live" })}>
             Review conversations
           </button>
         </div>

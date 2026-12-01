@@ -80,7 +80,7 @@ const statusText = (item) => {
   return STATUS_LABEL[item.status] || item.status;
 };
 
-export default function LiveChat({ initialConversationId = "", onNavigate }) {
+export default function LiveChat({ initialConversationId = "", onNavigate, staffMode = false }) {
   const [list, setList] = useState([]);
   const [counts, setCounts] = useState({});
   const [skew, setSkew] = useState(0);
@@ -96,6 +96,13 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   const [live, setLive] = useState("connecting");
   const [timezone, setTimezone] = useState("UTC");
   const [loading, setLoading] = useState(false);
+  /* Permissions come from the server; the controls below are only a mirror of
+     what the API will allow. */
+  const [access, setAccess] = useState({
+    role: "owner",
+    permissions: { canViewAllQueue: true, canResolve: true, canAssign: true },
+  });
+  const [team, setTeam] = useState([]);
   const transcriptRef = useRef(null);
   const sourceRef = useRef(null);
   /* The live-update handlers are registered once, so they read the latest
@@ -161,6 +168,18 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
   useEffect(() => {
     refreshRef.current = { loadList, open: openConversation };
   }, [loadList, openConversation]);
+
+  useEffect(() => {
+    api("/staff/me")
+      .then(async (data) => {
+        setAccess({ role: data.role, permissions: data.permissions || {} });
+        if (data.permissions?.canAssign) {
+          const list = data.role === "owner" ? data.staff || [] : (await api("/staff/assignable")).staff || [];
+          setTeam(list.filter((member) => member.status === "active"));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     loadList({ filter: "all", query: "" }).catch((err) => setError(err.message));
@@ -340,6 +359,26 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
     }
   }
 
+  async function assign(staffId) {
+    if (!conversation) return;
+    setBusy("assign");
+    setError("");
+    setNotice("");
+    try {
+      const result = await api(`/live/conversations/${conversation.id}/assign`, {
+        method: "POST",
+        body: { staffId: staffId || null },
+      });
+      setNotice(result.message || "Conversation assigned.");
+      await openConversation(conversation.id);
+      await loadList();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function send(event) {
     event.preventDefault();
     const text = reply.trim();
@@ -432,9 +471,11 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
         <p className="panel-note live-rail-note">
           Visitors can ask for a person from your website widget. Taking over pauses the AI for that chat only.
         </p>
-        <button type="button" className="panel-link" onClick={() => onNavigate?.({ tab: "notifications" })}>
-          Notification settings
-        </button>
+        {staffMode ? null : (
+          <button type="button" className="panel-link" onClick={() => onNavigate?.({ tab: "notifications" })}>
+            Notification settings
+          </button>
+        )}
       </aside>
 
       <section className="live-list" aria-label="Conversations">
@@ -527,6 +568,22 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                 </span>
               </div>
               <div className="live-actions">
+                {access.permissions.canAssign && status !== "resolved" ? (
+                  <select
+                    className="live-assign"
+                    aria-label="Assign this conversation"
+                    value={conversation.assignedStaffMemberId || ""}
+                    disabled={Boolean(busy)}
+                    onChange={(event) => assign(event.target.value)}
+                  >
+                    <option value="">Unassigned / waiting queue</option>
+                    {team.map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.fullName || member.email}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
                 {status === "resolved" ? (
                   <button
                     type="button"
@@ -566,14 +623,16 @@ export default function LiveChat({ initialConversationId = "", onNavigate }) {
                         Return to AI
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      disabled={Boolean(busy)}
-                      onClick={() => act("resolve", "Conversation marked as resolved.")}
-                    >
-                      Mark Resolved
-                    </button>
+                    {access.permissions.canResolve ? (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        disabled={Boolean(busy)}
+                        onClick={() => act("resolve", "Conversation marked as resolved.")}
+                      >
+                        Mark Resolved
+                      </button>
+                    ) : null}
                   </>
                 )}
               </div>

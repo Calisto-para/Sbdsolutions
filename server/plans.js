@@ -344,14 +344,59 @@ export function creditsFor(dollars) {
   return dollars * CREDITS_PER_DOLLAR;
 }
 
+/* One server-side decision about whether an account's *subscription* currently
+   entitles it to an AI service. Every AI route and the public widget call this,
+   so an unpaid, expired, cancelled, admin-deactivated or inactive subscription
+   is refused even when the browser is bypassed. Credits are checked separately.
+
+   A scheduled cancellation keeps working until current_period_end: the status
+   is 'canceled' but the paid period has not ended yet. Immediate cancellation
+   blocks the specific service, which is checked here as well. */
+export async function subscriptionEntitlement(userId, service = "website_ai") {
+  if (!userId) {
+    return { ok: false, code: "SUBSCRIPTION_INACTIVE", message: "An active subscription is required to use the AI service." };
+  }
+  const sub = await one(
+    "select status, cancel_at_period_end, current_period_end, blocked_services from subscriptions where user_id = $1",
+    [userId]
+  );
+  if (!sub) {
+    return {
+      ok: false,
+      code: "SUBSCRIPTION_INACTIVE",
+      message: "An active subscription is required to use the AI service. Choose a plan in Subscription to get started.",
+    };
+  }
+  if (service && (await isServiceBlocked(userId, service))) {
+    return {
+      ok: false,
+      code: "SERVICE_CANCELED",
+      message: `This ${service === "website_ai" ? "Website AI Assistant" : "AI service"} has been cancelled. You can reactivate it from your dashboard at any time. Your existing configuration and conversation history are preserved.`,
+    };
+  }
+  const paidStatus = sub.status === "active" || sub.status === "canceled";
+  const periodOpen = new Date(sub.current_period_end) > new Date();
+  if (!paidStatus || !periodOpen) {
+    return {
+      ok: false,
+      code: "SUBSCRIPTION_INACTIVE",
+      message:
+        "Your subscription is not active. AI features need a verified, paid subscription for the current billing period. Renew or reactivate in Subscription to continue. Your data is preserved.",
+    };
+  }
+  return { ok: true };
+}
+
 /* Shared helper: check whether the account behind an AI request is even
    allowed to call OpenAI. Used by both dashboard and widget routes so the
    checks stay in one place.
 
    This checks:
    1. The plan exists and is not a custom enterprise plan (self-serve only)
-   2. The customer hasn't been credit/spending limited
-   3. The specific AI service hasn't been canceled by the customer
+   2. The subscription is paid and inside its billing period (or a scheduled
+      cancellation has not reached its effective date yet), and the specific
+      AI service has not been cancelled
+   3. The customer hasn't been credit/spending limited
 
    For website widget requests, the service is SERVICE_WEBSITE_AI.
    For WhatsApp requests, the service is SERVICE_WHATSAPP_AI. */
@@ -367,16 +412,10 @@ export async function requireActiveAiAccount(userId, service = "website_ai") {
     throw new AiNotConfiguredError();
   }
 
-  /* Check if the specific service has been canceled by the customer */
-  if (service === "website_ai" || service === "whatsapp_ai") {
-    const isBlocked = await isServiceBlocked(userId, service);
-    if (isBlocked) {
-      throw new AiAllowanceError(
-        `This ${service === "website_ai" ? "Website AI Assistant" : "WhatsApp AI Automation"} has been cancelled. You can reactivate it from your dashboard at any time. Your existing configuration and conversation history are preserved.`,
-        "SERVICE_CANCELED"
-      );
-    }
-  }
+  /* Subscription state first: unpaid, expired, cancelled or deactivated
+     accounts must not reach the credit logic at all. */
+  const entitlement = await subscriptionEntitlement(userId, service);
+  if (!entitlement.ok) throw new AiAllowanceError(entitlement.message, entitlement.code);
 
   const blocked = await aiAllowanceError(userId);
   if (blocked) throw new AiAllowanceError(blocked.message, blocked.code);

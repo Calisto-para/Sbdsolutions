@@ -53,7 +53,7 @@ const dbReady = async () => {
 const { query, one, closeDb } = await dbReady();
 const { creditsFor, creditBreakdown } = await import("../server/plans.js");
 const { activatePayment } = await import("../server/payments.js");
-const { cancelService, reactivateService, blockedServices } = await import("../server/cancellation.js");
+const { cancelServiceImmediately, reactivateService, blockedServices } = await import("../server/cancellation.js");
 
 console.log("\n— credit conversion —");
 check("$0.0001 of recorded OpenAI cost = 0.1 credits", Math.abs(creditsFor(0.0001) - 0.1) < 1e-9, creditsFor(0.0001));
@@ -119,7 +119,7 @@ const conversation = await one(
   [assistant.id, upgradeUser.id]
 );
 await query("insert into messages (conversation_id, role, content) values ($1, 'user', 'Hello there')", [conversation.id]);
-await cancelService(upgradeUser.id, "website_ai", { notify: false });
+await cancelServiceImmediately(upgradeUser.id, "website_ai", { notify: false });
 check("cancelling blocks only the Website AI service", (await blockedServices(upgradeUser.id)).includes("website_ai"));
 check("assistant configuration survives cancellation", Boolean((await one("select id from assistants where id = $1", [assistant.id]))?.id));
 check("conversation survives cancellation", Boolean((await one("select id from conversations where id = $1", [conversation.id]))?.id));

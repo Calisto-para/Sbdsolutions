@@ -91,6 +91,9 @@ export async function createNotification({
   emailText = "",
   pushBody = "",
   tag = "",
+  /* Explicit recipient for messages that belong to the account's own address
+     rather than the business support inbox (payment confirmations). */
+  emailTo = "",
   forcePush = false,
   requireInteraction = false,
   priority = "normal",
@@ -128,7 +131,12 @@ export async function createNotification({
 
   if (notify && prefs.email) {
     try {
-      const { to } = await ownerEmail(userId);
+      /* Payment confirmations must reach the paying customer's registered
+         address. The support inbox is a different, business-level address and
+         is never substituted for it. */
+      const to = emailTo
+        ? String(emailTo).trim()
+        : (await ownerEmail(userId)).to;
       emailStatus = to ? "sending" : "no-address";
       if (to) {
         const result = await sendNotificationEmail(

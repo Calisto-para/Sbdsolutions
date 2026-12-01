@@ -28,6 +28,34 @@ export default function StaffDashboard({ initialConversationId = "" }) {
   const [context, setContext] = useState(null);
   const [error, setError] = useState("");
   const [alerts, setAlerts] = useState({ unread: 0, notifications: [] });
+  const [prefs, setPrefs] = useState(null);
+  const [prefBusy, setPrefBusy] = useState("");
+  const [settingsNote, setSettingsNote] = useState("");
+
+  useEffect(() => {
+    api("/notifications/preferences")
+      .then((data) => setPrefs(data.preferences))
+      .catch(() => {});
+  }, []);
+
+  /* A representative manages only their own notification preferences. The
+     server writes them against the signed-in account, never the owner's. */
+  async function togglePref(key, value) {
+    setPrefBusy(key);
+    setSettingsNote("");
+    try {
+      const result = await api("/notifications/preferences", {
+        method: "PATCH",
+        body: { [key]: value },
+      });
+      setPrefs(result.preferences);
+      setSettingsNote("Saved.");
+    } catch (err) {
+      setSettingsNote(err.message || "Could not save that preference.");
+    } finally {
+      setPrefBusy("");
+    }
+  }
 
   useEffect(() => {
     api("/staff/me")
@@ -205,6 +233,38 @@ export default function StaffDashboard({ initialConversationId = "" }) {
                   </ul>
                 </section>
               ) : null}
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>Your settings</h2>
+                  <p>
+                    Only your own notifications and preferences. Business billing and owner settings are not available to
+                    support seats.
+                    {settingsNote ? <span className="panel-note"> {settingsNote}</span> : null}
+                  </p>
+                </div>
+                <div className="pref-grid">
+                  {[
+                    { key: "email", label: "Email notifications", note: "Alerts sent to your own account email." },
+                    { key: "humanRequests", label: "Support requests", note: "A visitor asks for a person." },
+                    { key: "newMessages", label: "Assigned messages", note: "A customer replies in a chat you handle." },
+                    { key: "unanswered", label: "Unanswered conversations", note: "Chats waiting for a reply." },
+                    { key: "push", label: "Phone notifications", note: "Push to the devices you enable." },
+                  ].map((item) => (
+                    <label className="pref-row" key={item.key}>
+                      <span>
+                        <strong>{item.label}</strong>
+                        <small>{item.note}</small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(prefs?.[item.key])}
+                        disabled={prefBusy === item.key || !prefs}
+                        onChange={(event) => togglePref(item.key, event.target.checked)}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </section>
               <LiveChat staffMode initialConversationId={openConversationId} />
             </div>
           </div>

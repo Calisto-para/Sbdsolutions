@@ -1,6 +1,6 @@
 /* Quick test for cancellation/reactivation functionality */
 import { query, one, closeDb } from "../server/db.js";
-import { cancelService, reactivateService, isServiceBlocked, blockedServices, isAiServiceAvailable, SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI } from "../server/cancellation.js";
+import { cancelService, cancelServiceImmediately, reactivateService, isServiceBlocked, blockedServices, isAiServiceAvailable, SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI } from "../server/cancellation.js";
 import { currentPlan } from "../server/plans.js";
 
 const PGLITE_DIR = `/tmp/sbd-cancel-test-${Date.now()}`;
@@ -36,13 +36,19 @@ function check(label, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
 }
 
-// Test 1: Block website_ai service
+/* Test 1: a scheduled cancellation stops renewal but keeps the paid period.
+   It must NOT block the service before the period ends. */
 await cancelService(user.id, SERVICE_WEBSITE_AI, { notify: false });
-check("Cancel website_ai service", true);
+const scheduled = await one("select cancel_at_period_end, status from subscriptions where user_id = $1", [user.id]);
+check("Scheduled cancellation stops renewal", scheduled.cancel_at_period_end === true, `${scheduled.cancel_at_period_end}`);
+check("Scheduled cancellation records the canceled status", scheduled.status === "canceled", scheduled.status);
+check("Scheduled cancellation does not block the paid service", (await isServiceBlocked(user.id, SERVICE_WEBSITE_AI)) === false);
+check("Scheduled cancellation keeps AI available until period end", (await isAiServiceAvailable(user.id, SERVICE_WEBSITE_AI)) === true);
 
-// Test 2: Check if service is blocked
+// Test 2: an immediate cancellation blocks the service now.
+await cancelServiceImmediately(user.id, SERVICE_WEBSITE_AI, { notify: false });
 const blocked = await isServiceBlocked(user.id, SERVICE_WEBSITE_AI);
-check("isServiceBlocked returns true for canceled service", blocked === true, `${blocked}`);
+check("Immediate cancellation blocks the service", blocked === true, `${blocked}`);
 
 // Test 3: Check blocked services list
 const services = await blockedServices(user.id);
@@ -64,8 +70,8 @@ check("isServiceBlocked returns false after reactivation", unblocked === false, 
 const reAvailable = await isAiServiceAvailable(user.id, SERVICE_WEBSITE_AI);
 check("isAiServiceAvailable returns true after reactivation", reAvailable === true, `${reAvailable}`);
 
-// Test 8: Cancel whatsapp service
-await cancelService(user.id, SERVICE_WHATSAPP_AI, { notify: false });
+// Test 8: Cancel whatsapp service immediately
+await cancelServiceImmediately(user.id, SERVICE_WHATSAPP_AI, { notify: false });
 check("Cancel whatsapp_ai service", true);
 
 // Test 9: Both services can be blocked independently

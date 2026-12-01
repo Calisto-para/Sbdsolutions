@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
-import { requireOwnerAuth } from "../auth.js";
+import { requireAuth, requireOwnerAuth } from "../auth.js";
 import { env } from "../env.js";
 import { creditBreakdown, currentPlan, subscriptionSummary } from "../plans.js";
 import {
@@ -24,6 +24,7 @@ import {
   SERVICE_WEBSITE_AI,
   SERVICE_WHATSAPP_AI,
   cancelService,
+  cancelServiceImmediately,
   reactivateService,
   isServiceBlocked,
   blockedServices,
@@ -997,7 +998,7 @@ router.post("/credits/:packageId/purchase", requireOwnerAuth, async (req, res, n
 
 /* Printable receipt for one payment. Only the owner (or an operator) can read
    it; it always reflects the stored payment row and any refund on it. */
-router.get("/payments/:id/receipt", async (req, res, next) => {
+router.get("/payments/:id/receipt", requireAuth, async (req, res, next) => {
   try {
     const payment = await one(
       `select p.*, u.full_name, u.email, u.business_name, pl.name as plan_name

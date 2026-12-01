@@ -87,38 +87,49 @@ export async function blockedServices(userId) {
   return Array.isArray(blocked) ? blocked : [];
 }
 
-/* Cancel a specific AI service for a customer.
-   Preserves all customer data, configuration, conversations, billing records.
-   Only blocks the service from processing new AI requests. */
+/* Schedule cancellation for the end of the paid period.
+   The subscription is flagged so no renewal is charged, but the AI service is
+   NOT blocked: the customer keeps the access they already paid for until
+   current_period_end passes. At that point the shared entitlement check makes
+   the service unavailable automatically. All customer data is preserved. */
 export async function cancelService(userId, service, { notify = true } = {}) {
+  if (![SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI].includes(service)) {
+    throw new Error(`Unknown service: ${service}`);
+  }
   const serviceName =
     service === SERVICE_WEBSITE_AI ? "Website AI Assistant" :
     service === SERVICE_WHATSAPP_AI ? "WhatsApp AI Automation" :
     service;
 
-  await blockService(userId, service);
+  await query(
+    `update subscriptions
+        set cancel_at_period_end = true, status = 'canceled', updated_at = now()
+      where user_id = $1`,
+    [userId]
+  );
 
   if (notify) {
     await createNotification({
       userId,
       kind: "subscription",
       level: "warning",
-      title: `${serviceName} cancelled`,
-      body: `Your ${serviceName} subscription has been cancelled. Your account, configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`,
+      title: `${serviceName} cancellation scheduled`,
+      body: `Your ${serviceName} subscription is cancelled at the end of your paid period. It stays available until then, and no further renewal will be charged. Your account, configuration, conversations and billing records are preserved.`,
       link: "/dashboard?tab=subscriptions",
       dedupeKey: `service-canceled:${service}:${userId}`,
-      emailSubject: `${serviceName} cancelled — reactivate anytime`,
+      emailSubject: `${serviceName} cancellation scheduled`,
       emailText: [
-        `Your ${serviceName} subscription has been cancelled.`,
+        `Your ${serviceName} subscription is cancelled at the end of the current paid period.`,
+        "You keep access until that date and no further renewal will be charged.",
         "Your account, AI configuration, conversations, knowledge base and billing records are all preserved.",
         "You can reactivate from your dashboard at any time.",
       ].join("\n"),
-      pushBody: `${serviceName} cancelled. You can reactivate from your dashboard.`,
+      pushBody: `${serviceName} cancellation scheduled. Access continues until the paid period ends.`,
       tag: `sbd-canceled-${service}-${userId}`,
     }).catch(() => {});
   }
 
-  return { userId, service, canceled: true };
+  return { userId, service, canceled: true, scheduled: true };
 }
 
 /* Cancel a specific AI service immediately.

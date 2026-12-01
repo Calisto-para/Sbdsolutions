@@ -200,15 +200,8 @@ async function main() {
     welcomeMessage: created.body.assistant?.greeting || created.body.assistant?.welcomeMessage,
   };
 
-  // Active subscription -> widget works
-  const activeConfig = await customer.request(`/api/widget/${publicKey}`);
-  check("T1: active subscription GET 200", activeConfig.status === 200, JSON.stringify(activeConfig.body).slice(0, 80));
-  check("T1: paused is false", activeConfig.body.paused === false, JSON.stringify(activeConfig.body.paused));
-  check("T1: active is true", activeConfig.body.assistant?.active === true, JSON.stringify(activeConfig.body.assistant?.active));
-  check("T1: assistant config present", !!activeConfig.body.assistant?.name, JSON.stringify(activeConfig.body.assistant?.name));
-  check("T1: welcome message present", typeof activeConfig.body.assistant?.welcomeMessage === "string" && activeConfig.body.assistant?.welcomeMessage.length > 0, JSON.stringify(activeConfig.body.assistant?.welcomeMessage));
-
-  // Login as admin
+  /* Registration is unpaid by design. Activate the subscription the way a
+     verified payment (or an operator) does before testing billing periods. */
   const admin = makeClient();
   const adminLogin = await admin.request("/api/auth/login", {
     method: "POST",
@@ -216,6 +209,19 @@ async function main() {
   });
   check("T1: admin login", adminLogin.status === 200, JSON.stringify(adminLogin.body).slice(0, 80));
   check("T1: admin is admin role", adminLogin.body.user?.role === "admin", JSON.stringify(adminLogin.body.user?.role));
+  const activated = await admin.request(`/api/admin/subscriptions/${userId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "active" }),
+  });
+  check("T1: paid subscription activated", activated.status === 200, JSON.stringify(activated.body).slice(0, 100));
+
+  // Active subscription -> widget works
+  const activeConfig = await customer.request(`/api/widget/${publicKey}`);
+  check("T1: active subscription GET 200", activeConfig.status === 200, JSON.stringify(activeConfig.body).slice(0, 80));
+  check("T1: paused is false", activeConfig.body.paused === false, JSON.stringify(activeConfig.body.paused));
+  check("T1: active is true", activeConfig.body.assistant?.active === true, JSON.stringify(activeConfig.body.assistant?.active));
+  check("T1: assistant config present", !!activeConfig.body.assistant?.name, JSON.stringify(activeConfig.body.assistant?.name));
+  check("T1: welcome message present", typeof activeConfig.body.assistant?.welcomeMessage === "string" && activeConfig.body.assistant?.welcomeMessage.length > 0, JSON.stringify(activeConfig.body.assistant?.welcomeMessage));
 
   // Admin schedules end-of-period cancellation
   const scheduled = await admin.request(`/api/admin/subscriptions/${userId}/cancel`, {

@@ -4,8 +4,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
-import { requireActiveAiAccount } from "../plans.js";
-import { isAiServiceAvailable } from "../cancellation.js";
+import { requireActiveAiAccount, subscriptionEntitlement } from "../plans.js";
 import { env } from "../env.js";
 import {
   sendChatLeadAcknowledgementEmail,
@@ -111,7 +110,8 @@ const publicShape = (row) => ({
  */
 async function websiteAiAvailable(assistant) {
   if (!assistant || !assistant.user_id) return false;
-  return (await isAiServiceAvailable(assistant.user_id, "website_ai")) === true;
+  const entitlement = await subscriptionEntitlement(assistant.user_id, "website_ai");
+  return entitlement.ok === true;
 }
 
 async function assistantByKey(key) {

@@ -292,6 +292,7 @@ export default function Team() {
                           accepted as well as after: the server re-checks the
                           owner, the seat and the role's permissions. */}
                       <select
+                        className="staff-role-select"
                         value={member.role}
                         disabled={busy === member.id}
                         aria-label={`Role for ${member.fullName || member.email}`}

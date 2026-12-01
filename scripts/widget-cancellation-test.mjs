@@ -181,6 +181,32 @@ async function main() {
   check("login", login.status === 200, JSON.stringify(login.body).slice(0, 80));
   check("session cookie", client.cookie.startsWith("sbd_session="), client.cookie.slice(0, 30));
 
+  /* A registration starts unpaid. Activate it the way a verified payment or an
+     operator reactivation does, so these cancellation checks exercise a real
+     paid subscription rather than the pre-payment state. */
+  const operator = makeClient();
+  await operator.request("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      fullName: "Widget Operator",
+      businessName: "SBD Operations",
+      email: "admin@live.test",
+      phone: "+2348000000000",
+      country: "Nigeria",
+      password: "OperatorPass123!",
+      confirmPassword: "OperatorPass123!",
+    }),
+  });
+  const operatorLogin = await operator.request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email: "admin@live.test", password: "OperatorPass123!" }),
+  });
+  const activated = await operator.request(`/api/admin/subscriptions/${login.body.user.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "active" }),
+  });
+  check("T1: verified subscription activated", activated.status === 200, JSON.stringify(activated.body).slice(0, 100));
+
   // Create assistant
   const created = await client.request("/api/assistants", {
     method: "POST",
@@ -231,8 +257,11 @@ async function main() {
 
   // ---- Test 2: cancelled subscription -> paused: true ----
   const beforeCancelConfig = await client.request(`/api/widget/${publicKey}`);
-  const cancel = await client.request("/api/subscriptions/cancel", { method: "POST" });
-  check("T2: cancel subscription", cancel.status === 200, JSON.stringify(cancel.body).slice(0, 80));
+  const cancel = await client.request("/api/subscriptions/cancel", {
+    method: "POST",
+    body: JSON.stringify({ mode: "immediately" }),
+  });
+  check("T2: cancel subscription immediately", cancel.status === 200, JSON.stringify(cancel.body).slice(0, 80));
   const cancelledConfig = await client.request(`/api/widget/${publicKey}`);
   check("T2: cancelled subscription GET 200", cancelledConfig.status === 200, JSON.stringify(cancelledConfig.body).slice(0, 80));
   check("T2: paused is true", cancelledConfig.body.paused === true, JSON.stringify(cancelledConfig.body.paused));
@@ -307,7 +336,10 @@ async function main() {
     }),
   });
   check("T8: send message while active", surviveMessage.status === 200, JSON.stringify(surviveMessage.body).slice(0, 80));
-  await client.request("/api/subscriptions/cancel", { method: "POST" });
+  await client.request("/api/subscriptions/cancel", {
+    method: "POST",
+    body: JSON.stringify({ mode: "immediately" }),
+  });
   const convAfter = await client.request(`/api/widget/${publicKey}/conversation/${convForSurvive.body.conversationId}`);
   check("T8: conversation survives cancellation (200)", convAfter.status === 200, JSON.stringify(convAfter.body).slice(0, 80));
   check("T8: messages survive", Array.isArray(convAfter.body.messages) && convAfter.body.messages.length > 0, JSON.stringify(convAfter.body.messages?.length));

@@ -639,14 +639,33 @@ try {
     });
     assert(login.status === 200, `login failed: ${JSON.stringify(login.body)}`);
     assert(client.cookie.startsWith("sbd_session="), `${email} must have a session cookie`);
+    return login.body.user;
   }
 
   const regA = await register(ownerA, "owner-a@live.test", "Owner A");
   const regB = await register(ownerB, "owner-b@live.test", "Owner B");
   assert(regA.status === 201 || regA.status === 200, `owner A register failed: ${JSON.stringify(regA.body)}`);
   assert(regB.status === 201 || regB.status === 200, `owner B register failed: ${JSON.stringify(regB.body)}`);
-  await verifyAndSignIn(ownerA, regA, "owner-a@live.test");
-  await verifyAndSignIn(ownerB, regB, "owner-b@live.test");
+  const userA = await verifyAndSignIn(ownerA, regA, "owner-a@live.test");
+  const userB = await verifyAndSignIn(ownerB, regB, "owner-b@live.test");
+
+  /* Registration leaves the subscription unpaid by design. Activate both the
+     way a verified payment (or an operator) does before exercising AI. */
+  const admin = makeClient();
+  const regAdmin = await register(admin, "admin@live.test", "Admin");
+  assert(regAdmin.status === 201 || regAdmin.status === 200, "admin register failed");
+  const adminLogin = await admin.request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email: "admin@live.test", password: "StrongPass123!" }),
+  });
+  assert(adminLogin.body.user?.role === "admin", "the allowlisted operator must be an admin");
+  for (const user of [userA, userB]) {
+    const activated = await admin.request(`/api/admin/subscriptions/${user.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "active" }),
+    });
+    assert(activated.status === 200, `subscription activation failed: ${JSON.stringify(activated.body)}`);
+  }
 
   const createdAssistant = await ownerA.request("/api/assistants", {
     method: "POST",
@@ -882,17 +901,7 @@ try {
     `push test should refuse cleanly, got ${pushTest.status}`
   );
 
-  /* The operator configures credit packs; the customer can then buy one. */
-  const admin = makeClient();
-  const regAdmin = await register(admin, "admin@live.test", "Admin");
-  assert(regAdmin.status === 201 || regAdmin.status === 200, "admin register failed");
-  const adminLogin = await admin.request("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email: "admin@live.test", password: "StrongPass123!" }),
-  });
-  assert(adminLogin.status === 200, `allowlisted operator sign-in failed: ${JSON.stringify(adminLogin.body)}`);
-  assert(adminLogin.body.user.role === "admin", "the allowlisted account must be an operator");
-
+  /* The operator signed in earlier; here it configures credit packs. */
   const createPack = await admin.request("/api/admin/credit-packages", {
     method: "POST",
     body: JSON.stringify({ name: "Booster", credits: 5000, price: 12.5 }),

@@ -844,6 +844,12 @@ async function notifyPaymentConfirmed({ payment, kind }) {
           ? `your upgrade to the ${planName} plan`
           : `the ${planName} plan`;
     const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
+    /* The confirmation belongs to the paying customer, so it goes to their
+       registered account address — never the business support inbox, which is
+       where the operator's own alerts go. */
+    const customer = await one("select email from users where id = $1", [payment.user_id]);
+    const paidOn = new Date(payment.verified_at || Date.now()).toISOString().slice(0, 10);
+    const reference = payment.reference || payment.id;
 
     await createNotification({
       userId: payment.user_id,
@@ -853,11 +859,15 @@ async function notifyPaymentConfirmed({ payment, kind }) {
       body: `We verified your payment of ${amount}. ${what} is active now.`,
       link: kind === "credits" ? "/dashboard?tab=usage" : "/dashboard?tab=subscriptions",
       dedupeKey: `payment-confirmed:${payment.id}`,
+      emailTo: customer?.email || "",
       emailSubject: `Payment confirmed — ${amount}`,
       emailText: [
         `We verified your payment of ${amount}.`,
+        `Transaction reference: ${reference}`,
+        `Payment date: ${paidOn}`,
+        `Payment status: Paid`,
         `${what.charAt(0).toUpperCase() + what.slice(1)} is active now.`,
-        "You can see the payment and your balances in the dashboard.",
+        "You can open the receipt and your balances in the dashboard.",
       ].join("\n"),
       pushBody: `Payment confirmed: ${amount}.`,
       tag: `sbd-payment-${payment.id}`,

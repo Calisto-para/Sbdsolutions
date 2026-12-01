@@ -244,6 +244,7 @@ router.get("/users/:id", async (req, res, next) => {
             customPreviousPlanId: subscription.custom_previous_plan_id || null,
             status: subscription.status,
             agentAllowance: subscription.agent_allowance ?? null,
+            staffAllowance: subscription.staff_allowance ?? null,
             startedAt: subscription.started_at,
             currentPeriodEnd: subscription.current_period_end,
             cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
@@ -318,13 +319,16 @@ router.patch("/users/:id", async (req, res, next) => {
         suspendedReason: z.string().trim().max(300).optional(),
         /* Agent allowance assigned to Enterprise accounts (null clears it). */
         agentAllowance: z.number().int().min(0).max(10000).nullable().optional(),
+        /* Support-staff seats assigned to Enterprise accounts (null clears). */
+        staffAllowance: z.number().int().min(0).max(1000).nullable().optional(),
       })
       .refine(
         (data) =>
           data.role !== undefined ||
           data.suspended !== undefined ||
-          data.agentAllowance !== undefined,
-        { message: "Choose a role, a suspension state or an agent allowance." }
+          data.agentAllowance !== undefined ||
+          data.staffAllowance !== undefined,
+        { message: "Choose a role, a suspension state, an agent allowance or a staff allowance." }
       )
       .parse(req.body);
 
@@ -356,19 +360,39 @@ router.patch("/users/:id", async (req, res, next) => {
       );
     }
 
+    if (body.staffAllowance !== undefined) {
+      await query(
+        `insert into subscriptions (user_id, plan_id, staff_allowance)
+         values ($1, 'starter', $2)
+         on conflict (user_id) do update
+            set staff_allowance = $2, updated_at = now()`,
+        [id, body.staffAllowance]
+      );
+    }
+
     await logAudit({
       actorId: req.user.id,
       action: body.suspended === undefined ? "account.update" : body.suspended ? "account.suspend" : "account.reactivate",
       target: id,
-      meta: { role: body.role ?? null, suspended: body.suspended ?? null, agentAllowance: body.agentAllowance ?? null },
+      meta: {
+        role: body.role ?? null,
+        suspended: body.suspended ?? null,
+        agentAllowance: body.agentAllowance ?? null,
+        staffAllowance: body.staffAllowance ?? null,
+      },
     });
 
     res.json({
       ok: true,
       user: publicUser(updated),
       agentAllowance: body.agentAllowance,
+      staffAllowance: body.staffAllowance,
       message:
-        body.agentAllowance !== undefined
+        body.staffAllowance !== undefined
+          ? body.staffAllowance === null
+            ? "Enterprise support-staff allowance cleared."
+            : `${updated.full_name} can now invite up to ${body.staffAllowance} support staff.`
+          : body.agentAllowance !== undefined
           ? body.agentAllowance === null
             ? "Enterprise agent allowance cleared."
             : `${updated.full_name} can now create up to ${body.agentAllowance} AI agents.`

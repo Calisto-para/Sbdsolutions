@@ -434,6 +434,14 @@ try {
   });
   check("invitation is refused while over the plan limit", overLimitInvite.status === 403 && overLimitInvite.body.code === "STAFF_LIMIT", `${overLimitInvite.status}`);
 
+  const adminUsersPatch = await admin(`/api/admin/users/${seed.a.user.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ staffAllowance: 3 }),
+  });
+  check("operator can set the staff allowance from the customer record", adminUsersPatch.status === 200, `${adminUsersPatch.status} ${adminUsersPatch.body.error || ""}`);
+  const allowanceSeats = await ownerA("/api/staff");
+  check("the customer record allowance governs Enterprise seats", allowanceSeats.body.seats?.limit === 3, `${allowanceSeats.body.seats?.limit}`);
+
   await admin(`/api/admin/subscriptions/${seed.a.user.id}`, { method: "PATCH", body: JSON.stringify({ planId: "starter" }) });
   const restoredTeam = await ownerA("/api/staff");
   check("staff records survive plan changes", restoredTeam.body.staff?.length === 5);

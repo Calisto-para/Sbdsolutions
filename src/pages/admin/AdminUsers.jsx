@@ -13,6 +13,7 @@ export default function AdminUsers() {
   const [detailError, setDetailError] = useState("");
   const [saving, setSaving] = useState(false);
   const [allowance, setAllowance] = useState("");
+  const [staffAllowance, setStaffAllowance] = useState("");
 
   const load = (search = "") => {
     setError("");
@@ -38,6 +39,8 @@ export default function AdminUsers() {
     if (!detail) return;
     const assigned = detail.subscription?.agentAllowance;
     setAllowance(assigned == null ? "" : String(assigned));
+    const staffAssigned = detail.subscription?.staffAllowance;
+    setStaffAllowance(staffAssigned == null ? "" : String(staffAssigned));
   }, [detail]);
 
   useEffect(() => {
@@ -56,6 +59,24 @@ export default function AdminUsers() {
       setDetail({
         ...detail,
         subscription: { ...(detail.subscription || {}), agentAllowance: value },
+      });
+      load(query);
+    } catch (err) {
+      setDetailError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveStaffAllowance = async () => {
+    setSaving(true);
+    setDetailError("");
+    try {
+      const value = staffAllowance === "" ? null : Number(staffAllowance);
+      await api(`/admin/users/${detail.user.id}`, { method: "PATCH", body: { staffAllowance: value } });
+      setDetail({
+        ...detail,
+        subscription: { ...(detail.subscription || {}), staffAllowance: value },
       });
       load(query);
     } catch (err) {
@@ -220,7 +241,33 @@ export default function AdminUsers() {
 
               <div className="admin-detail-actions">
                 <span className="admin-pill">{detail.user.role === "admin" ? "Operator" : "Client"}</span>
-                {detail.user.suspended ? (
+                <h3 className="admin-subhead">Support staff allowance</h3>
+              <div className="admin-allowance">
+                <div>
+                  <p className="admin-stat-note">
+                    Standard plans include their fixed staff seats (Starter 5, Professional 10, Business 20).
+                    Enterprise accounts use the allowance set here; leaving it empty means no staff seats until it is
+                    configured.
+                  </p>
+                  <label className="admin-allowance-field">
+                    <span>Maximum support staff</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="1000"
+                      step="1"
+                      value={staffAllowance}
+                      onChange={(event) => setStaffAllowance(event.target.value)}
+                      placeholder="Not assigned"
+                    />
+                  </label>
+                </div>
+                <button className="btn btn--primary btn--sm" type="button" disabled={saving} onClick={saveStaffAllowance}>
+                  Save staff allowance
+                </button>
+              </div>
+
+              {detail.user.suspended ? (
                   <span className="admin-pill admin-pill--muted">Suspended</span>
                 ) : null}
                 {detail.user.id === me?.id ? null : (
@@ -382,6 +429,32 @@ export default function AdminUsers() {
                 </div>
                 <button className="btn btn--primary btn--sm" type="button" disabled={saving} onClick={saveAllowance}>
                   Save allowance
+                </button>
+              </div>
+
+              <h3 className="admin-subhead">Support staff allowance</h3>
+              <div className="admin-allowance">
+                <div>
+                  <p className="admin-stat-note">
+                    Standard plans include their fixed staff seats (Starter 5, Professional 10, Business 20).
+                    Enterprise accounts use the allowance set here; leaving it empty means no staff seats until it is
+                    configured.
+                  </p>
+                  <label className="admin-allowance-field">
+                    <span>Maximum support staff</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="1000"
+                      step="1"
+                      value={staffAllowance}
+                      onChange={(event) => setStaffAllowance(event.target.value)}
+                      placeholder="Not assigned"
+                    />
+                  </label>
+                </div>
+                <button className="btn btn--primary btn--sm" type="button" disabled={saving} onClick={saveStaffAllowance}>
+                  Save staff allowance
                 </button>
               </div>
 

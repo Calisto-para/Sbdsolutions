@@ -243,6 +243,9 @@ export default function LiveChat({ initialConversationId = "", onNavigate, staff
           .then((data) => setCounts(data.counts))
           .catch(() => {});
         refreshRef.current.loadList()?.catch(() => {});
+        /* The notification badge and the staff notification panel refresh from
+           the same scoped endpoint when an event arrives for this account. */
+        window.dispatchEvent(new CustomEvent("sbd:notifications"));
       });
       source.onerror = () => {
         setLive("reconnecting");

@@ -64,6 +64,27 @@
   opacity: 1;
 }
 
+/* Unread notifications: the same number is used by the dashboard badge and the
+   staff workspace panel, and it only counts what that account may open. */
+.dash-nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.panel-head h2 .dash-nav-badge {
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .dash-side-foot {
   border-top: 1px solid var(--line);
   padding-top: 12px;

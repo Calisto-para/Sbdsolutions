@@ -15,7 +15,7 @@ import {
   statusLabel,
   supportState,
 } from "../livechat.js";
-import { subscribeOwner } from "../realtime.js";
+import { subscribeBusinessAndUser } from "../realtime.js";
 import {
   availabilityNow,
   expireWaitingRequests,
@@ -492,7 +492,7 @@ router.post("/conversations/:id/assign", async (req, res, next) => {
       level: "info",
       title: "A conversation was assigned to you",
       body: "Open your support inbox to help this customer.",
-      link: "/dashboard?tab=live",
+      link: `/dashboard?tab=live&conversation=${row.id}`,
       conversationId: row.id,
       dedupeKey: `staff-assigned:${row.id}:${target.id}:${Date.now()}`,
     }).catch(() => {});
@@ -742,12 +742,14 @@ router.post("/conversations/:id/read", async (req, res, next) => {
   }
 });
 
-/* Server-sent events: one stream per signed-in owner. EventSource sends the
+/* Server-sent events: one stream per signed-in account. EventSource sends the
    session cookie, and requireAuth has already resolved the account. */
 router.get("/stream", (req, res) => {
-  /* Staff receive the same business stream as the owner, so a conversation
-     accepted in one tab updates every representative looking at the queue. */
-  subscribeOwner(req, res, req.tenantOwnerId);
+  /* Every representative follows the business conversation stream, so a chat
+     accepted in one tab updates the whole queue. Their own notifications are
+     delivered on a separate per-account channel: an owner's alerts never reach
+     a representative's stream. */
+  subscribeBusinessAndUser(req, res, req.tenantOwnerId, req.user.id);
 });
 
 export default router;

@@ -2,7 +2,7 @@ import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { sendNotificationEmail } from "./mail.js";
 import { sendPush } from "./push.js";
-import { publishOwner } from "./realtime.js";
+import { publishUser } from "./realtime.js";
 
 /* One place that records an in-app notification and, when the owner allows it,
    sends the same event by email and phone push.
@@ -240,7 +240,12 @@ export async function createNotification({
     [inserted.id, emailStatus, pushStatus]
   );
 
-  publishOwner(userId, "notification", { notification: shape(row), unread: await unreadCount(userId) });
+  /* Realtime notification events go to the addressed account's own channel,
+     never to a business-wide stream shared with support staff. */
+  publishUser(userId, "notification", {
+    notification: shape(row),
+    unread: await unreadCount(userId, await notificationScope(user)),
+  });
 
   return { inserted: true, notification: shape(row), emailStatus, pushStatus };
 }
@@ -291,10 +296,46 @@ export const shape = (row) =>
       }
     : null;
 
-export async function unreadCount(userId) {
-  const row = await one(
-    "select count(*)::int as count from notifications where user_id = $1 and read_at is null",
+/* Which notifications a signed-in account may read.
+ *
+ * Owners and operators see their own rows only. A support representative sees
+ * notifications addressed to their own account that belong to the business
+ * they currently work for: nothing from another business, and nothing at all
+ * once the seat is inactive. The scope is always derived from the session, so
+ * a request id, email or owner id in the query string can never widen it. */
+export async function notificationScope(user) {
+  const userId = user?.id;
+  if (!userId) return { userId: "", ownerId: "" };
+  if (user.role !== "staff") return { userId, ownerId: "" };
+
+  const seat = await one(
+    "select owner_id, status from staff_members where user_id = $1 limit 1",
     [userId]
+  );
+  if (!seat || seat.status !== "active") {
+    return { error: "Your support seat is not active. Ask the business owner to re-enable it.", code: "STAFF_INACTIVE" };
+  }
+  return { userId, ownerId: seat.owner_id };
+}
+
+/* SQL predicate (and its parameters) for one scope. Kept in one place so the
+   list, the badge count and mark-as-read can never disagree. */
+export function notificationFilter(scope, startIndex) {
+  if (!scope?.ownerId) return { sql: "", params: [] };
+  const index = Number(startIndex || 2);
+  return {
+    sql: ` and (notifications.conversation_id is null or notifications.conversation_id in (
+             select id from conversations where user_id = $${index}))`,
+    params: [scope.ownerId],
+  };
+}
+
+export async function unreadCount(userId, scope = null) {
+  const filter = notificationFilter({ ownerId: scope?.ownerId || "" }, 2);
+  const row = await one(
+    `select count(*)::int as count from notifications
+      where notifications.user_id = $1 and notifications.read_at is null${filter.sql}`,
+    [userId, ...filter.params]
   );
   return Number(row?.count || 0);
 }

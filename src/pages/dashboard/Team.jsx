@@ -288,9 +288,13 @@ export default function Team() {
                       </div>
                     </td>
                     <td>
+                      {/* The role can be corrected before the invitation is
+                          accepted as well as after: the server re-checks the
+                          owner, the seat and the role's permissions. */}
                       <select
                         value={member.role}
-                        disabled={busy === member.id || member.status === "invited"}
+                        disabled={busy === member.id}
+                        aria-label={`Role for ${member.fullName || member.email}`}
                         onChange={(event) => patchMember(member.id, { role: event.target.value })}
                       >
                         <option value="agent">Agent</option>

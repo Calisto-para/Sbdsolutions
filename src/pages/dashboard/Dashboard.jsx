@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { api } from "../../lib/api";
 import Overview from "./Overview";
 import KnowledgeBase from "./KnowledgeBase";
 import Assistants from "./Assistants";
@@ -39,6 +40,29 @@ export default function Dashboard() {
   const { user, status, business, logout } = useAuth();
   const [params, setParams] = useSearchParams();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+
+  /* The badge counts exactly the notifications this account may open. The
+     count comes from the same scoped endpoint as the notification page, so the
+     badge, the page and mark-as-read can never disagree, and a representative
+     never sees a count of the owner's private alerts. */
+  useEffect(() => {
+    if (!user) return undefined;
+    let cancelled = false;
+    const load = () => {
+      api("/notifications?limit=1")
+        .then((data) => {
+          if (!cancelled) setUnread(Number(data.unread || 0));
+        })
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("sbd:notifications", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("sbd:notifications", load);
+    };
+  }, [user, params]);
 
   /* The open inbox thread is part of the URL, and it is also remembered here so
      switching to another dashboard tab and back reopens the same conversation. */
@@ -60,7 +84,7 @@ export default function Dashboard() {
      dashboard. This is a routing convenience; every owner-only API is also
      refused server-side for a staff account. */
   if (user.role === "staff") {
-    return <StaffDashboard />;
+    return <StaffDashboard initialConversationId={params.get("conversation") || ""} />;
   }
 
   const requestedTab = params.get("tab") || "overview";
@@ -107,6 +131,11 @@ export default function Dashboard() {
                 <path d={section.icon} />
               </svg>
               <span>{section.label}</span>
+              {section.key === "notifications" && unread > 0 ? (
+                <span className="dash-nav-badge" aria-label={`${unread} unread notifications`}>
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              ) : null}
             </button>
           ))}
         </nav>

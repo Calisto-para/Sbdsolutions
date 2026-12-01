@@ -4,7 +4,9 @@ import { query, one } from "../db.js";
 import { requireAuth } from "../auth.js";
 import {
   NOTIFICATION_DEFAULTS,
+  notificationFilter,
   notificationPreferences,
+  notificationScope,
   saveNotificationPreferences,
   shape,
   unreadCount,
@@ -23,17 +25,34 @@ router.get("/push/config", (req, res) => {
   res.json(pushPublicConfig());
 });
 
+/* The signed-in account's readable scope. Owners and operators read their own
+   notifications; a support representative is limited to their own notifications
+   for the business that currently employs them, and is refused once the seat is
+   inactive. The scope comes from the session, never from the request. */
+async function readScope(req, res) {
+  const scope = await notificationScope(req.user);
+  if (scope.error) {
+    res.status(403).json({ error: scope.error, code: scope.code || "STAFF_INACTIVE" });
+    return null;
+  }
+  return scope;
+}
+
 router.get("/", async (req, res, next) => {
   try {
+    const scope = await readScope(req, res);
+    if (!scope) return;
     const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+    const filter = notificationFilter(scope, 3);
     const rows = await query(
-      `select * from notifications where user_id = $1
-        order by created_at desc limit $2`,
-      [req.user.id, limit]
+      `select notifications.* from notifications
+        where notifications.user_id = $1${filter.sql}
+        order by notifications.created_at desc limit $2`,
+      [req.user.id, limit, ...filter.params]
     );
     res.json({
       notifications: rows.map(shape),
-      unread: await unreadCount(req.user.id),
+      unread: await unreadCount(req.user.id, scope),
       preferences: notificationPreferences(req.user),
       push: { configured: pushConfigured(), devices: await deviceList(req.user.id) },
     });
@@ -44,11 +63,15 @@ router.get("/", async (req, res, next) => {
 
 router.post("/read-all", async (req, res, next) => {
   try {
+    const scope = await readScope(req, res);
+    if (!scope) return;
+    const filter = notificationFilter(scope, 2);
     await query(
-      "update notifications set read_at = now() where user_id = $1 and read_at is null",
-      [req.user.id]
+      `update notifications set read_at = now()
+        where notifications.user_id = $1 and notifications.read_at is null${filter.sql}`,
+      [req.user.id, ...filter.params]
     );
-    res.json({ ok: true, unread: 0 });
+    res.json({ ok: true, unread: await unreadCount(req.user.id, scope) });
   } catch (error) {
     next(error);
   }
@@ -56,13 +79,16 @@ router.post("/read-all", async (req, res, next) => {
 
 router.post("/:id/read", async (req, res, next) => {
   try {
+    const scope = await readScope(req, res);
+    if (!scope) return;
+    const filter = notificationFilter(scope, 3);
     const row = await one(
-      `update notifications set read_at = coalesce(read_at, now())
-        where id = $1 and user_id = $2 returning *`,
-      [req.params.id, req.user.id]
+      `update notifications set read_at = coalesce(notifications.read_at, now())
+        where notifications.id = $1 and notifications.user_id = $2${filter.sql} returning notifications.*`,
+      [req.params.id, req.user.id, ...filter.params]
     );
     if (!row) return res.status(404).json({ error: "Notification not found." });
-    res.json({ notification: shape(row), unread: await unreadCount(req.user.id) });
+    res.json({ notification: shape(row), unread: await unreadCount(req.user.id, scope) });
   } catch (error) {
     next(error);
   }

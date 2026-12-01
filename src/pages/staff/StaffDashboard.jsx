@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../lib/api";
 import LiveChat from "../dashboard/LiveChat";
@@ -19,17 +19,75 @@ const PERMISSION_LABEL = {
   canEraseData: "Customer data erasure",
 };
 
-export default function StaffDashboard() {
+const alertTime = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+export default function StaffDashboard({ initialConversationId = "" }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const [context, setContext] = useState(null);
   const [error, setError] = useState("");
+  const [alerts, setAlerts] = useState({ unread: 0, notifications: [] });
 
   useEffect(() => {
     api("/staff/me")
       .then(setContext)
       .catch((err) => setError(err.message));
   }, []);
+
+  /* A representative only ever receives notifications for their own seat and
+     the business that invited them; the server applies that scope. The list and
+     the unread count come from the same response. */
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      api("/notifications?limit=6")
+        .then((data) => {
+          if (cancelled) return;
+          setAlerts({ unread: Number(data.unread || 0), notifications: data.notifications || [] });
+        })
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("sbd:notifications", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("sbd:notifications", load);
+    };
+  }, []);
+
+  const openConversationId = params.get("conversation") || initialConversationId;
+
+  function openAlert(item) {
+    if (!item.read) {
+      api(`/notifications/${item.id}/read`, { method: "POST" })
+        .then((data) => {
+          setAlerts((current) => ({
+            unread: Number(data.unread ?? current.unread),
+            notifications: current.notifications.map((row) =>
+              row.id === item.id ? { ...row, read: true } : row
+            ),
+          }));
+          window.dispatchEvent(new CustomEvent("sbd:notifications"));
+        })
+        .catch(() => {});
+    }
+    const conversationId = item.conversationId || "";
+    if (conversationId) setParams({ conversation: conversationId });
+  }
+
+  async function markAllAlerts() {
+    try {
+      const data = await api("/notifications/read-all", { method: "POST" });
+      setAlerts((current) => ({
+        unread: Number(data.unread || 0),
+        notifications: current.notifications.map((row) => ({ ...row, read: true })),
+      }));
+      window.dispatchEvent(new CustomEvent("sbd:notifications"));
+    } catch {
+      /* the list keeps its previous state; nothing is hidden from the rep */
+    }
+  }
 
   const businessName = context?.businessName || "Your business";
 
@@ -107,7 +165,48 @@ export default function StaffDashboard() {
           <div className="dash-loading">Loading your support inbox…</div>
         ) : (
           <div className="dash-body">
-            <LiveChat staffMode />
+            <div className="dash-stack">
+              {alerts.notifications.length ? (
+                <section className="panel">
+                  <div className="panel-head panel-head--row">
+                    <div>
+                      <h2>
+                        Your notifications
+                        {alerts.unread ? <span className="dash-nav-badge">{alerts.unread}</span> : null}
+                      </h2>
+                      <p className="ticket-meta">
+                        {alerts.unread
+                          ? `${alerts.unread} unread for your support seat.`
+                          : "You are all caught up."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="panel-link"
+                      onClick={markAllAlerts}
+                      disabled={!alerts.unread}
+                    >
+                      Mark all read
+                    </button>
+                  </div>
+                  <ul className="notification-list">
+                    {alerts.notifications.map((item) => (
+                      <li key={item.id} className={item.read ? "" : "is-unread"}>
+                        <button type="button" className="notification-main" onClick={() => openAlert(item)}>
+                          <span className={`notification-dot notification-dot--${item.level}`} aria-hidden="true" />
+                          <span className="notification-body">
+                            <strong>{item.title}</strong>
+                            <span>{item.body}</span>
+                            <small>{alertTime.format(new Date(item.createdAt))}{item.read ? " · read" : " · unread"}</small>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              <LiveChat staffMode initialConversationId={openConversationId} />
+            </div>
           </div>
         )}
       </div>

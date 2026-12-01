@@ -31,6 +31,10 @@ const statusText = (value) =>
 const pushText = (value) =>
   value === "sent" ? "phone sent" : value === "failed" ? "phone failed" : value === "partial" ? "some phones" : value === "no-devices" ? "" : "";
 
+/* The sidebar badge listens for this, so reading here updates the count there
+   without a second, differently filtered request. */
+const announce = () => window.dispatchEvent(new CustomEvent("sbd:notifications"));
+
 export default function Notifications({ onNavigate }) {
   const [data, setData] = useState(null);
   const [config, setConfig] = useState(null);
@@ -163,6 +167,7 @@ export default function Notifications({ onNavigate }) {
     try {
       await api("/notifications/read-all", { method: "POST" });
       await load();
+      announce();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -172,14 +177,17 @@ export default function Notifications({ onNavigate }) {
 
   async function markOne(id) {
     try {
-      await api(`/notifications/${id}/read`, { method: "POST" });
+      /* The server returns the same scoped count the badge uses; never a local
+         guess that could drift from it. */
+      const result = await api(`/notifications/${id}/read`, { method: "POST" });
       setData((current) => ({
         ...current,
-        unread: Math.max(0, (current?.unread || 1) - 1),
+        unread: Number(result.unread ?? current?.unread ?? 0),
         notifications: current.notifications.map((item) =>
           item.id === id ? { ...item, read: true } : item
         ),
       }));
+      announce();
     } catch (err) {
       setError(err.message);
     }

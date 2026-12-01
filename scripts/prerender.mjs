@@ -12,7 +12,9 @@
      node scripts/prerender.mjs */
 import fs from "node:fs";
 import path from "node:path";
-import { metaFor } from "../meta.js";
+/* The same metadata module the client uses, so prerendered titles and
+   descriptions can never drift from what the app sets at runtime. */
+import { metaFor } from "../src/meta.js";
 
 const DIST = path.resolve("dist");
 const ROOT = process.cwd();

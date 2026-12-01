@@ -95,7 +95,11 @@ export default function Register() {
           {busy ? "Creating account…" : "Create account"}
         </button>
         <p className="auth-legal">
-          By creating an account you agree to be contacted about your project. We never share your details.
+          By creating an account you agree to our{" "}
+          <Link to="/terms-of-service" target="_blank" rel="noopener">Terms of Service</Link>,{" "}
+          <Link to="/privacy-policy" target="_blank" rel="noopener">Privacy Policy</Link> and{" "}
+          <Link to="/acceptable-use-policy" target="_blank" rel="noopener">Acceptable Use Policy</Link>. We never
+          sell your details.
         </p>
       </form>
     </AuthShell>

@@ -107,7 +107,14 @@ try {
   const active = await customer("/api/usage");
   check("custom plan is active", active.body.plan?.custom === true && active.body.plan?.name === "Custom Growth", JSON.stringify(active.body.plan));
   check("credit allowance applied", active.body.credits?.allowance === 40000, active.body.credits?.allowance);
-  check("customer allowance applied", active.body.customers?.limit === 7, active.body.customers?.limit);
+  /* Approved rule: the Website AI Assistant has no unique-visitor/customer
+     cap. A custom plan carries its website allowance, and visitor counts stay
+     informational only. */
+  check(
+    "no unique-visitor cap is applied",
+    active.body.customers === undefined && Number.isFinite(active.body.visitorsServed),
+    `customers=${JSON.stringify(active.body.customers)} visitorsServed=${active.body.visitorsServed}`
+  );
   check("AI agent allowance applied", active.body.agents?.limit === 2, active.body.agents?.limit);
   check("renewal date in the future", new Date(active.body.renewalDate) > new Date(), active.body.renewalDate);
 

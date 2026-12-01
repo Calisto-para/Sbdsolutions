@@ -8,7 +8,7 @@ export default function About() {
       <div>
         <nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/">Home</Link><i>/</i><span>About Us</span></nav>
         <h1>About <span>SBD Solutions</span></h1>
-        <p className="lead">SBD Solutions is a technology company focused on helping businesses operate smarter through artificial intelligence, automation and custom software development.</p>
+        <p className="lead">SBD Solutions is a Nigerian technology company and a full-service technology partner, helping businesses operate smarter through artificial intelligence, automation and custom software development.</p>
       </div>
       <aside className="page-tag">
         <strong>Our purpose</strong>
@@ -35,6 +35,31 @@ export default function About() {
     <div className="container">
       <div className="section-head reveal">
         <div>
+          <p className="eyebrow">Leadership</p>
+          <h2 className="section-title">The people behind <span>SBD Solutions.</span></h2>
+        </div>
+        <p className="lead">SBD Solutions is led by its founders. These are the roles the company has approved and published.</p>
+      </div>
+
+      <div className="duo-grid">
+        <div className="info-card reveal">
+          <span>FOUNDER</span>
+          <h3>Benedict Junior Soludo</h3>
+          <p>Founder of SBD Solutions.</p>
+        </div>
+        <div className="info-card reveal">
+          <span>CO-FOUNDER</span>
+          <h3>Frank Okonkwo Chibueze</h3>
+          <p>Co-founder of SBD Solutions.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section className="section">
+    <div className="container">
+      <div className="section-head reveal">
+        <div>
           <p className="eyebrow">Direction</p>
           <h2 className="section-title">Our mission and <span>vision.</span></h2>
         </div>
@@ -44,8 +69,8 @@ export default function About() {
       <div className="duo-grid">
         <div className="info-card reveal">
           <span>OUR MISSION</span>
-          <h3>Accessible, intelligent technology</h3>
-          <p>To empower businesses with accessible, innovative and intelligent technology solutions that improve efficiency, simplify operations and create better digital experiences.</p>
+          <h3>Solving real-world problems</h3>
+          <p>To solve real-world problems through technology.</p>
         </div>
         <div className="info-card reveal">
           <span>OUR VISION</span>

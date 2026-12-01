@@ -87,23 +87,34 @@ router.post("/register", async (req, res, next) => {
       return res.status(409).json({ error: "An account with this email already exists. Please sign in instead." });
     }
 
-    let user = existing;
+    /* A pending (never-verified) registration is not proof of ownership of the
+       email address. Letting an anonymous request replace its password would
+       allow someone to squat another person's pending account and set the
+       password the real owner will later verify with. Keep the original
+       credentials and just re-send the verification link. A genuine owner who
+       mistyped their password can use Forgot password. */
     if (existing) {
-      user = await one(
-        `update users
-            set full_name = $2, business_name = $3, phone = $4, country = $5, password_hash = $6, updated_at = now()
-          where id = $1
-          returning *`,
-        [existing.id, body.fullName, body.businessName, body.phone, body.country, await hashPassword(body.password)]
-      );
-    } else {
-      user = await one(
-        `insert into users (full_name, business_name, email, phone, country, password_hash)
-         values ($1, $2, $3, $4, $5, $6)
-         returning *`,
-        [body.fullName, body.businessName, body.email, body.phone, body.country, await hashPassword(body.password)]
-      );
+      const verification = await issueVerification(existing);
+      return res.status(200).json({
+        ok: true,
+        pending: true,
+        emailDelivered: verification.delivered,
+        ...(verification.delivered ? {} : { code: emailConfigured ? "EMAIL_NOT_SENT" : "EMAIL_NOT_CONFIGURED" }),
+        message: verification.delivered
+          ? "This email already has a registration awaiting verification. We have sent a fresh verification link — sign in with the password you chose."
+          : emailConfigured
+            ? "This email already has a registration awaiting verification, but our email provider rejected the message. Message us on WhatsApp (+234 906 392 4288)."
+            : "This email already has a registration awaiting verification. Use the verification link below and sign in with the password you chose.",
+        ...devLink(verification.link),
+      });
     }
+
+    const user = await one(
+      `insert into users (full_name, business_name, email, phone, country, password_hash)
+       values ($1, $2, $3, $4, $5, $6)
+       returning *`,
+      [body.fullName, body.businessName, body.email, body.phone, body.country, await hashPassword(body.password)]
+    );
 
     await promoteIfAllowlisted(user);
 

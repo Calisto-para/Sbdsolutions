@@ -21,6 +21,11 @@ export const PUBLIC_ROUTES = [
   { path: "/projects", file: "projects.html" },
   { path: "/contact", file: "contact.html" },
   { path: "/start-a-project", file: "start-a-project.html" },
+  { path: "/privacy-policy", file: "privacy-policy.html" },
+  { path: "/terms-of-service", file: "terms-of-service.html" },
+  { path: "/cookie-policy", file: "cookie-policy.html" },
+  { path: "/subscription-policy", file: "subscription-policy.html" },
+  { path: "/acceptable-use-policy", file: "acceptable-use-policy.html" },
 ];
 
 export function render(url) {

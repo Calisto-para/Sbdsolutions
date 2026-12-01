@@ -12,6 +12,11 @@ import About from "./pages/About";
 import Clients from "./pages/Clients";
 import Contact from "./pages/Contact";
 import StartProject from "./pages/StartProject";
+import PrivacyPolicy from "./pages/legal/PrivacyPolicy";
+import TermsOfService from "./pages/legal/TermsOfService";
+import CookiePolicy from "./pages/legal/CookiePolicy";
+import SubscriptionPolicy from "./pages/legal/SubscriptionPolicy";
+import AcceptableUsePolicy from "./pages/legal/AcceptableUsePolicy";
 import NotFound from "./pages/NotFound";
 import Register from "./pages/auth/Register";
 import Login from "./pages/auth/Login";
@@ -40,6 +45,11 @@ const LEGACY = {
   "/verify-email.html": "/verify-email",
   "/accept-invite.html": "/accept-invite",
   "/dashboard.html": "/dashboard",
+  "/privacy-policy.html": "/privacy-policy",
+  "/terms-of-service.html": "/terms-of-service",
+  "/cookie-policy.html": "/cookie-policy",
+  "/subscription-policy.html": "/subscription-policy",
+  "/acceptable-use-policy.html": "/acceptable-use-policy",
 };
 
 export default function App() {
@@ -73,6 +83,11 @@ export default function App() {
           <Route path="who-we-help" element={<Clients />} />
           <Route path="contact" element={<Contact />} />
           <Route path="start-a-project" element={<StartProject />} />
+          <Route path="privacy-policy" element={<PrivacyPolicy />} />
+          <Route path="terms-of-service" element={<TermsOfService />} />
+          <Route path="cookie-policy" element={<CookiePolicy />} />
+          <Route path="subscription-policy" element={<SubscriptionPolicy />} />
+          <Route path="acceptable-use-policy" element={<AcceptableUsePolicy />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

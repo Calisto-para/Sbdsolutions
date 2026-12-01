@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../../lib/api";
 import {
   COUNTRIES,
@@ -472,6 +473,15 @@ export default function Subscriptions() {
             </div>
           ) : null}
 
+          <p className="panel-note">
+            Paying for a plan means you accept our{" "}
+            <Link to="/terms-of-service" target="_blank" rel="noopener">Terms of Service</Link> and{" "}
+            <Link to="/subscription-policy" target="_blank" rel="noopener">
+              Subscription, Billing, Refund and Cancellation Policy
+            </Link>
+            . Nothing is charged automatically beyond the plan you confirm here.
+          </p>
+
           <div className="panel-actions">
             <button type="button" className="panel-link" onClick={() => setCheckout(null)}>
               Close
@@ -486,7 +496,7 @@ export default function Subscriptions() {
             <h2>Available plans</h2>
             <p>
               Prices are in USD. You pay in your local currency where card payments support it — the exact amount is
-              shown before you confirm.
+              shown before you confirm. Upgrading adds the full new plan allowance to your existing credit balance.
             </p>
           </div>
           <div className="field field--inline">

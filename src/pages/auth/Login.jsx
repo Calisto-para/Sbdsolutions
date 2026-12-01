@@ -80,6 +80,11 @@ export default function Login() {
         <button className="btn btn--primary btn--block" type="submit" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
+        <p className="auth-legal">
+          By signing in you accept our{" "}
+          <Link to="/terms-of-service" target="_blank" rel="noopener">Terms of Service</Link> and{" "}
+          <Link to="/privacy-policy" target="_blank" rel="noopener">Privacy Policy</Link>.
+        </p>
       </form>
     </AuthShell>
   );

@@ -59,9 +59,16 @@ export default function Footer() {
             </a>
           </div>
         </div>
+        <nav className="footer-legal" aria-label="Legal and policies">
+          <Link to="/privacy-policy">Privacy Policy</Link>
+          <Link to="/terms-of-service">Terms of Service</Link>
+          <Link to="/cookie-policy">Cookie Policy</Link>
+          <Link to="/subscription-policy">Subscription, Billing, Refund &amp; Cancellation</Link>
+          <Link to="/acceptable-use-policy">Acceptable Use</Link>
+        </nav>
         <div className="footer-bottom">
           <span>&copy; {year} SBD Solutions. All rights reserved.</span>
-          <span>Intelligent Technology. Smarter Business.</span>
+          <span>SBD Solutions — Technology Solutions Company</span>
         </div>
       </div>
     </footer>

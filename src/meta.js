@@ -73,6 +73,31 @@ export const META = {
     title: "Join a Support Team | SBD Solutions",
     description: "Accept your invitation to join a business support team on SBD Solutions.",
   },
+  "/privacy-policy": {
+    title: "Privacy Policy | SBD Solutions",
+    description:
+      "How SBD Solutions collects, uses, stores and shares account, business, conversation, billing and AI usage information.",
+  },
+  "/terms-of-service": {
+    title: "Terms of Service | SBD Solutions",
+    description:
+      "The conditions that apply when you use the SBD Solutions website, create an account or subscribe to a product.",
+  },
+  "/cookie-policy": {
+    title: "Cookie Policy | SBD Solutions",
+    description:
+      "The cookies and browser storage used by the SBD Solutions website and platform, and how to remove them.",
+  },
+  "/subscription-policy": {
+    title: "Subscription, Billing, Refund and Cancellation Policy | SBD Solutions",
+    description:
+      "How SBD Solutions plans are priced, paid, upgraded, cancelled and refunded, and what happens to your data at each step.",
+  },
+  "/acceptable-use-policy": {
+    title: "Acceptable Use Policy | SBD Solutions",
+    description:
+      "What may and may not be done with the SBD Solutions platform, its AI assistants and its chat widget.",
+  },
   "/dashboard": {
     title: "My Dashboard | SBD Solutions",
     description: "Your private SBD Solutions dashboard: AI assistants, training material and conversations.",

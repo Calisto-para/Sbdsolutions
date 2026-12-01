@@ -739,8 +739,9 @@ router.get("/upgrade-quote", requireOwnerAuth, async (req, res, next) => {
             target.unlimited_credits || target.credit_limit == null
               ? null
               : Number(target.credit_limit),
-          /* An upgrade raises the monthly allowance to the new plan's figure.
-             It does not add the new plan's credits on top of the old ones. */
+          /* Approved rule: an upgrade adds the new plan's full allowance to
+             the existing balance. Unused monthly credits carry forward and the
+             new plan's allowance is added on top. */
           monthlyRemaining: now.monthlyRemaining,
           purchasedRemaining: now.purchasedRemaining,
         };

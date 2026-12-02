@@ -48,9 +48,9 @@ export default function About() {
           <p>Founder of SBD Solutions.</p>
         </div>
         <div className="info-card reveal">
-          <span>CO-FOUNDER</span>
-          <h3>Frank Okonkwo Chibueze</h3>
-          <p>Co-founder of SBD Solutions.</p>
+          <span>MANAGER</span>
+          <h3>Frank Chibueze Okonkwo</h3>
+          <p>Manager of SBD Solutions.</p>
         </div>
       </div>
     </div>

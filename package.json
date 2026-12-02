@@ -1,5 +1,5 @@
 {
-  "name": "sbd-ai-solutions",
+  "name": "sbd-solutions",
   "version": "1.0.0",
   "description": "SBD AI Solutions marketing site (React + Vite)",
   "main": "server/index.js",

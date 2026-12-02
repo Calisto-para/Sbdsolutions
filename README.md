@@ -188,10 +188,10 @@ host that publishes the repo root without building still works). Run it before
 committing any source change; never hand-edit the generated root `*.html` or
 `assets/`.
 
-Brand artwork lives in `public/assets/`: `sbd-ai-solutions-logo.png` (full
-lockup, header and auth pages), `sbd-ai-mark.png` (swirl only, favicon),
-`sbd-ai-robot.png` (home hero) and `sbd-office-building.png` (home office
-band). `public/sbd-ai-solutions-icon.png` is the app/touch icon used on dark
+Brand artwork lives in `public/brand/`: `sbd-solutions-logo.png` (full
+lockup, header), `sbd-solutions-logo-light.png` (light background version),
+`sbd-solutions-mark.png` (mark only, favicon),
+and `public/favicon-*.png` (app/touch icons).
 surfaces such as the footer and dashboard sidebar.
 
 The platform needs a Node server, which a static site cannot run:

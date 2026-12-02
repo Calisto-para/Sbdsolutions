@@ -809,13 +809,16 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     }
   }
 
-  /* A verified plan payment restores the Website AI service itself, not just
-     the subscription status. Without this, a customer who cancelled
-     immediately and then paid to come back stayed blocked and the AI never
-     answered even though the plan showed active. Credit-pack purchases do not
-     change service access. */
+  /* A verified plan payment activates Website AI and all other AI features for
+     the subscription. Newly registered customers and admin-created accounts
+     start with ai_enabled = false; the first verified payment flips it on.
+     Credit-pack purchases do not change service access on their own. */
   if (kind !== "credits") {
     await unblockService(payment.user_id, "website_ai");
+    await query(
+      `update subscriptions set ai_enabled = true, updated_at = now() where user_id = $1`,
+      [payment.user_id]
+    );
   }
 
   const planRow = await one("select underlying_cost from plans where id = $1", [

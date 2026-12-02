@@ -357,7 +357,7 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
     return { ok: false, code: "SUBSCRIPTION_INACTIVE", message: "An active subscription is required to use the AI service." };
   }
   const sub = await one(
-    "select status, cancel_at_period_end, current_period_end, blocked_services from subscriptions where user_id = $1",
+    "select status, cancel_at_period_end, current_period_end, blocked_services, ai_enabled from subscriptions where user_id = $1",
     [userId]
   );
   if (!sub) {
@@ -372,6 +372,18 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
       ok: false,
       code: "SERVICE_CANCELED",
       message: `This ${service === "website_ai" ? "Website AI Assistant" : "AI service"} has been cancelled. You can reactivate it from your dashboard at any time. Your existing configuration and conversation history are preserved.`,
+    };
+  }
+  /* Newly registered customers and accounts created by an administrator have
+     Website AI disabled until their subscription payment is verified. This
+     gate is separate from the paid-period check below so an unpaid account
+     can never reach OpenAI even if its subscription row exists. */
+  if (!sub.ai_enabled) {
+    return {
+      ok: false,
+      code: "AI_DISABLED",
+      message:
+        "Website AI is not available yet. Your subscription payment needs to be verified before AI features can be used. Complete a payment in Subscription to activate your AI assistant, website chatbot and other AI tools.",
     };
   }
   const paidStatus = sub.status === "active" || sub.status === "canceled";
@@ -460,6 +472,24 @@ export async function currentPlan(userId) {
   );
   const subscription =
     row || (await one("select * from subscriptions where user_id = $1", [userId]));
+  /* Backfill ai_enabled for existing subscriptions that are paid/active.
+     Newly created subscriptions default to false; the first verified payment
+     sets it to true. This keeps older accounts working without a separate
+     migration pass. */
+  if (subscription && !subscription.ai_enabled) {
+    const paid =
+      subscription.status === "active" || subscription.status === "canceled"
+        ? new Date(subscription.current_period_end) > new Date()
+        : subscription.status === "paid";
+    if (paid) {
+      await query(
+        `update subscriptions set ai_enabled = true, updated_at = now() where user_id = $1`,
+        [userId]
+      );
+      const refreshed = await one("select * from subscriptions where user_id = $1", [userId]);
+      if (refreshed) subscription.ai_enabled = Boolean(refreshed.ai_enabled);
+    }
+  }
   const storedPlan = await one("select * from plans where id = $1", [subscription.plan_id]);
   const fallback = await one("select * from plans where id = $1", [DEFAULT_PLAN]);
 
@@ -607,6 +637,7 @@ export async function subscriptionSummary(userId) {
     storedPlanId: subscription.plan_id,
     customActive: Boolean(plan?.custom && plan.custom_request_id),
     customExpiresAt: plan?.custom ? subscription.current_period_end : null,
+    aiEnabled: Boolean(subscription.ai_enabled),
     plan: shape(plan),
     status: subscription.status,
     active,

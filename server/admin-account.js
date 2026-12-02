@@ -33,8 +33,8 @@ export async function ensureEnvAdmin() {
       [env.adminName || "Administrator", email, await hashPassword(password)]
     );
     await query(
-      `insert into subscriptions (user_id, plan_id, status)
-       values ($1, 'starter', 'active')
+      `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+       values ($1, 'starter', 'active', true)
        on conflict (user_id) do nothing`,
       [created.id]
     );
@@ -55,9 +55,9 @@ export async function ensureEnvAdmin() {
   );
   /* Operators are not billed for their own platform access. */
   await query(
-    `insert into subscriptions (user_id, plan_id, status)
-     values ($1, 'starter', 'active')
-     on conflict (user_id) do update set status = 'active', updated_at = now()
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, 'starter', 'active', true)
+     on conflict (user_id) do update set status = 'active', ai_enabled = true, updated_at = now()
       where subscriptions.status = 'unpaid'`,
     [updated.id]
   );

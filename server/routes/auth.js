@@ -119,10 +119,11 @@ router.post("/register", async (req, res, next) => {
     await promoteIfAllowlisted(user);
 
     /* Registering is not a purchase: the plan stays unpaid until a payment is
-       verified, so choosing a plan always goes through checkout. */
+       verified, so choosing a plan always goes through checkout. Website AI
+       is disabled for new accounts until their first payment is verified. */
     await query(
-      `insert into subscriptions (user_id, plan_id, status)
-       select $1, 'starter', 'unpaid'
+      `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+       select $1, 'starter', 'unpaid', false
         where not exists (select 1 from subscriptions where user_id = $1)`,
       [user.id]
     );

@@ -784,6 +784,20 @@ update plans set staff_limit = 20 where id = 'business';
 update plans set staff_limit = null where id = 'enterprise';
 alter table subscriptions add column if not exists staff_allowance integer;
 
+/* Website AI is disabled for newly registered customers until their first
+   payment is verified. A verified payment activates the correct subscription
+   and its permitted AI features. Existing active/paid subscriptions are
+   treated as having AI enabled. */
+alter table subscriptions add column if not exists ai_enabled boolean not null default false;
+
+/* Backfill: existing paid/active subscriptions keep Website AI enabled. Newly
+   registered (unpaid) accounts stay disabled until their first verified payment. */
+update subscriptions
+   set ai_enabled = true
+ where ai_enabled = false
+   and status in ('active', 'canceled', 'paid')
+   and (current_period_end is null or current_period_end > now());
+
 /* One row per invited or active support representative. A staff member is a
    real user account (individual credentials), linked to exactly one business.
    Invitations are hashed at rest, expire, and are single-use. */

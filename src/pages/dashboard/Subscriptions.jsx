@@ -127,13 +127,24 @@ export default function Subscriptions() {
     }
   }
 
-  async function cancel() {
-    if (!window.confirm("Cancel your subscription? Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time.")) return;
-    setBusy("cancel");
+  /* Two distinct cancellations, because they have different effects:
+       end_of_period - no renewal, AI keeps working until the paid date
+       immediately   - AI stops now
+     The server enforces both; this only lets the customer choose. */
+  async function cancel(mode) {
+    const when =
+      mode === "immediately"
+        ? `Stop your subscription now? AI replies stop immediately and the next renewal is cancelled. Your account, AI configuration, knowledge base, conversations and billing records are preserved, and you can reactivate at any time.`
+        : `Cancel at the end of your paid period? You keep AI access until ${data?.currentPeriodEnd ? new Date(data.currentPeriodEnd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "your paid period ends"}, and no further renewal is charged. Your account, AI configuration, conversations and billing records are preserved.`;
+    if (!window.confirm(when)) return;
+    setBusy(mode === "immediately" ? "cancel-now" : "cancel");
     setError("");
     setNotice("");
     try {
-      const next = await api("/subscriptions/cancel", { method: "POST" });
+      const next = await api("/subscriptions/cancel", {
+        method: "POST",
+        body: { mode },
+      });
       setNotice(next.message);
       await load();
     } catch (err) {
@@ -178,6 +189,10 @@ export default function Subscriptions() {
     : 0;
   const bank = data.paymentConfig?.bank;
   const online = data.paymentConfig?.online;
+  const cancelledServices = data.blockedServices || [];
+  const serviceCancelled = cancelledServices.length > 0;
+  /* A scheduled cancellation still has access; an immediate one does not. */
+  const scheduled = Boolean(data.active && data.cancelAtPeriodEnd && !serviceCancelled);
 
   return (
     <div className="dash-stack">
@@ -200,15 +215,37 @@ export default function Subscriptions() {
               {data.plan?.custom
                 ? data.plan?.billingNote || "Custom billing"
                 : `${money(data.plan?.price, data.plan?.currency)} per month`}
-              {data.status === "canceled" ? " · cancelled" : ""}
+              {serviceCancelled
+                ? " · cancelled"
+                : scheduled
+                  ? " · cancellation scheduled"
+                  : data.status === "canceled"
+                    ? " · cancelled"
+                    : ""}
             </p>
           </div>
           <span className={`admin-pill${data.active ? "" : " admin-pill--muted"}`}>
-            {data.active ? (data.status === "canceled" ? "Cancelled" : "Active") : "Not active"}
+            {serviceCancelled ? "Cancelled" : data.active ? (scheduled ? "Cancel scheduled" : "Active") : "Not active"}
           </span>
         </div>
 
-        {data.blockedServices && data.blockedServices.length ? (
+        {scheduled ? (
+          <div className="form-alert form-alert--info">
+            <strong>Cancellation scheduled</strong>
+            <p style={{ margin: "8px 0 0", fontSize: "14px" }}>
+              Your AI access continues until{" "}
+              {new Date(data.currentPeriodEnd).toLocaleDateString("en-GB", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+              })}{" "}
+              and then stops automatically. No further renewal will be charged. Your AI configuration, knowledge base,
+              conversations, credits and billing history are kept.
+            </p>
+          </div>
+        ) : null}
+
+        {serviceCancelled ? (
           <div className="form-alert form-alert--warning" style={{background:"#fffbeb",border:"1px solid #fcd34d",borderRadius:"8px",padding:"12px 16px",marginBottom:"16px"}}>
             <strong>AI services cancelled</strong>
             <p style={{margin:"8px 0 0",fontSize:"14px",color:"#92400e"}}>
@@ -563,10 +600,25 @@ export default function Subscriptions() {
             );
           })}
         </div>
-        {data.active && data.status !== "canceled" ? (
+        {data.active && !serviceCancelled ? (
           <div className="panel-actions">
-            <button type="button" className="btn btn--ghost btn--sm" onClick={cancel} disabled={busy === "cancel"}>
-              Cancel subscription
+            {data.cancelAtPeriodEnd ? null : (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => cancel("end_of_period")}
+                disabled={busy === "cancel" || busy === "cancel-now"}
+              >
+                {busy === "cancel" ? "Scheduling…" : "Cancel at period end"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => cancel("immediately")}
+              disabled={busy === "cancel" || busy === "cancel-now"}
+            >
+              {busy === "cancel-now" ? "Cancelling…" : data.cancelAtPeriodEnd ? "Cancel now instead" : "Cancel immediately"}
             </button>
           </div>
         ) : null}

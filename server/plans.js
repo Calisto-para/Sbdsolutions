@@ -611,6 +611,10 @@ export async function subscriptionSummary(userId) {
     status: subscription.status,
     active,
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
+    /* Sent with every summary so the dashboard can show a cancelled service,
+       offer reactivation and pause AI controls. It used to be returned only by
+       the cancel/reactivate responses, so a reload lost it. */
+    blockedServices: Array.isArray(subscription.blocked_services) ? subscription.blocked_services : [],
     autoRenew: Boolean(subscription.auto_renew),
     renewalMethodSaved: Boolean(subscription.renewal_authorization),
     startedAt: subscription.started_at,

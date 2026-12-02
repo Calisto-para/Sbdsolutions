@@ -15,6 +15,16 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
   const [conversations, setConversations] = useState([]);
   const [view, setView] = useState("training");
   const [error, setError] = useState("");
+  /* The server refuses AI without a paid, active subscription. The dashboard
+     mirrors that rule so the customer is told why before they type, instead
+     of meeting an error after sending. Opinions here are display only. */
+  const [plan, setPlan] = useState(null);
+  const [planBusy, setPlanBusy] = useState("");
+
+  const loadPlan = () =>
+    api("/subscriptions")
+      .then((data) => setPlan(data))
+      .catch(() => setPlan(null));
 
   const loadKnowledge = () =>
     api(`/assistants/${assistantId}/knowledge`).then((data) => setItems(data.items));
@@ -27,7 +37,24 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
       .catch((err) => setError(err.message));
     loadKnowledge().catch((err) => setError(err.message));
     loadConversations().catch(() => {});
+    loadPlan();
   }, [assistantId]);
+
+  const blocked = Boolean(plan?.blockedServices?.includes("website_ai"));
+  const aiAllowed = plan ? Boolean(plan.active && !blocked) : true;
+
+  async function reactivate() {
+    setPlanBusy("reactivate");
+    setError("");
+    try {
+      await api("/subscriptions/reactivate", { method: "POST", body: { service: "website_ai" } });
+      await loadPlan();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPlanBusy("");
+    }
+  }
 
   if (error && !assistant) return <div className="form-alert form-alert--error">{error}</div>;
   if (!assistant) return <div className="dash-loading">Loading assistant…</div>;
@@ -41,6 +68,35 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
           <p>{assistant.businessDescription || "No business description yet."}</p>
         </div>
       </div>
+
+      {plan && !aiAllowed ? (
+        <div className="form-alert form-alert--warning" role="status">
+          <strong>{blocked ? "Website AI Assistant is cancelled" : "Active subscription required"}</strong>
+          <p style={{ margin: "8px 0 12px", fontSize: "14px" }}>
+            {blocked
+              ? "AI replies are paused until you reactivate the service. Your assistant, knowledge base, conversations and credits are preserved."
+              : `AI replies need a verified, paid subscription for the current billing period. ${
+                  plan.currentPeriodEnd && plan.status !== "unpaid"
+                    ? `The current period ended on ${new Date(plan.currentPeriodEnd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}. `
+                    : ""
+                }Your assistant, knowledge base, conversations and credits are preserved.`}
+          </p>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {blocked ? (
+              <button type="button" className="btn btn--primary btn--sm" onClick={reactivate} disabled={planBusy === "reactivate"}>
+                {planBusy === "reactivate" ? "Reactivating…" : "Reactivate Website AI"}
+              </button>
+            ) : (
+              <button type="button" className="btn btn--primary btn--sm" onClick={() => onNavigate({ tab: "subscriptions" })}>
+                Choose a plan
+              </button>
+            )}
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate({ tab: "subscriptions" })}>
+              Billing and payments
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="tabs" role="tablist">
         {[
@@ -69,6 +125,7 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
           items={items}
           reload={loadKnowledge}
           setError={setError}
+          aiAllowed={aiAllowed}
           onOpenKnowledge={() => onNavigate({ tab: "knowledge" })}
         />
       ) : null}
@@ -79,6 +136,9 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
           conversations={conversations}
           reloadConversations={loadConversations}
           setError={setError}
+          aiAllowed={aiAllowed}
+          blocked={blocked}
+          onNeedSubscription={() => onNavigate({ tab: "subscriptions" })}
           onEditInstructions={() => setView("settings")}
         />
       ) : null}
@@ -95,7 +155,7 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
   );
 }
 
-function Training({ assistantId, items, reload, setError, onOpenKnowledge }) {
+function Training({ assistantId, items, reload, setError, aiAllowed = true, onOpenKnowledge }) {
   /* The owner writes their own training title; everything is stored as a
      business information note. */
   const [form, setForm] = useState({ kind: "note", title: "", content: "" });
@@ -276,7 +336,9 @@ function Training({ assistantId, items, reload, setError, onOpenKnowledge }) {
                       </button>
                       <button className="panel-link panel-link--danger" type="button" onClick={() => remove(item.id)}>Delete</button>
                     </div>
-                    {asking === item.id ? <DocumentQuestions assistantId={assistantId} item={item} /> : null}
+                    {asking === item.id ? (
+                      <DocumentQuestions assistantId={assistantId} item={item} aiAllowed={aiAllowed} />
+                    ) : null}
                   </>
                 )}
               </li>
@@ -291,7 +353,7 @@ function Training({ assistantId, items, reload, setError, onOpenKnowledge }) {
 }
 
 /* Ask the assistant about one uploaded document on its own. */
-function DocumentQuestions({ assistantId, item }) {
+function DocumentQuestions({ assistantId, item, aiAllowed = true }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
@@ -320,25 +382,38 @@ function DocumentQuestions({ assistantId, item }) {
     <div className="document-qa">
       <strong>Ask about {item.sourceName || item.title || "this document"}</strong>
       <p className="panel-note">Answers come only from this document.</p>
-      <form className="chat-form" onSubmit={ask}>
-        <input
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          placeholder="e.g. What does the Growth plan cost?"
-          aria-label="Question about this document"
-          maxLength={600}
-        />
-        <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>
-          {busy ? "Reading…" : "Ask"}
-        </button>
-      </form>
+      {aiAllowed ? (
+        <form className="chat-form" onSubmit={ask}>
+          <input
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="e.g. What does the Growth plan cost?"
+            aria-label="Question about this document"
+            maxLength={600}
+          />
+          <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>
+            {busy ? "Reading…" : "Ask"}
+          </button>
+        </form>
+      ) : (
+        <p className="panel-note">An active subscription is required to ask questions about this document.</p>
+      )}
       {error ? <div className="form-alert form-alert--error">{error}</div> : null}
       {answer ? <div className="document-answer">{answer}</div> : null}
     </div>
   );
 }
 
-function TestChat({ assistant, conversations, reloadConversations, setError, onEditInstructions }) {
+function TestChat({
+  assistant,
+  conversations,
+  reloadConversations,
+  setError,
+  aiAllowed = true,
+  blocked = false,
+  onNeedSubscription,
+  onEditInstructions,
+}) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [conversationId, setConversationId] = useState("");
@@ -437,14 +512,28 @@ function TestChat({ assistant, conversations, reloadConversations, setError, onE
 
         {notice ? <div className="form-alert form-alert--error">{notice}</div> : null}
 
+        {!aiAllowed ? (
+          <div className="form-alert form-alert--info">
+            {blocked
+              ? "Test replies are paused because the Website AI Assistant is cancelled. Reactivate it in Subscription to chat here again."
+              : "Test replies need an active, paid subscription. Your settings and history stay available. "}
+            {onNeedSubscription ? (
+              <button type="button" className="panel-link" onClick={onNeedSubscription}>
+                Open Subscription
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <form className="chat-form" onSubmit={send}>
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask your assistant a question…"
+            placeholder={aiAllowed ? "Ask your assistant a question…" : "Active subscription required"}
             aria-label="Message"
+            disabled={!aiAllowed}
           />
-          <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>Send</button>
+          <button className="btn btn--primary btn--sm" type="submit" disabled={busy || !aiAllowed}>Send</button>
         </form>
       </section>
 

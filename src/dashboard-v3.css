@@ -1838,19 +1838,15 @@
 
 /* Responsive ------------------------------------------------------------- */
 
-/* Laptop proportions: the list keeps a usable width while the thread stays a
-   comfortable reading measure instead of growing with the window. */
-@media (min-width: 1181px) and (max-width: 1499px) {
+/* Laptop and desktop proportions. The conversation list keeps a usable width
+   and the chat panel takes the rest, so the panel no longer stretches with
+   the window while the list is squeezed. Very wide screens stop expanding
+   past a comfortable reading width. */
+@media (min-width: 1181px) {
   .live-shell {
-    grid-template-columns: 196px 310px minmax(0, 1fr);
-  }
-}
-
-/* Very wide screens: stop the conversation panel from stretching without
-   bound. The extra room goes to the conversation list, not the messages. */
-@media (min-width: 1500px) {
-  .live-shell {
-    grid-template-columns: 208px minmax(320px, 1fr) minmax(0, 780px);
+    max-width: 1560px;
+    margin-inline: auto;
+    grid-template-columns: 208px minmax(280px, 0.72fr) minmax(420px, 1fr);
   }
 }
 

@@ -1355,13 +1355,11 @@ router.post("/subscriptions/:userId/cancel", async (req, res, next) => {
     if (body.mode === "end_of_period") {
       /* Option A: cancel at end of billing period.
          Stop the next renewal but keep the service active until the paid
-         period expires. Do NOT block the service - the widget keeps working. */
-      await query(
-        `update subscriptions
-            set cancel_at_period_end = true, status = 'canceled', updated_at = now()
-          where user_id = $1`,
-        [userId]
-      );
+         period expires. Do NOT block the service - the widget keeps working.
+         Uses the shared helper so the customer is notified exactly as they
+         would be from their own dashboard. */
+      const { cancelService } = await import("../cancellation.js");
+      await cancelService(userId, body.service, { notify: true });
       await logAudit({
         actorId: req.user.id,
         action: "subscription.cancel_at_period_end",

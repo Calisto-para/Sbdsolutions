@@ -633,13 +633,19 @@ router.post("/cancel", requireOwnerAuth, async (req, res, next) => {
 
     const summary = await subscriptionSummary(req.user.id);
     const blocked = await blockedServices(req.user.id);
+    const until = new Date(summary.currentPeriodEnd).toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
     res.json({
       ...summary,
       payments: await paymentsFor(req.user.id),
       blockedServices: blocked,
-      message: `Your ${summary.plan?.name || "current"} plan is cancelled. It stays available until ${new Date(
-        summary.currentPeriodEnd
-      ).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}. Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`,
+      message:
+        mode === "immediately"
+          ? `Your ${summary.plan?.name || "current"} plan is cancelled immediately. AI replies have stopped and no further renewal will be charged. Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`
+          : `Your ${summary.plan?.name || "current"} plan is cancelled. AI replies continue until ${until}, then stop automatically, and no further renewal will be charged. Your account, AI configuration, conversations and billing records are preserved. You can reactivate at any time from your dashboard.`,
     });
   } catch (error) {
     next(error);

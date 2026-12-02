@@ -1,10 +1,16 @@
 import express from "express";
+import { z } from "zod";
 import { query } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 
 const router = express.Router();
 
 const searchTerm = (value) => `%${String(value || "").trim().replace(/[%_]/g, "")}%`;
+
+/* Conversion stages a business can move an enquiry through. The stage is
+   stored on the business's own lead row only; it never changes the visitor's
+   conversation or notifies anyone. */
+const LEAD_STATUSES = ["new", "contacted", "qualified", "converted", "lost"];
 
 /* Enquiries the assistants collected from website visitors. */
 router.get("/", requireOwnerAuth, async (req, res, next) => {
@@ -48,4 +54,28 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
   }
 });
 
+/* Update the conversion stage of one of this business's leads. A lead id from
+   another business answers 404 exactly like a missing record. */
+router.patch("/:id", requireOwnerAuth, async (req, res, next) => {
+  try {
+    const parsed = z
+      .object({ status: z.enum(LEAD_STATUSES) })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Choose a valid lead status." });
+    }
+    const row = await query(
+      `update leads set status = $3, updated_at = now()
+        where id = $1 and user_id = $2
+        returning id, status`,
+      [req.params.id, req.user.id, parsed.data.status]
+    );
+    if (!row.length) return res.status(404).json({ error: "Lead not found." });
+    res.json({ lead: { id: row[0].id, status: row[0].status }, message: "Lead status updated." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+export { LEAD_STATUSES };
 export default router;

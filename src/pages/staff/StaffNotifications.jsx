@@ -38,7 +38,7 @@ const statusText = (value) =>
 const pushText = (value) =>
   value === "sent" ? "phone sent" : value === "failed" ? "phone failed" : value === "partial" ? "some phones" : value === "no-devices" ? "" : "";
 
-export default function StaffNotifications() {
+export default function StaffNotifications({ onNavigate }) {
   const [data, setData] = useState(null);
   const [config, setConfig] = useState(null);
   const [prefs, setPrefs] = useState(null);
@@ -167,6 +167,7 @@ export default function StaffNotifications() {
     try {
       await api("/notifications/read-all", { method: "POST" });
       await load();
+      window.dispatchEvent(new CustomEvent("sbd:notifications"));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -176,16 +177,25 @@ export default function StaffNotifications() {
 
   async function markOne(id) {
     try {
-      await api(`/notifications/${id}/read`, { method: "POST" });
+      const result = await api(`/notifications/${id}/read`, { method: "POST" });
       setData((current) => ({
         ...current,
+        unread: Number(result.unread ?? current?.unread ?? 0),
         notifications: current.notifications.map((item) =>
           item.id === id ? { ...item, read: true } : item
         ),
       }));
+      window.dispatchEvent(new CustomEvent("sbd:notifications"));
     } catch (err) {
       setError(err.message);
     }
+  }
+
+  /* An assigned-conversation or customer-reply notification opens that exact
+     thread in the support inbox. Reading it first keeps the badge honest. */
+  function openNotification(item) {
+    if (!item.read) markOne(item.id);
+    if (item.conversationId && onNavigate) onNavigate(item.conversationId);
   }
 
   if (error && !data) return <div className="form-alert form-alert--error">{error}</div>;
@@ -329,7 +339,7 @@ export default function StaffNotifications() {
           <ul className="notification-list">
             {data.notifications.map((item) => (
               <li key={item.id} className={item.read ? "" : "is-unread"}>
-                <button type="button" className="notification-main" onClick={() => markOne(item.id)}>
+                <button type="button" className="notification-main" onClick={() => openNotification(item)}>
                   <span className={`notification-dot notification-dot--${item.level}`} aria-hidden="true" />
                   <span className="notification-body">
                     <strong>{item.title}</strong>

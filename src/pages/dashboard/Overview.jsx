@@ -76,6 +76,28 @@ export default function Overview({ onNavigate }) {
 
   return (
     <div className="dash-stack">
+      {!limits.planActive ? (
+        <section className="panel" aria-labelledby="plan-required-title">
+          <div className="panel-head">
+            <h2 id="plan-required-title">Purchase a plan to unlock your AI agents</h2>
+            <p>
+              Your account does not have an active paid plan yet. AI agent seats, the website chatbot and AI
+              conversations become available only after a plan purchase is completed and the payment is verified.
+              Your account currently has 0 AI agent seats.
+            </p>
+          </div>
+          <div className="dash-actions">
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => onNavigate({ tab: "subscriptions" })}
+            >
+              Choose and purchase a plan
+            </button>
+          </div>
+        </section>
+      ) : null}
+
       {setupDone < setupSteps.length ? (
         <section className="panel onboard" aria-labelledby="onboard-title">
           <div className="onboard-head">
@@ -118,8 +140,11 @@ export default function Overview({ onNavigate }) {
           <div>
             <h2>Plan usage</h2>
             <p>
-              {limits.planName || "Your"} plan ·{" "}
-              {limits.remaining ?? 0} agent {(limits.remaining ?? 0) === 1 ? "slot" : "slots"} remaining
+              {limits.planActive
+                ? `${limits.planName || "Your"} plan · ${limits.remaining ?? 0} agent ${
+                    (limits.remaining ?? 0) === 1 ? "slot" : "slots"
+                  } remaining`
+                : "No active plan · 0 agent slots — purchase a plan to unlock agent features"}
             </p>
           </div>
           <button type="button" className="panel-link" onClick={() => onNavigate({ tab: "subscriptions" })}>
@@ -188,15 +213,16 @@ export default function Overview({ onNavigate }) {
         {atAgentLimit ? (
           <div className="usage-lock">
             <p>
-              You have reached the maximum number of AI agents allowed on your current plan. Upgrade your subscription
-              to create additional AI agents.
+              {limits.planActive
+                ? "You have reached the maximum number of AI agents allowed on your current plan. Upgrade your subscription to create additional AI agents."
+                : "Your account has no active paid plan, so no AI agent seats are available. Purchase a plan and complete payment to create agents."}
             </p>
             <button
               type="button"
               className="btn btn--primary btn--sm"
               onClick={() => onNavigate({ tab: "subscriptions" })}
             >
-              Upgrade plan
+              {limits.planActive ? "Upgrade plan" : "Purchase a plan"}
             </button>
           </div>
         ) : null}

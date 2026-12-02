@@ -486,6 +486,12 @@ async function connectDatabase(attempt = 1) {
     }
     const { ensureEnvAdmin } = await import("./admin-account.js");
     await ensureEnvAdmin();
+
+    /* One-time correction for accounts auto-assigned a Starter plan or agent
+       seats without a verified payment. Paid subscriptions are untouched. */
+    const { repairUnpaidStarterAccess } = await import("./plan-repair.js");
+    await repairUnpaidStarterAccess();
+
     dbState.ready = true;
     dbState.error = null;
     console.log(`[db] connection attempt ${attempt}: ready (${statements.length} statements)`);

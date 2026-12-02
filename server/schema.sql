@@ -842,6 +842,14 @@ create table if not exists staff_activity (
 create index if not exists staff_activity_owner_idx on staff_activity (owner_id, created_at desc);
 create index if not exists staff_activity_staff_idx on staff_activity (staff_id, created_at desc);
 
+/* One-time data corrections. The key is what makes a correction run exactly
+   once across deploys, so a later legitimate registration is never re-swept. */
+create table if not exists data_repairs (
+  key text primary key,
+  repaired integer not null default 0,
+  applied_at timestamptz not null default now()
+);
+
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was
    deleted. The conversation row itself stays so Previous Chats keeps the

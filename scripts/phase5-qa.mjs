@@ -304,8 +304,18 @@ try {
   const secondLogin = await second.call("/api/auth/login", { method: "POST", body: { email: secondEmail, password } });
   check("a second business can sign in", secondLogin.status === 200, `HTTP ${secondLogin.status}`);
 
+  /* Registration is intentionally unpaid, and an unpaid account has no agent
+     seats. Activate the way a verified payment would before testing tenant
+     isolation of a created assistant. */
+  const freshMe = await fresh.call("/api/auth/me");
+  const operator = jar();
+  await operator.call("/api/auth/login", { method: "POST", body: { email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD } });
+  await operator.call(`/api/admin/subscriptions/${freshMe.body.user.id}`, {
+    method: "PATCH",
+    body: { status: "active", reason: "test fixture: paid subscription set up by operations" },
+  });
   const created = await fresh.call("/api/assistants", { method: "POST", body: { name: "First tenant assistant" } });
-  check("a business can create an assistant", created.status === 201, `HTTP ${created.status}`);
+  check("a business with an active plan can create an assistant", created.status === 201, `HTTP ${created.status}`);
   const assistantId = created.body?.assistant?.id;
   const foreign = await second.call(`/api/assistants/${assistantId}`);
   check("another business cannot read the assistant", foreign.status === 404, `HTTP ${foreign.status}`);

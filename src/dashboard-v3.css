@@ -3344,6 +3344,10 @@
   align-self: flex-start;
 }
 
+.badge--muted {
+  opacity: 0.55;
+}
+
 .staff-perm-list {
   display: flex;
   flex-wrap: wrap;

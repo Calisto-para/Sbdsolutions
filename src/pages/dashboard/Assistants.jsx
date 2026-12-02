@@ -65,6 +65,7 @@ export default function Assistants({ onOpen }) {
   const limitPercent = limits ? Math.min(100, Math.round((limits.used / Math.max(1, limits.limit)) * 100)) : 0;
 
   const atLimit = limits ? !limits.canCreate : false;
+  const needsPlan = Boolean(limits && !limits.planActive);
 
   return (
     <div className="dash-stack">
@@ -97,11 +98,13 @@ export default function Assistants({ onOpen }) {
               <span style={{ width: `${limitPercent}%` }} />
             </div>
             <p className="panel-note">
-              {limits.custom && limits.allowancePending
-                ? "Your Enterprise allowance has not been assigned yet. Contact support to agree your AI agent allowance."
-                : limits.remaining > 0
-                  ? `${limits.remaining} agent ${limits.remaining === 1 ? "slot" : "slots"} remaining on the ${limits.planName} plan.`
-                  : `All ${limits.limit} agent ${limits.limit === 1 ? "slot is" : "slots are"} in use on the ${limits.planName} plan.`}
+              {needsPlan
+                ? "Your account has no active paid plan, so there are 0 AI agent seats. Purchase a plan to unlock agent features."
+                : limits.custom && limits.allowancePending
+                  ? "Your Enterprise allowance has not been assigned yet. Contact support to agree your AI agent allowance."
+                  : limits.remaining > 0
+                    ? `${limits.remaining} agent ${limits.remaining === 1 ? "slot" : "slots"} remaining on the ${limits.planName} plan.`
+                    : `All ${limits.limit} agent ${limits.limit === 1 ? "slot is" : "slots are"} in use on the ${limits.planName} plan.`}
             </p>
           </div>
         </section>
@@ -112,8 +115,9 @@ export default function Assistants({ onOpen }) {
       {atLimit ? (
         <div className="form-alert form-alert--info">
           <p>
-            You have reached the maximum number of AI agents allowed on your current plan. Upgrade your subscription
-            to create additional AI agents.
+            {needsPlan
+              ? "Your account does not have an active plan yet. Purchase a plan and complete payment before creating an AI agent. Nothing is charged until the payment is verified."
+              : "You have reached the maximum number of AI agents allowed on your current plan. Upgrade your subscription to create additional AI agents."}
           </p>
           <button
             type="button"
@@ -122,7 +126,7 @@ export default function Assistants({ onOpen }) {
               window.location.href = "/dashboard?tab=subscriptions";
             }}
           >
-            Upgrade plan
+            {needsPlan ? "Purchase a plan" : "Upgrade plan"}
           </button>
         </div>
       ) : null}
@@ -210,7 +214,11 @@ export default function Assistants({ onOpen }) {
           ))}
         </div>
       ) : (
-        <div className="empty">No assistants yet. Create your first one to start training it.</div>
+        <div className="empty">
+          {needsPlan
+            ? "No assistants yet. AI agent seats become available after you purchase a plan."
+            : "No assistants yet. Create your first one to start training it."}
+        </div>
       )}
     </div>
   );

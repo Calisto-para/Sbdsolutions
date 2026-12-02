@@ -691,6 +691,118 @@ router.get("/conversations", async (req, res, next) => {
   }
 });
 
+/* ---------- marketing and acquisition ---------- */
+
+/* Acquisition funnel built only from stored records: website enquiries, chat
+   leads, accounts and conversations. Nothing is projected or inferred except
+   the email-match between an enquiry and an existing account, which is
+   reported as a count of exact address matches. */
+router.get("/marketing", async (req, res, next) => {
+  try {
+    const { days, from, to } = rangeFrom(req.query);
+    const [enquiries, enquiryTotals, enquiriesByService, matchedAccounts, leads, leadTotals, leadsByStatus, leadsBySource, accounts, conversations] =
+      await Promise.all([
+        one(
+          `select count(*)::int as total,
+                  count(*) filter (where status in ('Quoted', 'Approved', 'Completed'))::int as quoted,
+                  count(*) filter (where status in ('Approved', 'Completed'))::int as approved,
+                  count(*) filter (where payment_status = 'Paid')::int as paid
+             from project_enquiries
+            where created_at >= $1 and created_at < $2`,
+          [from, to]
+        ),
+        one("select count(*)::int as total from project_enquiries"),
+        query(
+          `select service, count(*)::int as count
+             from project_enquiries
+            where created_at >= $1 and created_at < $2
+            group by service order by count desc limit 10`,
+          [from, to]
+        ),
+        one(
+          `select count(*)::int as matched
+             from project_enquiries e
+            where e.created_at >= $1 and e.created_at < $2
+              and exists (select 1 from users u
+                           where lower(u.email) = lower(e.email) and u.role <> 'admin')`,
+          [from, to]
+        ),
+        one(
+          `select count(*)::int as total,
+                  count(*) filter (where email <> '' or phone <> '')::int as contactable,
+                  count(*) filter (where status = 'converted')::int as converted
+             from leads
+            where created_at >= $1 and created_at < $2`,
+          [from, to]
+        ),
+        one("select count(*)::int as total, count(*) filter (where status = 'converted')::int as converted from leads"),
+        query(
+          `select status, count(*)::int as count from leads
+            where created_at >= $1 and created_at < $2 group by status order by count desc`,
+          [from, to]
+        ),
+        query(
+          `select source, count(*)::int as count from leads
+            where created_at >= $1 and created_at < $2 group by source order by count desc`,
+          [from, to]
+        ),
+        one(
+          `select count(*)::int as in_range,
+                  (select count(*)::int from users where role <> 'admin') as total
+             from users where role <> 'admin' and created_at >= $1 and created_at < $2`,
+          [from, to]
+        ),
+        one(
+          `select count(*)::int as total,
+                  count(*) filter (where channel = 'widget')::int as website
+             from conversations where created_at >= $1 and created_at < $2`,
+          [from, to]
+        ),
+      ]);
+
+    const enquiryCount = Number(enquiries?.total || 0);
+    const leadCount = Number(leads?.total || 0);
+    const rate = (value, base) => (Number(base) > 0 ? Math.round((Number(value) / Number(base)) * 1000) / 10 : 0);
+
+    res.json({
+      days,
+      range: { from: from.toISOString(), to: to.toISOString() },
+      enquiries: {
+        inRange: enquiryCount,
+        total: Number(enquiryTotals?.total || 0),
+        quoted: Number(enquiries?.quoted || 0),
+        approved: Number(enquiries?.approved || 0),
+        paid: Number(enquiries?.paid || 0),
+        matchedAccounts: Number(matchedAccounts?.matched || 0),
+        quoteRate: rate(enquiries?.quoted, enquiryCount),
+        winRate: rate(enquiries?.paid, enquiryCount),
+        byService: enquiriesByService.map((row) => ({ service: row.service, count: Number(row.count || 0) })),
+      },
+      leads: {
+        inRange: leadCount,
+        total: Number(leadTotals?.total || 0),
+        contactable: Number(leads?.contactable || 0),
+        converted: Number(leads?.converted || 0),
+        convertedAllTime: Number(leadTotals?.converted || 0),
+        contactRate: rate(leads?.contactable, leadCount),
+        conversionRate: rate(leads?.converted, leadCount),
+        byStatus: leadsByStatus.map((row) => ({ status: row.status, count: Number(row.count || 0) })),
+        bySource: leadsBySource.map((row) => ({ source: row.source, count: Number(row.count || 0) })),
+      },
+      accounts: {
+        inRange: Number(accounts?.in_range || 0),
+        total: Number(accounts?.total || 0),
+      },
+      conversations: {
+        inRange: Number(conversations?.total || 0),
+        website: Number(conversations?.website || 0),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /* ---------- project enquiries and quotations ---------- */
 
 const PROJECT_STATUSES = ["New", "Reviewing", "Quoted", "Approved", "Rejected", "Completed"];

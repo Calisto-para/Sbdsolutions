@@ -1,7 +1,7 @@
 import express from "express";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
-import { agentUsage, currentPlan, usageFor } from "../plans.js";
+import { agentUsage, currentPlan, subscriptionIsPaid, usageFor } from "../plans.js";
 
 const router = express.Router();
 
@@ -80,7 +80,8 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
                 Math.round((creditsUsed / (creditLimit + Number(planInfo.subscription?.bonus_credits || 0))) * 100)
               ),
         creditsExhausted: creditLimit != null && creditsUsed >= creditLimit,
-        planActive: planInfo.subscription?.status === "active",
+        planActive: subscriptionIsPaid(planInfo.subscription),
+        requiresPlan: !subscriptionIsPaid(planInfo.subscription),
         renewalDate: planInfo.subscription?.current_period_end || null,
       },
       stats: {

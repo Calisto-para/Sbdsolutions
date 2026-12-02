@@ -9,10 +9,14 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
 });
 
+const STATUSES = ["new", "contacted", "qualified", "converted", "lost"];
+
 export default function Leads() {
   const [leads, setLeads] = useState(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
 
   const load = (search = "") => {
     setError("");
@@ -29,6 +33,22 @@ export default function Leads() {
   if (!leads) return <div className="dash-loading">Loading leads…</div>;
 
   const withContact = leads.filter((lead) => lead.email || lead.phone).length;
+  const converted = leads.filter((lead) => lead.status === "converted").length;
+
+  async function setStatus(lead, status) {
+    setBusy(lead.id);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/leads/${lead.id}`, { method: "PATCH", body: { status } });
+      setLeads((current) => current.map((item) => (item.id === lead.id ? { ...item, status } : item)));
+      setNotice("Lead status updated.");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
 
   return (
     <div className="dash-stack">
@@ -45,7 +65,13 @@ export default function Leads() {
           <span className="stat-value">{new Set(leads.map((lead) => lead.assistantName)).size}</span>
           <span className="stat-label">Assistants collecting</span>
         </div>
+        <div className="stat-card">
+          <span className="stat-value">{converted}</span>
+          <span className="stat-label">Converted to customers</span>
+        </div>
       </div>
+
+      {notice ? <div className="form-alert form-alert--ok">{notice}</div> : null}
 
       <section className="panel">
         <div className="panel-head panel-head--row">
@@ -80,6 +106,7 @@ export default function Leads() {
                   <th>Contact</th>
                   <th>Needs</th>
                   <th>Assistant</th>
+                  <th>Status</th>
                   <th>Collected</th>
                 </tr>
               </thead>
@@ -97,6 +124,21 @@ export default function Leads() {
                     </td>
                     <td>{lead.service || "—"}</td>
                     <td>{lead.assistantName}</td>
+                    <td>
+                      <select
+                        className="live-assign"
+                        value={lead.status || "new"}
+                        disabled={busy === lead.id}
+                        aria-label={`Status for ${lead.name || lead.email || "lead"}`}
+                        onChange={(event) => setStatus(lead, event.target.value)}
+                      >
+                        {STATUSES.map((status) => (
+                          <option key={status} value={status}>
+                            {status.charAt(0).toUpperCase() + status.slice(1)}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
                     <td>{dateFormat.format(new Date(lead.createdAt))}</td>
                   </tr>
                 ))}

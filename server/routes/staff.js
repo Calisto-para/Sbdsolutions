@@ -114,6 +114,112 @@ router.get("/me", requireAuth, async (req, res, next) => {
   }
 });
 
+/* ---------- Staff personal dashboard ---------- */
+
+/* A representative's own activity overview. Everything is resolved from the
+   signed-in staff record, so this endpoint can never report another seat's or
+   another business's work. Owners have their own dashboard and are refused. */
+router.get("/me/overview", requireAuth, async (req, res, next) => {
+  try {
+    if (req.user.role !== "staff") {
+      return res.status(403).json({
+        error: "This overview is for support staff. Open the business dashboard instead.",
+        code: "NOT_STAFF",
+      });
+    }
+    const staff = await findStaffForUser(req.user.id);
+    if (!staff || staff.status !== "active") {
+      return res.status(403).json({
+        error: "Your support seat is not active. Ask the business owner to re-enable it.",
+        code: "STAFF_INACTIVE",
+      });
+    }
+
+    const ownerId = staff.owner_id;
+    const [counts, activity, assigned] = await Promise.all([
+      one(
+        `select
+           (select count(*)::int from conversations
+             where user_id = $1 and assigned_staff_member_id = $2 and status = 'human_active') as active_assigned,
+           (select count(*)::int from conversations
+             where user_id = $1 and assigned_staff_member_id = $2 and status = 'resolved') as resolved_total,
+           (select count(*)::int from messages m
+              join conversations c on c.id = m.conversation_id
+             where c.user_id = $1 and c.assigned_staff_member_id = $2 and m.author = 'team'
+               and m.created_at > now() - interval '7 days') as replies_7d,
+           (select count(*)::int from conversations
+             where user_id = $1 and status = 'human_requested' and human_expired_at is null) as waiting,
+           (select count(*)::int from notifications n
+             where n.user_id = $3 and n.read_at is null
+               and (n.conversation_id is null or n.conversation_id in (
+                 select id from conversations where user_id = $1))) as unread`,
+        [ownerId, staff.id, req.user.id]
+      ),
+      query(
+        `select a.id, a.action, a.conversation_id, a.meta, a.created_at
+           from staff_activity a
+          where a.owner_id = $1 and a.staff_id = $2
+          order by a.created_at desc limit 20`,
+        [ownerId, staff.id]
+      ),
+      query(
+        `select c.id, c.title, c.status, c.channel,
+                c.visitor_name, c.visitor_email,
+                (select m.content from messages m where m.conversation_id = c.id
+                  order by m.created_at desc limit 1) as last_message,
+                coalesce(c.last_message_at, c.updated_at) as last_activity_at
+           from conversations c
+          where c.user_id = $1 and c.assigned_staff_member_id = $2 and c.status <> 'resolved'
+          order by coalesce(c.last_message_at, c.updated_at) desc
+          limit 5`,
+        [ownerId, staff.id]
+      ),
+    ]);
+
+    res.json({
+      profile: {
+        id: staff.id,
+        fullName: staff.full_name || req.user.full_name || "",
+        email: staff.email || req.user.email,
+        phone: req.user.phone || "",
+        country: req.user.country || "",
+        role: staff.role,
+        businessName:
+          staff.business_name || staff.owner_business_name || staff.owner_name || "Your business",
+        ownerName: staff.owner_name || "",
+        permissions: staffPermissions(staff),
+        acceptedAt: staff.accepted_at,
+      },
+      counts: {
+        activeAssigned: Number(counts?.active_assigned || 0),
+        resolvedTotal: Number(counts?.resolved_total || 0),
+        replies7d: Number(counts?.replies_7d || 0),
+        waiting: Number(counts?.waiting || 0),
+        unread: Number(counts?.unread || 0),
+      },
+      activity: activity.map((row) => ({
+        id: Number(row.id),
+        action: row.action,
+        conversationId: row.conversation_id || null,
+        meta: row.meta || {},
+        createdAt: row.created_at,
+      })),
+      assigned: assigned.map((row) => ({
+        id: row.id,
+        title: row.title,
+        status: row.status,
+        channel: row.channel,
+        visitorName: row.visitor_name || "",
+        visitorEmail: row.visitor_email || "",
+        lastMessage: String(row.last_message || "").slice(0, 160),
+        lastActivityAt: row.last_activity_at,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /* Active seats that conversations can be assigned to. Available to the owner
    and to a manager with the assign permission, never to another business. */
 router.get("/assignable", requireAuth, async (req, res, next) => {

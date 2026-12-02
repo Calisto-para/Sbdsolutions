@@ -250,9 +250,20 @@ try {
     body: JSON.stringify({ name: "Paying Business", supportEmail: env.ADMIN_EMAIL }),
   });
 
+  /* An unpaid account has no agent seats by design, so the fixture briefly
+     activates the plan to create the assistant, then returns it to a lapsed
+     state before testing that AI access is refused. */
+  await operator.request(`/api/admin/subscriptions/${customerUser.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "active", reason: "test fixture: create the assistant before the access checks" }),
+  });
   const assistant = await customer.request("/api/assistants", {
     method: "POST",
     body: JSON.stringify({ name: "Website Assistant", greeting: "Hello! How can I help?" }),
+  });
+  await operator.request(`/api/admin/subscriptions/${customerUser.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "expired" }),
   });
   const assistantId = assistant.body.assistant?.id;
   const publicKey = assistant.body.assistant?.publicKey || assistant.body.assistant?.public_key;
@@ -260,15 +271,15 @@ try {
 
   /* ---------- 1. unpaid account has no AI access ---------- */
   const unpaidWidget = await customer.request(`/api/widget/${publicKey}`);
-  check("unpaid registration: widget reports paused", unpaidWidget.body.paused === true, JSON.stringify(unpaidWidget.body.paused));
+  check("no active plan: widget reports paused", unpaidWidget.body.paused === true, JSON.stringify(unpaidWidget.body.paused));
 
   const unpaidChat = await customer.request(`/api/widget/${publicKey}/chat`, {
     method: "POST",
     body: JSON.stringify({ message: "Hello there", visitorId: "visitor-unpaid-1" }),
   });
   check(
-    "unpaid registration: direct widget chat refused",
-    unpaidChat.status === 402 && unpaidChat.body.code === "SUBSCRIPTION_INACTIVE",
+    "no active plan: direct widget chat refused",
+    unpaidChat.status === 402 && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidChat.body.code),
     `HTTP ${unpaidChat.status} ${unpaidChat.body.code || unpaidChat.body.error || ""}`
   );
 
@@ -277,8 +288,8 @@ try {
     body: JSON.stringify({ message: "Hello from the dashboard" }),
   });
   check(
-    "unpaid registration: dashboard AI refused",
-    unpaidDashboardChat.status === 402 && unpaidDashboardChat.body.code === "SUBSCRIPTION_INACTIVE",
+    "no active plan: dashboard AI refused",
+    unpaidDashboardChat.status === 402 && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidDashboardChat.body.code),
     `HTTP ${unpaidDashboardChat.status} ${unpaidDashboardChat.body.code || ""}`
   );
 

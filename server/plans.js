@@ -462,10 +462,24 @@ export async function suspendForTokenExhaustion(userId, planName) {
   );
 }
 
+/* A subscription only grants paid allowances while its status is active (or
+   scheduled to cancel) AND its paid period has not ended. Registration, a
+   pending invoice and an expired period are all unpaid: they must never lend
+   agent seats, staff seats or AI access. */
+export function subscriptionIsPaid(subscription) {
+  if (!subscription) return false;
+  const paidStatus =
+    subscription.status === "active" || subscription.status === "canceled";
+  return paidStatus && new Date(subscription.current_period_end) > new Date();
+}
+
 export async function currentPlan(userId) {
+  /* A missing row is a new/never-billed account, not a free active plan. The
+     row is created explicitly unpaid with AI disabled; only a verified payment
+     or an operator grant can activate it. */
   const row = await one(
-    `insert into subscriptions (user_id, plan_id)
-     values ($1, $2)
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, $2, 'unpaid', false)
      on conflict (user_id) do nothing
      returning *`,
     [userId, DEFAULT_PLAN]
@@ -583,18 +597,24 @@ export async function agentUsage(userId) {
   const { subscription, plan } = await currentPlan(userId);
   const counted = await one("select count(*)::int as used from assistants where user_id = $1", [userId]);
   const used = Number(counted?.used || 0);
-  const limit = assistantLimitFor(plan, subscription);
+  /* Agent seats are part of a paid plan. An unpaid or lapsed subscription has
+     zero seats, whatever plan id its pending row carries. Existing agents are
+     still counted and listed; nothing is deleted. */
+  const planActive = subscriptionIsPaid(subscription);
+  const limit = planActive ? assistantLimitFor(plan, subscription) : 0;
   const custom = Boolean(plan?.custom);
   return {
     used,
     limit,
     remaining: Math.max(0, limit - used),
-    canCreate: used < limit,
+    canCreate: planActive && used < limit,
     planId: plan?.id || "",
     planName: plan?.name || "Starter",
+    planActive,
+    requiresPlan: !planActive,
     custom,
     /* Enterprise with no allowance configured yet. */
-    allowancePending: custom && subscription?.agent_allowance == null,
+    allowancePending: planActive && custom && subscription?.agent_allowance == null,
   };
 }
 
@@ -629,9 +649,15 @@ export async function subscriptionSummary(userId) {
   /* An unpaid period is not active, whatever the status column still says.
      This is what makes a lapsed custom agreement fall back to the standard
      plan instead of keeping its allowances. */
-  const active =
-    (subscription.status === "active" || subscription.status === "canceled") &&
-    new Date(subscription.current_period_end) > new Date();
+  const active = subscriptionIsPaid(subscription);
+  /* Seats are only available on a paid period. The dashboard shows 0 until the
+     first verified payment activates the plan. */
+  const agentLimit = active ? assistantLimitFor(plan, subscription) : 0;
+  const staffLimit = active
+    ? plan?.custom
+      ? plan.staff_limit ?? subscription.staff_allowance ?? null
+      : plan?.staff_limit ?? null
+    : 0;
   return {
     planId: plan?.id || subscription.plan_id,
     storedPlanId: subscription.plan_id,
@@ -641,6 +667,7 @@ export async function subscriptionSummary(userId) {
     plan: shape(plan),
     status: subscription.status,
     active,
+    planActive: active,
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
     /* Sent with every summary so the dashboard can show a cancelled service,
        offer reactivation and pause AI controls. It used to be returned only by
@@ -656,15 +683,13 @@ export async function subscriptionSummary(userId) {
       messages: usage.messages,
       customers: usage.customers,
       leads: usage.leads,
-      assistantLimit: assistantLimitFor(plan, subscription),
+      assistantLimit: agentLimit,
       agentAllowance: subscription.agent_allowance ?? null,
-      staffLimit: plan?.custom
-        ? plan.staff_limit ?? subscription.staff_allowance ?? null
-        : plan?.staff_limit ?? null,
+      staffLimit,
       staffAllowance: subscription.staff_allowance ?? null,
       staffUsed: Number(staffCount?.count || 0),
-      agentRemaining: Math.max(0, assistantLimitFor(plan, subscription) - usage.assistants),
-      canCreateAgent: usage.assistants < assistantLimitFor(plan, subscription),
+      agentRemaining: Math.max(0, agentLimit - usage.assistants),
+      canCreateAgent: active && usage.assistants < agentLimit,
       planCustom: Boolean(plan?.custom && plan.custom_request_id),
       customerLimit: plan?.message_limit ?? 50,
       messageLimit: plan?.message_limit ?? 50,
@@ -697,6 +722,11 @@ export async function subscriptionSummary(userId) {
 export async function assistantAllowanceError(userId) {
   const usage = await agentUsage(userId);
   if (usage.canCreate) return "";
+  /* No paid plan yet: this is not a plan limit, so ask for the purchase rather
+     than telling the customer they have used up a nonexistent seat. */
+  if (!usage.planActive) {
+    return "Your account does not have an active plan yet. Choose a plan in Subscription and complete payment before creating an AI agent.";
+  }
   if (usage.custom && usage.allowancePending) {
     return "Your Enterprise account does not have an AI agent allowance yet. Contact support so we can assign one to your account.";
   }

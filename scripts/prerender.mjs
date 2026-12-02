@@ -33,9 +33,14 @@ if (!fs.existsSync(shellPath)) {
   process.exit(1);
 }
 
-const entryPath = path.join(ROOT, ".prerender", "prerender.js");
+/* The SSR build is configured with root: "src" (vite.config.js), so Vite writes
+   the SSR bundle under src/.prerender/ relative to the repository root. The
+   build script passes --ssr prerender.jsx --outDir .prerender, and Vite resolves
+   the entry relative to root and writes the output relative to root, so the
+   result is always src/.prerender/prerender.js from the repo root. */
+const entryPath = path.join(ROOT, "src", ".prerender", "prerender.js");
 if (!fs.existsSync(entryPath)) {
-  console.error("[prerender] .prerender/prerender.js is missing — run the SSR build first.");
+  console.error("[prerender] src/.prerender/prerender.js is missing — run the SSR build first.");
   process.exit(1);
 }
 

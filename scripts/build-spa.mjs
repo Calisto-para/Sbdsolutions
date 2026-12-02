@@ -45,6 +45,16 @@ for (const page of LEGACY_PAGES) {
 }
 fs.cpSync(path.join(DIST, "assets"), path.join(PUBLIC_DIST, "assets"), { recursive: true });
 
+/* Copy the brand artwork into dist/ so the Node server can serve it from
+   /brand/*. The server's express.static(WEB_ROOT) uses dist/ as WEB_ROOT,
+   and the React app references /brand/sbd-solutions-logo.png et al. */
+const BRAND_SRC = path.join(ROOT, "public", "brand");
+const BRAND_DEST = path.join(PUBLIC_DIST, "brand");
+if (fs.existsSync(BRAND_SRC)) {
+  fs.rmSync(BRAND_DEST, { recursive: true, force: true });
+  fs.cpSync(BRAND_SRC, BRAND_DEST, { recursive: true });
+}
+
 /* Mirror to the repository root for hosts that publish it without a build. */
 const published = ["index.html", ...fs.readdirSync(DIST).filter((file) => file.endsWith(".html"))];
 fs.rmSync(path.join(ROOT, "assets"), { recursive: true, force: true });

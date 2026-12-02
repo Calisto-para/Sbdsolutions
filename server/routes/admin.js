@@ -10,6 +10,8 @@ import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
 import { activatePayment, paymentView } from "../payments.js";
+import { subscriptionEntitlement } from "../plans.js";
+import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 
 /* Operator area. Every route is admin-only and answers 404 to anyone else, so
@@ -943,7 +945,9 @@ router.get("/usage", async (req, res, next) => {
         const creditLimit = row.credit_limit == null ? null : Number(row.credit_limit);
         const spendingUsed = Number(row.spending_used || 0);
         const spendingCap = row.underlying_cost == null ? null : Number(row.underlying_cost);
-        const creditPercent = creditLimit ? Math.min(100, Math.round((creditsUsed / creditLimit) * 100)) : null;
+        /* Negative credits_used is unused credit carried forward by an upgrade,
+           never a debt, so the percentage starts at zero. */
+        const creditPercent = creditLimit ? Math.max(0, Math.min(100, Math.round((creditsUsed / creditLimit) * 100))) : null;
         const spendPercent = spendingCap ? Math.min(100, Math.round((spendingUsed / spendingCap) * 100)) : null;
         const atLimit = (creditLimit != null && creditsUsed >= creditLimit) ||
           (spendingCap != null && spendingUsed >= spendingCap);
@@ -1291,7 +1295,16 @@ router.get("/subscriptions", async (req, res, next) => {
       `select s.*, u.full_name, u.email, u.business_name, p.name as plan_name, p.price, p.currency,
               p.credit_limit, p.message_limit, p.staff_limit,
               (select count(*)::int from staff_members sm
-                where sm.owner_id = s.user_id and sm.status in ('invited', 'active')) as staff_used
+                where sm.owner_id = s.user_id and sm.status in ('invited', 'active')) as staff_used,
+              /* A verified, unrefunded plan payment is the only thing that may
+                 make an administrator's "Active" selection paid rather than a
+                 complimentary activation. */
+              (select count(*)::int from payments pay
+                where pay.user_id = s.user_id and pay.status = 'paid'
+                  and pay.kind <> 'credits') as verified_payments,
+              (select max(pay.verified_at) from payments pay
+                where pay.user_id = s.user_id and pay.status = 'paid'
+                  and pay.kind <> 'credits') as last_verified_payment_at
          from subscriptions s
          join users u on u.id = s.user_id
          left join plans p on p.id = s.plan_id
@@ -1301,8 +1314,18 @@ router.get("/subscriptions", async (req, res, next) => {
         limit 200`,
       [status, q]
     );
+    const withAccess = await Promise.all(
+      rows.map(async (row) => {
+        const entitlement = await subscriptionEntitlement(row.user_id, "website_ai");
+        return {
+          row,
+          aiAccess: entitlement.ok === true,
+          accessReason: entitlement.ok === true ? "" : entitlement.code || "SUBSCRIPTION_INACTIVE",
+        };
+      })
+    );
     res.json({
-      subscriptions: rows.map((row) => ({
+      subscriptions: withAccess.map(({ row, aiAccess, accessReason }) => ({
         userId: row.user_id,
         customer: { name: row.full_name, email: row.email, businessName: row.business_name },
         planId: row.plan_id,
@@ -1319,6 +1342,11 @@ router.get("/subscriptions", async (req, res, next) => {
         staffAllowance: row.staff_allowance ?? null,
         staffLimit: row.staff_limit == null ? null : Number(row.staff_limit),
         staffUsed: Number(row.staff_used || 0),
+        blockedServices: Array.isArray(row.blocked_services) ? row.blocked_services : [],
+        verifiedPayments: Number(row.verified_payments || 0),
+        lastVerifiedPaymentAt: row.last_verified_payment_at || null,
+        aiAccess,
+        accessReason,
       })),
       plans: (await query("select id, name, price, currency, custom, staff_limit from plans order by sort_order asc")).map((row) => ({
         id: row.id,
@@ -1417,15 +1445,58 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
         /* Enterprise staff allowance is agreed per account; no number is
            invented by the platform. null clears it. */
         staffAllowance: z.coerce.number().int().min(0).max(1000).nullable().optional(),
+        /* Required when "Active" is granted without a verified payment, so a
+           complimentary or manual activation is attributable. */
+        reason: z.string().trim().max(300).optional().default(""),
+        service: z.enum(["website_ai", "whatsapp_ai"]).optional().default("website_ai"),
       })
       .refine((data) => data.status || data.planId || data.staffAllowance !== undefined, {
         message: "Choose a status, a plan or a staff allowance.",
       })
       .parse(req.body || {});
 
-    if (body.planId) {
-      const plan = await one("select id from plans where id = $1", [body.planId]);
-      if (!plan) return res.status(400).json({ error: "That plan does not exist." });
+    const userId = z.string().uuid().parse(req.params.userId);
+    const existing = await one("select * from subscriptions where user_id = $1", [userId]);
+    if (!existing) return res.status(404).json({ error: "Subscription not found." });
+
+    const nextPlanId = body.planId || existing.plan_id;
+    const plan = await one("select * from plans where id = $1", [nextPlanId]);
+    if (!plan) return res.status(400).json({ error: "That plan does not exist." });
+
+    /* An administrator may only make an account paid when the money is on
+       record, or when they explicitly grant it (complimentary, trial, manual)
+       with a stated reason. A dropdown change alone must never turn an unpaid
+       or unverified invoice into a paid subscription. */
+    let periodExtended = false;
+    let activationBasis = "";
+    let nextPeriodEnd = existing.current_period_end;
+    if (body.status === "active") {
+      const verified = await one(
+        `select id, reference, verified_at
+           from payments
+          where user_id = $1 and status = 'paid' and kind <> 'credits'
+          order by verified_at desc nulls last
+          limit 1`,
+        [userId]
+      );
+      if (!verified && !body.reason) {
+        return res.status(400).json({
+          error:
+            "This account has no verified plan payment. To activate it anyway, record a reason (for example a complimentary month or a bank transfer verified outside the platform).",
+          code: "ACTIVATION_REASON_REQUIRED",
+        });
+      }
+      activationBasis = verified
+        ? `verified payment ${verified.reference || verified.id}`
+        : `manual activation: ${body.reason}`;
+
+      /* Reactivating a lapsed period opens a fresh paid period. An account
+         that is already inside its period keeps the same end date, so a
+         repeated activation cannot add free time or duplicate credits. */
+      if (new Date(existing.current_period_end) <= new Date()) {
+        nextPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        periodExtended = true;
+      }
     }
 
     const updated = await one(
@@ -1433,24 +1504,67 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
           set status = coalesce($2, status),
               plan_id = coalesce($3, plan_id),
               staff_allowance = case when $4::boolean then $5::integer else staff_allowance end,
+              current_period_end = case when $6::boolean then $7::timestamptz else current_period_end end,
+              cancel_at_period_end = case when $2::text = 'active' then false else cancel_at_period_end end,
               updated_at = now()
         where user_id = $1
         returning *`,
       [
-        req.params.userId,
+        userId,
         body.status || null,
         body.planId || null,
         body.staffAllowance !== undefined,
         body.staffAllowance ?? null,
+        periodExtended,
+        nextPeriodEnd,
       ]
     );
-    if (!updated) return res.status(404).json({ error: "Subscription not found." });
+
+    /* Selecting Active restores the service the administrator is activating.
+       The other service keeps its own independent state. */
+    if (body.status === "active") {
+      await unblockService(userId, body.service);
+    }
+
+    const access = await subscriptionEntitlement(userId, "website_ai");
+    const until = new Date(updated.current_period_end).toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    const accessState = access.ok
+      ? `Website AI access is enabled until ${until}.`
+      : `Website AI access is blocked (${access.code}).`;
+
+    let message;
+    if (body.status === "active") {
+      message = periodExtended
+        ? `Activated — status active, new 30-day period ending ${until} (${activationBasis}). ${accessState}`
+        : `Status active — the existing paid period ending ${until} is unchanged (${activationBasis}). ${accessState}`;
+    } else if (body.status) {
+      message = `Status changed from ${existing.status} to ${updated.status}. ${accessState} The record, payments and credits are unchanged.`;
+    } else if (body.planId) {
+      message = `Plan changed to ${plan.name}. ${accessState} Used and purchased credits are unchanged.`;
+    } else {
+      message = `Staff allowance updated. ${accessState}`;
+    }
 
     await logAudit({
       actorId: req.user.id,
       action: "subscription.update",
-      target: req.params.userId,
-      meta: { status: updated.status, planId: updated.plan_id, staffAllowance: updated.staff_allowance ?? null },
+      target: userId,
+      meta: {
+        previousStatus: existing.status,
+        status: updated.status,
+        previousPlanId: existing.plan_id,
+        planId: updated.plan_id,
+        previousPeriodEnd: existing.current_period_end,
+        currentPeriodEnd: updated.current_period_end,
+        staffAllowance: updated.staff_allowance ?? null,
+        reason: body.reason || "",
+        activationBasis: activationBasis || null,
+        aiAccess: access.ok === true,
+      },
     });
 
     res.json({
@@ -1460,8 +1574,11 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
         planId: updated.plan_id,
         status: updated.status,
         currentPeriodEnd: updated.current_period_end,
+        blockedServices: Array.isArray(updated.blocked_services) ? updated.blocked_services : [],
+        aiAccess: access.ok === true,
       },
-      message: "Subscription updated.",
+      previousStatus: existing.status,
+      message,
     });
   } catch (error) {
     if (error?.name === "ZodError") {

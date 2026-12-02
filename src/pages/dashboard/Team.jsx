@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 
 /* Business owner's support team.
@@ -22,6 +22,162 @@ const WHEN = (value) =>
 const STATUS_LABEL = { active: "Active", invited: "Invited", inactive: "Inactive" };
 
 const emptyInvite = { email: "", fullName: "", role: "agent", permissions: {} };
+
+const ROLE_OPTIONS = [
+  { value: "agent", label: "Agent", note: "Assigned and waiting conversations" },
+  { value: "manager", label: "Manager", note: "Whole queue, assignments, team" },
+];
+
+/* A dashboard-styled role picker.
+
+   The native <select> looked like a raw browser control inside the staff table
+   and its option list was painted by the OS, so it could not be styled or kept
+   above the table. This renders the trigger as a normal dashboard control and
+   the menu in a fixed layer, so the table's horizontal scroll container cannot
+   clip it. Keyboard: Enter/Space/ArrowDown open, arrows move, Enter chooses,
+   Escape closes and returns focus. */
+function RoleSelect({ member, disabled, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [pos, setPos] = useState({ top: 0, left: 0, width: 168 });
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  const place = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.max(168, Math.round(rect.width));
+    const height = ROLE_OPTIONS.length * 48 + 12;
+    const roomBelow = window.innerHeight - rect.bottom;
+    const top = roomBelow < height + 12 && rect.top > height + 12
+      ? rect.top - height - 6
+      : rect.bottom + 6;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    setPos({ top, left, width });
+  };
+
+  const openMenu = () => {
+    const current = ROLE_OPTIONS.findIndex((option) => option.value === member.role);
+    setActive(current < 0 ? 0 : current);
+    place();
+    setOpen(true);
+  };
+
+  const close = (focus = false) => {
+    setOpen(false);
+    if (focus) triggerRef.current?.focus();
+  };
+
+  const choose = (value) => {
+    close(true);
+    if (value !== member.role) onSelect(value);
+  };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (event) => {
+      if (menuRef.current?.contains(event.target) || triggerRef.current?.contains(event.target)) return;
+      close();
+    };
+    const onScroll = () => close();
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onScroll);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
+  const onTriggerKey = (event) => {
+    if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      if (!open) openMenu();
+      else close(true);
+    }
+  };
+
+  const onMenuKey = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActive((current) => (current + step + ROLE_OPTIONS.length) % ROLE_OPTIONS.length);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      choose(ROLE_OPTIONS[active].value);
+    } else if (event.key === "Tab") {
+      close();
+    }
+  };
+
+  const selected = ROLE_OPTIONS.find((option) => option.value === member.role) || ROLE_OPTIONS[0];
+
+  return (
+    <div className="staff-role">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`staff-role-trigger${open ? " is-open" : ""}`}
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Role for ${member.fullName || member.email}: ${selected.label}`}
+        onClick={() => (open ? close() : openMenu())}
+        onKeyDown={onTriggerKey}
+      >
+        <span className={`staff-role-dot staff-role-dot--${selected.value}`} aria-hidden="true" />
+        <span className="staff-role-label">{selected.label}</span>
+        <svg className="staff-role-caret" viewBox="0 0 12 8" aria-hidden="true">
+          <path d="M1 1.5 6 6.5 11 1.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open ? (
+        <div
+          ref={menuRef}
+          className="staff-role-menu"
+          role="listbox"
+          aria-label={`Choose a role for ${member.fullName || member.email}`}
+          tabIndex={-1}
+          style={{ top: pos.top, left: pos.left, width: pos.width }}
+          onKeyDown={onMenuKey}
+          autoFocus
+        >
+          {ROLE_OPTIONS.map((option, index) => (
+            <button
+              key={option.value}
+              type="button"
+              role="option"
+              aria-selected={option.value === member.role}
+              className={`staff-role-option${option.value === member.role ? " is-selected" : ""}${index === active ? " is-active" : ""}`}
+              onMouseEnter={() => setActive(index)}
+              onClick={() => choose(option.value)}
+            >
+              <span className={`staff-role-dot staff-role-dot--${option.value}`} aria-hidden="true" />
+              <span>
+                <strong>{option.label}</strong>
+                <small>{option.note}</small>
+              </span>
+              {option.value === member.role ? (
+                <svg className="staff-role-check" viewBox="0 0 14 12" aria-hidden="true">
+                  <path d="M1 6.5 5 10.5 13 1.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export default function Team() {
   const [data, setData] = useState(null);
@@ -291,16 +447,11 @@ export default function Team() {
                       {/* The role can be corrected before the invitation is
                           accepted as well as after: the server re-checks the
                           owner, the seat and the role's permissions. */}
-                      <select
-                        className="staff-role-select"
-                        value={member.role}
+                      <RoleSelect
+                        member={member}
                         disabled={busy === member.id}
-                        aria-label={`Role for ${member.fullName || member.email}`}
-                        onChange={(event) => patchMember(member.id, { role: event.target.value })}
-                      >
-                        <option value="agent">Agent</option>
-                        <option value="manager">Manager</option>
-                      </select>
+                        onSelect={(role) => patchMember(member.id, { role })}
+                      />
                     </td>
                     <td>
                       <span className={`admin-pill${member.status === "active" ? "" : " admin-pill--muted"}`}>

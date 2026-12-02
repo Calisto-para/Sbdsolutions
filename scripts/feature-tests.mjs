@@ -660,9 +660,11 @@ try {
   });
   assert(adminLogin.body.user?.role === "admin", "the allowlisted operator must be an admin");
   for (const user of [userA, userB]) {
+    /* Activation without an invoice is an operator-recorded grant, which the
+       server requires to carry a reason (see round3-verification.mjs). */
     const activated = await admin.request(`/api/admin/subscriptions/${user.id}`, {
       method: "PATCH",
-      body: JSON.stringify({ status: "active" }),
+      body: JSON.stringify({ status: "active", reason: "test fixture: paid subscription set up by operations" }),
     });
     assert(activated.status === 200, `subscription activation failed: ${JSON.stringify(activated.body)}`);
   }

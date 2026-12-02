@@ -5,7 +5,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const DIST = path.resolve("dist");
+const DIST = path.resolve("src/dist");
+const PUBLIC_DIST = path.resolve("dist");
 const ROOT = process.cwd();
 
 const LEGACY_PAGES = [
@@ -24,18 +25,25 @@ const LEGACY_PAGES = [
   "dashboard",
 ];
 
-const source = path.join(DIST, "src/index.html");
+const source = path.join(DIST, "index.html");
 if (!fs.existsSync(source)) {
-  console.error("dist/src/index.html is missing — did the Vite build run?");
+  console.error("src/dist/index.html is missing — did the Vite build run?");
   process.exit(1);
 }
 
 const shell = fs.readFileSync(source, "utf8");
-fs.writeFileSync(path.join(DIST, "index.html"), shell);
 for (const page of LEGACY_PAGES) {
   fs.writeFileSync(path.join(DIST, `${page}.html`), shell);
 }
-fs.rmSync(path.join(DIST, "src"), { recursive: true, force: true });
+
+// Also copy to the public dist/ folder (used by the server)
+fs.rmSync(PUBLIC_DIST, { recursive: true, force: true });
+fs.mkdirSync(PUBLIC_DIST, { recursive: true });
+fs.writeFileSync(path.join(PUBLIC_DIST, "index.html"), shell);
+for (const page of LEGACY_PAGES) {
+  fs.writeFileSync(path.join(PUBLIC_DIST, `${page}.html`), shell);
+}
+fs.cpSync(path.join(DIST, "assets"), path.join(PUBLIC_DIST, "assets"), { recursive: true });
 
 /* Mirror to the repository root for hosts that publish it without a build. */
 const published = ["index.html", ...fs.readdirSync(DIST).filter((file) => file.endsWith(".html"))];
@@ -54,4 +62,4 @@ for (const file of ["sbd-solutions-icon.png", "sbd-ai-solutions-icon.png"]) {
   }
 }
 
-console.log(`published SPA shell + ${LEGACY_PAGES.length} legacy aliases to dist/ and the repo root`);
+console.log(`published SPA shell + ${LEGACY_PAGES.length} legacy aliases to src/dist/ and the repo root`);

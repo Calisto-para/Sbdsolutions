@@ -211,7 +211,7 @@ async function main() {
   check("T1: admin is admin role", adminLogin.body.user?.role === "admin", JSON.stringify(adminLogin.body.user?.role));
   const activated = await admin.request(`/api/admin/subscriptions/${userId}`, {
     method: "PATCH",
-    body: JSON.stringify({ status: "active" }),
+    body: JSON.stringify({ status: "active", reason: "test fixture: paid subscription set up by operations" }),
   });
   check("T1: paid subscription activated", activated.status === 200, JSON.stringify(activated.body).slice(0, 100));
 

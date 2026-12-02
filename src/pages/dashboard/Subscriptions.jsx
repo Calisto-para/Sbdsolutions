@@ -184,8 +184,11 @@ export default function Subscriptions() {
   );
   const creditLimit = data.usage.creditLimit;
   const creditsUsed = data.usage.creditsUsed;
+  /* A negative creditsUsed is unused plan credit carried forward from an
+     upgrade, not a debt: it means the customer has more available, so the bar
+     starts at zero instead of showing a negative percentage. */
   const creditPercent = creditLimit && creditLimit > 0
-    ? Math.min(100, Math.round((creditsUsed / creditLimit) * 100))
+    ? Math.max(0, Math.min(100, Math.round((creditsUsed / creditLimit) * 100)))
     : 0;
   const bank = data.paymentConfig?.bank;
   const online = data.paymentConfig?.online;
@@ -311,7 +314,9 @@ export default function Subscriptions() {
               <strong>
                 {data.usage.creditLimit == null
                   ? "Custom"
-                  : `${data.usage.creditsUsed.toLocaleString("en-GB")} / ${data.usage.creditLimit.toLocaleString("en-GB")}`}
+                  : creditsUsed < 0
+                    ? `${Math.abs(creditsUsed).toLocaleString("en-GB", { maximumFractionDigits: 3 })} carried forward + ${data.usage.creditLimit.toLocaleString("en-GB")} allowance`
+                    : `${creditsUsed.toLocaleString("en-GB")} / ${data.usage.creditLimit.toLocaleString("en-GB")}`}
               </strong>
             </div>
             <div className="usage-bar">

@@ -4,6 +4,7 @@ import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
 import { createNotification } from "./notify.js";
 import { recordCreditTransaction } from "./plans.js";
+import { unblockService } from "./cancellation.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
    and the subscription moves only when that invoice is verified — instantly by
@@ -806,6 +807,15 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
         }
       }
     }
+  }
+
+  /* A verified plan payment restores the Website AI service itself, not just
+     the subscription status. Without this, a customer who cancelled
+     immediately and then paid to come back stayed blocked and the AI never
+     answered even though the plan showed active. Credit-pack purchases do not
+     change service access. */
+  if (kind !== "credits") {
+    await unblockService(payment.user_id, "website_ai");
   }
 
   const planRow = await one("select underlying_cost from plans where id = $1", [

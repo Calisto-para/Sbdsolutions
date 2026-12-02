@@ -203,7 +203,7 @@ async function main() {
   });
   const activated = await operator.request(`/api/admin/subscriptions/${login.body.user.id}`, {
     method: "PATCH",
-    body: JSON.stringify({ status: "active" }),
+    body: JSON.stringify({ status: "active", reason: "test fixture: paid subscription set up by operations" }),
   });
   check("T1: verified subscription activated", activated.status === 200, JSON.stringify(activated.body).slice(0, 100));
 

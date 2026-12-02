@@ -3,6 +3,8 @@ import { api } from "../../lib/api";
 
 const when = (value) => (value ? new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium" }) : "—");
 
+const STATUS_LABEL = { active: "Active", past_due: "Past due", expired: "Expired", canceled: "Cancelled" };
+
 function CancelModal({ row, onCancel, onClose }) {
   const [mode, setMode] = useState("end_of_period");
   const [busy, setBusy] = useState(false);
@@ -95,6 +97,69 @@ function CancelModal({ row, onCancel, onClose }) {
   );
 }
 
+/* Activating an account with no verified payment is an explicit grant, so the
+   administrator records why. The server refuses the change without it. */
+function ActivationModal({ row, onDone, onClose }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (reason.trim().length < 6) {
+      setError("Give a short reason (at least 6 characters) for this manual activation.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api(`/admin/subscriptions/${row.userId}`, {
+        method: "PATCH",
+        body: { status: "active", reason: reason.trim() },
+      });
+      onDone(data.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Activate without a verified payment</h3>
+          <button type="button" className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <p className="modal-customer">{row.customer.name} — {row.customer.email}</p>
+          <div className="form-alert form-alert--warning">
+            This account has no verified plan payment on record. Activating it grants Website AI access without
+            payment, so the reason is stored with your administrator account in the audit log.
+          </div>
+          <label className="field">
+            <span>Reason for activation</span>
+            <textarea
+              rows={3}
+              maxLength={300}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="e.g. Complimentary month agreed with the customer on 2 Dec; bank transfer verified manually."
+            />
+          </label>
+          {error ? <div className="form-alert form-alert--error">{error}</div> : null}
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn--outline" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn--primary" onClick={submit} disabled={busy}>
+            {busy ? "Activating…" : "Activate and record reason"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminSubscriptions() {
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
@@ -104,6 +169,7 @@ export default function AdminSubscriptions() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   const [cancelModal, setCancelModal] = useState(null);
+  const [activationModal, setActivationModal] = useState(null);
 
   const load = async () => {
     try {
@@ -128,11 +194,26 @@ export default function AdminSubscriptions() {
       const data = await api(`/admin/subscriptions/${row.userId}`, { method: "PATCH", body: patch });
       setNotice(`${row.customer.name}: ${data.message || "updated"}`);
       await load();
+      return true;
     } catch (err) {
       setError(err.message);
+      return false;
     } finally {
       setBusy("");
     }
+  };
+
+  const changeStatus = (row, nextStatus) => {
+    if (nextStatus === "active" && !row.verifiedPayments) {
+      setError("");
+      setNotice("");
+      setActivationModal(row);
+      return;
+    }
+    change(row, {
+      status: nextStatus,
+      reason: nextStatus === "active" ? "Verified payment on file" : "",
+    });
   };
 
   const openCancelModal = (row) => {
@@ -158,13 +239,13 @@ export default function AdminSubscriptions() {
             <h2>Subscriptions</h2>
             <p>
               Live subscription records. Changing a plan or status here updates the customer’s account immediately and
-              is written to the audit log.
+              is written to the audit log. “AI access” is the effective state the customer actually has right now.
             </p>
           </div>
           <div className="admin-filters">
             <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
               {["", "active", "canceled", "past_due", "expired"].map((value) => (
-                <option key={value || "all"} value={value}>{value ? value : "All statuses"}</option>
+                <option key={value || "all"} value={value}>{value ? STATUS_LABEL[value] || value : "All statuses"}</option>
               ))}
             </select>
             <input
@@ -179,7 +260,7 @@ export default function AdminSubscriptions() {
         </div>
 
         {error ? <div className="form-alert form-alert--error">{error}</div> : null}
-        {notice ? <div className="form-alert">{notice}</div> : null}
+        {notice ? <div className="form-alert form-alert--ok">{notice}</div> : null}
 
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -189,6 +270,7 @@ export default function AdminSubscriptions() {
                 <th>Plan</th>
                 <th>Price</th>
                 <th>Status</th>
+                <th>AI access</th>
                 <th>Renews / ends</th>
                 <th>Credits</th>
                 <th>Change</th>
@@ -196,7 +278,7 @@ export default function AdminSubscriptions() {
             </thead>
             <tbody>
               {rows.length === 0 ? (
-                <tr><td colSpan={7}>No subscriptions match this filter.</td></tr>
+                <tr><td colSpan={8}>No subscriptions match this filter.</td></tr>
               ) : rows.map((row) => (
                 <tr key={row.userId}>
                   <td>
@@ -205,12 +287,60 @@ export default function AdminSubscriptions() {
                   </td>
                   <td>{row.planName}</td>
                   <td>{row.currency} {row.price.toFixed(2)}</td>
-                  <td><span className={`ticket-status ticket-status--${row.status === "active" ? "open" : row.status === "resolved" ? "resolved" : "pending"}`}>{row.status}</span></td>
+                  <td>
+                    <select
+                      className="admin-status-select"
+                      value={row.status}
+                      disabled={busy === row.userId}
+                      onChange={(event) => changeStatus(row, event.target.value)}
+                      aria-label={`Status for ${row.customer.name}`}
+                    >
+                      {["active", "past_due", "expired"].map((value) => (
+                        <option key={value} value={value}>{STATUS_LABEL[value]}</option>
+                      ))}
+                      {row.status === "canceled" ? <option value="canceled">Cancelled</option> : null}
+                    </select>
+                  </td>
+                  <td>
+                    <span className={`admin-pill${row.aiAccess ? "" : " admin-pill--muted"}`}>
+                      {row.aiAccess ? "Enabled" : "Blocked"}
+                    </span>
+                    {row.aiAccess ? null : (
+                      <small className="ticket-meta">
+                        {row.status === "canceled"
+                          ? "Cancelled — no current paid period"
+                          : row.status === "past_due"
+                            ? "Past due"
+                            : row.status === "expired"
+                              ? "Expired"
+                              : "No active paid period"}
+                      </small>
+                    )}
+                  </td>
                   <td>{when(row.currentPeriodEnd)}</td>
-                  <td>{row.creditsUsed.toLocaleString()}{row.creditLimit ? ` / ${row.creditLimit.toLocaleString()}` : ""}</td>
+                  <td>
+                    {row.creditsUsed < 0 ? (
+                      <>
+                        <span title={`${Math.abs(row.creditsUsed).toLocaleString()} unused credits carried forward from a plan upgrade`}>
+                          +{Math.abs(row.creditsUsed).toLocaleString(undefined, { maximumFractionDigits: 3 })} carried over
+                        </span>
+                        <small className="ticket-meta">
+                          {row.creditLimit ? `${row.creditLimit.toLocaleString()} plan allowance` : "No plan allowance"}
+                        </small>
+                      </>
+                    ) : (
+                      <>
+                        {row.creditsUsed.toLocaleString(undefined, { maximumFractionDigits: 3 })}
+                        {row.creditLimit ? ` / ${row.creditLimit.toLocaleString()}` : ""}
+                        <small className="ticket-meta">used / allowance</small>
+                      </>
+                    )}
+                  </td>
                   <td>
                     <div className="admin-filters">
-                      {row.status === "active" ? (
+                      {row.status === "canceled" ? (
+                        <span className="ticket-meta">Cancelled — see customer records</span>
+                      ) : (
                         <button
                           type="button"
                           className="btn btn--outline btn--sm btn--danger"
@@ -219,17 +349,6 @@ export default function AdminSubscriptions() {
                         >
                           Cancel
                         </button>
-                      ) : (
-                        <select
-                          value={row.status}
-                          disabled={busy === row.userId}
-                          onChange={(event) => change(row, { status: event.target.value })}
-                          aria-label={`Status for ${row.customer.name}`}
-                        >
-                          {["active", "past_due", "expired"].map((value) => (
-                            <option key={value} value={value}>{value}</option>
-                          ))}
-                        </select>
                       )}
                       <select
                         value={row.planId}
@@ -249,8 +368,9 @@ export default function AdminSubscriptions() {
           </table>
         </div>
         <p className="ticket-meta">
-          Cancel-at-period-end and renewal dates are preserved; changing a plan does not reset the customer's used
-          credits or billing period.
+          “Active” needs a verified plan payment on record, or a recorded reason for a complimentary/manual activation.
+          “Past due” and “Expired” block AI immediately. Cancel-at-period-end and renewal dates are preserved; changing a
+          plan does not reset the customer's used or purchased credits.
         </p>
 
       {cancelModal && (
@@ -258,6 +378,17 @@ export default function AdminSubscriptions() {
           row={cancelModal}
           onCancel={handleCancelComplete}
           onClose={closeCancelModal}
+        />
+      )}
+      {activationModal && (
+        <ActivationModal
+          row={activationModal}
+          onDone={async (message) => {
+            setActivationModal(null);
+            setNotice(`${activationModal.customer.name}: ${message}`);
+            await load();
+          }}
+          onClose={() => setActivationModal(null)}
         />
       )}
       </section>

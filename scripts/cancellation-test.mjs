@@ -1,12 +1,24 @@
-/* Quick test for cancellation/reactivation functionality */
-import { query, one, closeDb } from "../server/db.js";
-import { cancelService, cancelServiceImmediately, reactivateService, isServiceBlocked, blockedServices, isAiServiceAvailable, SERVICE_WEBSITE_AI, SERVICE_WHATSAPP_AI } from "../server/cancellation.js";
-import { currentPlan } from "../server/plans.js";
-
+/* Quick test for cancellation/reactivation functionality.
+   The database directory must be set BEFORE db.js is imported: it reads
+   PGLITE_DIR when the module loads, so a static import silently used the
+   default directory and failed whenever another process held it. */
 const PGLITE_DIR = `/tmp/sbd-cancel-test-${Date.now()}`;
 process.env.PGLITE_DIR = PGLITE_DIR;
 process.env.PORT = "3116";
 process.env.NODE_ENV = "development";
+
+const { query, one, closeDb } = await import("../server/db.js");
+const {
+  cancelService,
+  cancelServiceImmediately,
+  reactivateService,
+  isServiceBlocked,
+  blockedServices,
+  isAiServiceAvailable,
+  SERVICE_WEBSITE_AI,
+  SERVICE_WHATSAPP_AI,
+} = await import("../server/cancellation.js");
+const { currentPlan } = await import("../server/plans.js");
 
 const fs = await import("node:fs");
 const schema = fs.readFileSync("server/schema.sql", "utf8");

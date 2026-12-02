@@ -25,9 +25,16 @@ export default defineConfig({
       input: "src/index.html",
     },
   },
+  root: "src",
   server: {
     host: "0.0.0.0",
-    port: 3001,
+    port: 3000,
+    allowedHosts: [
+      "localhost",
+      "127.0.0.1",
+      "pv-d05e85730fa1-a37l-46521624-1f0e-4cb5-8215-c7ba4cb00268.freebuff.site",
+      "rtipdfe8sw-3000.agent37.app",
+    ],
     proxy: {
       "/api": {
         target: process.env.API_PROXY_TARGET || "http://localhost:3002",

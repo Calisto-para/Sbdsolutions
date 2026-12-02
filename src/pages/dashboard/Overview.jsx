@@ -27,7 +27,10 @@ export default function Overview({ onNavigate }) {
   ];
 
   const agentPercent = percent(limits.used ?? data.stats.assistants, limits.limit ?? 1);
-  const creditPercent = limits.creditLimit ? Math.min(100, Math.round((limits.creditsUsed / limits.creditLimit) * 100)) : 0;
+  /* Negative usage is credit carried forward from an upgrade, never a debt. */
+  const creditPercent = limits.creditLimit
+    ? Math.max(0, Math.min(100, Math.round((limits.creditsUsed / limits.creditLimit) * 100)))
+    : 0;
   const atAgentLimit = limits.canCreate === false;
   const creditsExhausted = Boolean(limits.creditsExhausted);
   const creditsLow = !creditsExhausted && creditPercent >= 80;
@@ -153,7 +156,9 @@ export default function Overview({ onNavigate }) {
               <div className="usage-head">
                 <span>SBD AI credits this month</span>
                 <strong>
-                  {formatCredits(limits.creditsUsed)} / {formatCredits(limits.creditLimit)}
+                  {Number(limits.creditsUsed) < 0
+                    ? `${formatCredits(Math.abs(limits.creditsUsed))} carried forward + ${formatCredits(limits.creditLimit)} allowance`
+                    : `${formatCredits(limits.creditsUsed)} / ${formatCredits(limits.creditLimit)}`}
                 </strong>
               </div>
               <div className={`usage-bar${creditsExhausted || creditsLow ? " usage-bar--low" : ""}`}>

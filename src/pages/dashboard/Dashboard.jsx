@@ -187,7 +187,7 @@ export default function Dashboard() {
 
         <div className="dash-body">
           {tab === "overview" ? <Overview onNavigate={go} /> : null}
-          {tab === "knowledge" || tab === "business" ? <KnowledgeBase /> : null}
+          {tab === "knowledge" || tab === "business" ? <KnowledgeBase onNavigate={go} /> : null}
           {tab === "assistants" ? <Assistants onOpen={(id) => go({ tab: "assistant", id })} /> : null}
           {tab === "assistant" && assistantId ? (
             <AssistantWorkspace assistantId={assistantId} onBack={() => go({ tab: "assistants" })} onNavigate={go} />

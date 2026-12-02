@@ -226,9 +226,14 @@ router.patch("/:id", async (req, res, next) => {
     }
 
     const role = body.role || existing.role;
+    /* A role change starts from the new role's own permissions. Keeping the
+       old row's permissions meant a Manager downgraded to Agent retained the
+       whole-queue and assignment powers. An explicit permissions object still
+       wins, because the owner may deliberately grant one extra capability. */
+    const roleChanged = Boolean(body.role && body.role !== existing.role);
     const permissions = body.permissions
       ? sanitizePermissions(role, body.permissions)
-      : sanitizePermissions(role, existing.permissions);
+      : sanitizePermissions(role, roleChanged ? {} : existing.permissions);
 
     const row = await one(
       `update staff_members

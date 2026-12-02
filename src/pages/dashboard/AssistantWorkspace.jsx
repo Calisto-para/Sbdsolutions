@@ -41,7 +41,9 @@ export default function AssistantWorkspace({ assistantId, onBack, onNavigate }) 
   }, [assistantId]);
 
   const blocked = Boolean(plan?.blockedServices?.includes("website_ai"));
-  const aiAllowed = plan ? Boolean(plan.active && !blocked) : true;
+  /* Fail closed while the summary is loading: the server refuses AI without a
+     paid subscription, so the controls must not invite a blocked action. */
+  const aiAllowed = plan ? Boolean(plan.active && !blocked) : false;
 
   async function reactivate() {
     setPlanBusy("reactivate");

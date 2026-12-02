@@ -3,7 +3,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireAuth, requireOwnerAuth } from "../auth.js";
 import { env } from "../env.js";
-import { creditBreakdown, currentPlan, subscriptionSummary } from "../plans.js";
+import { creditBreakdown, currentPlan, subscriptionEntitlement, subscriptionSummary } from "../plans.js";
 import {
   activatePayment,
   checkProviderPayment,
@@ -670,7 +670,34 @@ router.post("/reactivate", requireOwnerAuth, async (req, res, next) => {
       return res.status(400).json({ error: "Enterprise plans use a custom arrangement. Contact us to reactivate." });
     }
 
-    const result = await reactivateService(req.user.id, service, { notify: true });
+    /* Self-service reactivation only re-opens a cancellation the customer made
+       during a period they already paid for. It must never undo an
+       administrative suspension, and it must never invent a new paid period:
+       once the paid period has ended, access comes back through payment.
+       Either way the hired configuration, knowledge and history are kept. */
+    const periodOpen = new Date(subscription.current_period_end) > new Date();
+    if (subscription.status !== "canceled") {
+      return res.status(409).json({
+        error:
+          subscription.status === "active"
+            ? "This subscription is not cancelled, so there is nothing to reactivate."
+            : `This subscription is ${subscription.status === "past_due" ? "past due" : subscription.status}. A new verified payment is required to restore AI access. Your configuration, knowledge base and conversations are preserved.`,
+        code: "PAYMENT_REQUIRED",
+      });
+    }
+    if (!periodOpen) {
+      const ended = new Date(subscription.current_period_end).toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+      return res.status(409).json({
+        error: `Your paid period ended on ${ended}, so AI access cannot simply be switched back on. Choose a plan and complete payment to restore it. Your assistant, configuration, knowledge base and conversations are all preserved.`,
+        code: "PAYMENT_REQUIRED",
+      });
+    }
+
+    await reactivateService(req.user.id, service, { notify: true });
 
     /* Clear cancel_at_period_end if this is the first service being reactivated */
     const blocked = await blockedServices(req.user.id);
@@ -684,10 +711,14 @@ router.post("/reactivate", requireOwnerAuth, async (req, res, next) => {
     }
 
     const summary = await subscriptionSummary(req.user.id);
+    const access = await subscriptionEntitlement(req.user.id, service);
     res.json({
       ...summary,
       blockedServices: await blockedServices(req.user.id),
-      message: `Your ${service === SERVICE_WEBSITE_AI ? "Website AI Assistant" : "WhatsApp AI Automation"} is reactivated. Your existing AI configuration, knowledge base and conversation history are preserved.`,
+      aiAccess: access.ok === true,
+      message: access.ok
+        ? `Your ${service === SERVICE_WEBSITE_AI ? "Website AI Assistant" : "WhatsApp AI Automation"} is reactivated until ${new Date(summary.currentPeriodEnd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}. Your existing AI configuration, knowledge base and conversation history are preserved.`
+        : access.message,
     });
   } catch (error) {
     if (error?.name === "ZodError") {

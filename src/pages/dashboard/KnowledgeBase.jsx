@@ -30,7 +30,7 @@ const TABS = [
   ["test", "Test your AI"],
 ];
 
-export default function KnowledgeBase() {
+export default function KnowledgeBase({ onNavigate }) {
   const [data, setData] = useState(null);
   const [assistants, setAssistants] = useState([]);
   const [tab, setTab] = useState("business");
@@ -127,7 +127,7 @@ export default function KnowledgeBase() {
       ) : null}
 
       {tab === "test" ? (
-        <TestAi assistants={assistants} setError={setError} setNotice={setNotice} />
+        <TestAi assistants={assistants} setError={setError} setNotice={setNotice} onNavigate={onNavigate} />
       ) : null}
 
       {tab === "website" ? <WebsiteSync setError={setError} setNotice={setNotice} /> : null}
@@ -677,11 +677,42 @@ function Documents({ documents, reload, setError, setNotice }) {
   );
 }
 
-function TestAi({ assistants, setError, setNotice }) {
+function TestAi({ assistants, setError, setNotice, onNavigate }) {
   const [assistantId, setAssistantId] = useState(assistants[0]?.id || "");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState(null);
   const [busy, setBusy] = useState(false);
+  /* The server refuses AI without a paid, active subscription. Mirroring that
+     here tells the customer before they type instead of after they send, and
+     offers the way back. Display only — the server still decides. */
+  const [plan, setPlan] = useState(null);
+  const [planBusy, setPlanBusy] = useState(false);
+
+  const loadPlan = () =>
+    api("/subscriptions")
+      .then((data) => setPlan(data))
+      .catch(() => setPlan(null));
+
+  useEffect(() => {
+    loadPlan();
+  }, []);
+
+  const blocked = Boolean(plan?.blockedServices?.includes("website_ai"));
+  const aiAllowed = plan ? Boolean(plan.active && !blocked) : false;
+
+  async function reactivate() {
+    setPlanBusy(true);
+    setError("");
+    try {
+      const next = await api("/subscriptions/reactivate", { method: "POST", body: { service: "website_ai" } });
+      setNotice(next.message);
+      await loadPlan();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPlanBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!assistantId && assistants.length) setAssistantId(assistants[0].id);
@@ -691,7 +722,7 @@ function TestAi({ assistants, setError, setNotice }) {
 
   async function ask(event) {
     event.preventDefault();
-    if (!question.trim()) return;
+    if (!question.trim() || !aiAllowed) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -740,15 +771,49 @@ function TestAi({ assistants, setError, setNotice }) {
         <p className="panel-note">Testing {chosen?.name || "your assistant"} — you are the only person who sees this.</p>
       )}
 
+      {plan && !aiAllowed ? (
+        <div className="form-alert form-alert--warning" role="status">
+          <strong>{blocked ? "Website AI Assistant is cancelled" : "Active subscription required"}</strong>
+          <p style={{ margin: "8px 0 12px", fontSize: "14px" }}>
+            {blocked
+              ? "Testing is paused until you reactivate the service. Your assistant, knowledge base, conversations and credits are preserved."
+              : "Testing the AI needs a verified, paid subscription for the current billing period. Your saved information, conversations and credits are preserved."}
+          </p>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {blocked ? (
+              <button type="button" className="btn btn--primary btn--sm" onClick={reactivate} disabled={planBusy}>
+                {planBusy ? "Reactivating…" : "Reactivate Website AI"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                onClick={() => onNavigate?.({ tab: "subscriptions" })}
+              >
+                Choose a plan
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => onNavigate?.({ tab: "subscriptions" })}
+            >
+              Billing and payments
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <form className="chat-form" onSubmit={ask}>
         <input
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="e.g. How much is the Gold plan and do you deliver to Abuja?"
+          placeholder={aiAllowed ? "e.g. How much is the Gold plan and do you deliver to Abuja?" : "Active subscription required"}
           aria-label="Test question"
           maxLength={600}
+          disabled={!aiAllowed}
         />
-        <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>
+        <button className="btn btn--primary btn--sm" type="submit" disabled={busy || !aiAllowed}>
           {busy ? "Asking…" : "Ask"}
         </button>
       </form>

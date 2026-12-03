@@ -55,6 +55,30 @@ if (fs.existsSync(BRAND_SRC)) {
   fs.cpSync(BRAND_SRC, BRAND_DEST, { recursive: true });
 }
 
+/* Installability and push need the manifest, the service worker and the icons
+   next to the app shell. Vite copies them into src/dist, but this publisher
+   used to copy only the HTML and compiled assets, so a production server
+   answered /manifest.webmanifest and /firebase-messaging-sw.js with the app
+   shell HTML. Copy them explicitly to both published locations. */
+const PWA_FILES = [
+  "manifest.webmanifest",
+  "firebase-messaging-sw.js",
+  "offline.html",
+  "pwa-192.png",
+  "pwa-512.png",
+  "pwa-maskable-512.png",
+  "favicon-32.png",
+  "favicon-64.png",
+  "apple-touch-icon.png",
+  "sbd-solutions-icon.png",
+];
+for (const file of PWA_FILES) {
+  const from = path.join(ROOT, "public", file);
+  if (!fs.existsSync(from)) continue;
+  fs.copyFileSync(from, path.join(PUBLIC_DIST, file));
+  fs.copyFileSync(from, path.join(ROOT, file));
+}
+
 /* Mirror to the repository root for hosts that publish it without a build. */
 const published = ["index.html", ...fs.readdirSync(DIST).filter((file) => file.endsWith(".html"))];
 fs.rmSync(path.join(ROOT, "assets"), { recursive: true, force: true });

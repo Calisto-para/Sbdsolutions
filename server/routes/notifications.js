@@ -11,7 +11,15 @@ import {
   shape,
   unreadCount,
 } from "../notify.js";
-import { pushConfigured, pushPublicConfig, sendPush, verifyCredentials } from "../push.js";
+import {
+  missingPushFields,
+  pushConfigured,
+  pushPublicConfig,
+  sendPush,
+  serviceAccountConfigured,
+  verifyCredentials,
+  webConfigConfigured,
+} from "../push.js";
 import { env } from "../env.js";
 
 /* Notification centre, preferences and phone push registration. All routes are
@@ -222,11 +230,14 @@ router.get("/push/diagnostics", async (req, res, next) => {
          from push_events where user_id = $1 order by created_at desc limit 25`,
       [req.user.id]
     );
-    const credential = pushConfigured()
+    const credential = serviceAccountConfigured()
       ? await verifyCredentials()
       : { ok: false, error: "Firebase service account values are missing on the server." };
     res.json({
       configured: pushConfigured(),
+      serviceAccountConfigured: serviceAccountConfigured(),
+      webConfigConfigured: webConfigConfigured(),
+      missing: missingPushFields(),
       environment: {
         projectId: Boolean(env.firebase.projectId),
         clientEmail: Boolean(env.firebase.clientEmail),

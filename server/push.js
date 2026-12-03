@@ -19,13 +19,38 @@ const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const privateKey = () =>
   String(env.firebase.privateKey || "").replace(/\\n/g, "\n").trim();
 
+/* The server side (service account) can mint tokens and send messages. */
+export const serviceAccountConfigured = () =>
+  Boolean(env.firebase.projectId && env.firebase.clientEmail && privateKey());
+
+/* The browser side needs the public web app values as well as the VAPID key.
+   Reporting "configured" when these are missing used to make the dashboard
+   enable button fail inside getToken with a generic error. */
+export const webConfigConfigured = () =>
+  Boolean(
+    env.firebase.apiKey && env.firebase.appId && env.firebase.senderId
+  );
+
 export const pushConfigured = () =>
   Boolean(
-    env.firebase.projectId &&
-      env.firebase.clientEmail &&
-      privateKey() &&
+    serviceAccountConfigured() &&
+      webConfigConfigured() &&
       env.firebase.vapidKey
   );
+
+/* Field names only — never values. Used by the diagnostics panel so an
+   administrator can see exactly what is missing. */
+export function missingPushFields() {
+  const missing = [];
+  if (!env.firebase.projectId) missing.push("FIREBASE_PROJECT_ID");
+  if (!env.firebase.clientEmail) missing.push("FIREBASE_CLIENT_EMAIL");
+  if (!privateKey()) missing.push("FIREBASE_PRIVATE_KEY");
+  if (!env.firebase.apiKey) missing.push("FIREBASE_API_KEY");
+  if (!env.firebase.appId) missing.push("FIREBASE_APP_ID");
+  if (!env.firebase.senderId) missing.push("FIREBASE_MESSAGING_SENDER_ID");
+  if (!env.firebase.vapidKey) missing.push("FIREBASE_VAPID_KEY");
+  return missing;
+}
 
 /* The browser only ever receives these public values. */
 export function pushPublicConfig() {
@@ -41,6 +66,7 @@ export function pushPublicConfig() {
         }
       : null,
     vapidKey: env.firebase.vapidKey || "",
+    missing: missingPushFields(),
     /* iOS needs the site added to the Home Screen before web push exists. */
     notes: {
       https: "Phone notifications need the site to be served over HTTPS.",
@@ -59,7 +85,9 @@ const base64url = (input) =>
     .replace(/=+$/, "");
 
 async function accessToken() {
-  if (!pushConfigured()) throw new Error("Push notifications are not configured.");
+  if (!serviceAccountConfigured()) {
+    throw new Error("The Firebase service account is not configured.");
+  }
   const now = Math.floor(Date.now() / 1000);
   if (cached.token && cached.expiresAt > now + 60) return cached.token;
 
@@ -122,10 +150,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /* Verify the service account can mint an OAuth token. Used by the diagnostics
    view so "configured: true" is never mistaken for "working". */
 export async function verifyCredentials() {
-  if (!pushConfigured()) {
+  if (!serviceAccountConfigured()) {
     return {
       ok: false,
-      error: "The Firebase service account is incomplete (project id, client email, private key or VAPID key missing).",
+      error: "The Firebase service account is incomplete (project id, client email or private key missing).",
     };
   }
   try {

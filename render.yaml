@@ -43,6 +43,22 @@ services:
         sync: false
       - key: MAIL_FROM
         value: SBD Solutions <sbdiam.solutions@gmail.com>
+      # Firebase Cloud Messaging for installable web push. Values stay in the
+      # Render dashboard; this declares the names the service reads.
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: FIREBASE_API_KEY
+        sync: false
+      - key: FIREBASE_APP_ID
+        sync: false
+      - key: FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: FIREBASE_VAPID_KEY
+        sync: false
       - key: BUILD_VERSION
         value: "2026-11-25-3"
 

@@ -312,6 +312,50 @@ if (fs.existsSync(WEB_ROOT)) {
       },
     })
   );
+  /* PWA assets live in public/. They are copied into dist/ by the build, but
+     serving them as a fallback keeps the manifest, service worker and icons
+     available even if a host only published the app shell. Without this the
+     SPA fallback below answered /firebase-messaging-sw.js with HTML, so the
+     worker could not register and push never reached the browser. */
+  app.use(
+    express.static(path.resolve("public"), {
+      maxAge: env.isProd ? "1h" : 0,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("firebase-messaging-sw.js")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        }
+        if (filePath.endsWith("manifest.webmanifest")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        }
+      },
+    })
+  );
+
+  /* PWA assets live in public/. The build copies them into dist/, but serving
+     them as a fallback keeps the manifest, service worker and icons available
+     even if a host only published the app shell. Without this the SPA fallback
+     below answered /firebase-messaging-sw.js with HTML, so the worker could not
+     register and push never reached the browser. */
+  app.use(
+    express.static(path.resolve("public"), {
+      maxAge: env.isProd ? "1h" : 0,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("firebase-messaging-sw.js")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        }
+        if (filePath.endsWith("manifest.webmanifest")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        }
+      },
+    })
+  );
+
   /* Client-side routing: every non-file path boots the React app. */
   app.use((req, res, next) => {
     if (req.method !== "GET" || req.path.startsWith("/api")) return next();

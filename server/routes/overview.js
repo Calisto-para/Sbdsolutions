@@ -1,7 +1,14 @@
 import express from "express";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
-import { agentUsage, currentPlan, subscriptionIsPaid, usageFor } from "../plans.js";
+import {
+  agentUsage,
+  creditBreakdown,
+  currentPlan,
+  subscriptionIsPaid,
+  totalCreditAllowance,
+  usageFor,
+} from "../plans.js";
 
 const router = express.Router();
 
@@ -50,10 +57,11 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
     ]);
 
     /* The customer-facing credit balance. Only the SBD AI credit figure is
-       exposed — never the internal dollar spending cap. */
-    const creditLimit = planInfo.plan?.custom
-      ? null
-      : Number(planInfo.plan?.credit_limit || 0) || null;
+       exposed — never the internal dollar spending cap. A custom plan states
+       its own allowance, so it must report that allowance and the real
+       remaining balance rather than appearing unlimited. */
+    const creditLimit = totalCreditAllowance(planInfo.plan, planInfo.subscription);
+    const breakdown = creditBreakdown(planInfo.plan, planInfo.subscription);
     const creditsUsed = Number(planInfo.subscription?.credits_used || 0);
 
     res.json({
@@ -65,20 +73,13 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
         creditsUsed,
         creditLimit,
         creditsRemaining:
-          creditLimit == null
-            ? null
-            : Math.max(0, creditLimit + Number(planInfo.subscription?.bonus_credits || 0) - creditsUsed),
+          creditLimit == null ? null : Math.max(0, breakdown.remaining),
         creditRemaining:
-          creditLimit == null
-            ? null
-            : Math.max(0, creditLimit + Number(planInfo.subscription?.bonus_credits || 0) - creditsUsed),
+          creditLimit == null ? null : Math.max(0, breakdown.remaining),
         creditPercent:
           creditLimit == null || creditLimit <= 0
             ? null
-            : Math.min(
-                100,
-                Math.round((creditsUsed / (creditLimit + Number(planInfo.subscription?.bonus_credits || 0))) * 100)
-              ),
+            : Math.min(100, Math.max(0, Math.round((creditsUsed / creditLimit) * 100))),
         creditsExhausted: creditLimit != null && creditsUsed >= creditLimit,
         planActive: subscriptionIsPaid(planInfo.subscription),
         requiresPlan: !subscriptionIsPaid(planInfo.subscription),

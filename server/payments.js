@@ -440,6 +440,19 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
   return { activated: true, payment: activated, message: `Payment received — ${what}.` };
 }
 
+/* Create the paying account's subscription row if it is missing, without
+   disturbing an existing row (one row per user). The verification then updates
+   that row to the purchased plan, so a new account is always associated with
+   the payment it made. */
+async function ensureSubscriptionRow(userId, planId) {
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, $2, 'unpaid', false)
+     on conflict (user_id) do nothing`,
+    [userId, planId]
+  );
+}
+
 /* Applies a verified invoice. Three kinds share this one entry point:
    - plan     : a new plan or a renewal — the period restarts and the plan's
                 monthly allowance is reset (purchased credits are kept)
@@ -573,6 +586,13 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const plan = await one("select * from plans where id = $1", [planId]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
 
+    /* A payment can belong to an account whose subscription row is missing
+       (for example a brand-new registration that has never loaded the
+       dashboard, or a row removed by the one-time unpaid-plan repair). The
+       verification must still provision the subscription for the payer, not
+       silently mark the invoice paid without a plan. */
+    await ensureSubscriptionRow(payment.user_id, plan.id);
+
     // Read the current subscription state to compute the carried-forward balance.
     const before = await one(
       "select credits_used, monthly_credits_used, bonus_credits, plan_id, current_period_end from subscriptions where user_id = $1",
@@ -629,6 +649,12 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
   } else {
     const plan = await one("select * from plans where id = $1", [payment.plan_id]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
+
+    /* The invoice is the authority: whichever account pays, verification
+       creates its missing subscription row first. Newly registered accounts
+       (and accounts whose unpaid row was removed before an operator verified
+       the transfer) must never end up with a paid invoice and no plan. */
+    await ensureSubscriptionRow(payment.user_id, plan.id);
 
     /* Read the current state before the renewal so we can record what expired. */
     const before = await one(

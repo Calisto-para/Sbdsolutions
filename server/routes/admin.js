@@ -1854,7 +1854,9 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
     const body = z.object({
       name: z.string().trim().min(3).max(160),
       description: z.string().trim().max(4000).default(""),
-      price: z.coerce.number().positive().max(1000000),
+      /* Zero is allowed only for an offer the operator explicitly marks
+         zero-cost; the checks below enforce that pairing. */
+      price: z.coerce.number().min(0).max(1000000),
       currency: z.enum(["USD", "NGN"]).default("USD"),
       billingPeriod: z.enum(["one-off", "monthly", "annual"]).default("one-off"),
       credits: z.coerce.number().int().min(0).max(10000000).optional(),

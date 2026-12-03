@@ -16,6 +16,7 @@ const empty = { kind: "service", product: "Website chatbot", title: "", requirem
 
 export default function Requests({ user }) {
   const [rows, setRows] = useState([]);
+  const [activeOffer, setActiveOffer] = useState(null);
   const [form, setForm] = useState({ ...empty, email: user?.email || "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -26,6 +27,7 @@ export default function Requests({ user }) {
     try {
       const data = await api("/custom-requests");
       setRows(data.requests || []);
+      setActiveOffer(data.activeOffer || null);
     } catch (err) {
       setError(err.message);
     }
@@ -126,6 +128,79 @@ export default function Requests({ user }) {
         </form>
       </section>
 
+      {activeOffer ? (
+        <section className="panel">
+          <div className="panel-head panel-head--row">
+            <div>
+              <h2>{activeOffer.name}</h2>
+              <p className="ticket-meta">
+                Custom offer · {activeOffer.status === "active" ? "Active" : activeOffer.status}
+                {activeOffer.description ? ` · ${activeOffer.description}` : ""}
+              </p>
+            </div>
+            <span className="admin-pill">Active</span>
+          </div>
+          <div className="usage-grid">
+            <div className="usage-item">
+              <div className="usage-head">
+                <span>Agreed price</span>
+                <strong>
+                  {activeOffer.currency} {Number(activeOffer.price).toFixed(2)}
+                  {activeOffer.billingPeriod === "one-off" ? " one-off" : ` / ${activeOffer.billingPeriod}`}
+                </strong>
+              </div>
+              <div className="usage-head">
+                <span>Activated</span>
+                <strong>{when(activeOffer.activatedAt)}</strong>
+              </div>
+            </div>
+            <div className="usage-item">
+              <div className="usage-head">
+                <span>Credit allowance</span>
+                <strong>
+                  {activeOffer.creditAllowance == null
+                    ? "Not included"
+                    : Number(activeOffer.creditAllowance).toLocaleString("en-GB")}
+                </strong>
+              </div>
+              <div className="usage-head">
+                <span>Credits remaining</span>
+                <strong>
+                  {activeOffer.creditsRemaining == null
+                    ? "—"
+                    : Number(activeOffer.creditsRemaining).toLocaleString("en-GB")}
+                </strong>
+              </div>
+            </div>
+            <div className="usage-item">
+              <div className="usage-head">
+                <span>{activeOffer.billingPeriod === "one-off" ? "Engagement" : "Renews / expires"}</span>
+                <strong>
+                  {activeOffer.expiresAt ? when(activeOffer.expiresAt) : "One-off"}
+                </strong>
+              </div>
+              <div className="usage-head">
+                <span>AI agents</span>
+                <strong>{activeOffer.assistantLimit ?? "—"}</strong>
+              </div>
+            </div>
+          </div>
+          {activeOffer.benefits?.length ? (
+            <>
+              <h3>Included</h3>
+              <ul className="plan-features">
+                {activeOffer.benefits.map((benefit) => (
+                  <li key={benefit}>{benefit}</li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+          {activeOffer.conditions ? (
+            <p className="ticket-meta">Conditions: {activeOffer.conditions}</p>
+          ) : null}
+        </section>
+      ) : null}
+
       <section className="panel">
         <h2>Your requests</h2>
         {rows.length === 0 ? <p className="ticket-meta">No requests yet.</p> : (
@@ -151,7 +226,7 @@ export default function Requests({ user }) {
                       {offer.websiteLimit ? `${offer.websiteLimit} websites · ` : ""}
                       {offer.customerLimit ? `${offer.customerLimit.toLocaleString()} customers · ` : ""}
                       {offer.assistantLimit || offer.websiteLimit ? `${offer.assistantLimit || offer.websiteLimit} AI agents/websites · ` : ""}
-                      offer {offer.status} · expires {when(offer.expiresAt)}
+                      offer {offer.status === "paid" ? "active" : offer.status} · expires {when(offer.expiresAt)}
                     </p>
                     {offer.status === "sent" ? (
                       <div className="dash-stack">

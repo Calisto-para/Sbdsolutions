@@ -3,6 +3,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
+import { creditBreakdown, currentPlan, totalCreditAllowance } from "../plans.js";
 
 const router = express.Router();
 router.use(requireOwnerAuth);
@@ -29,6 +30,104 @@ const respondSchema = z.object({
   action: z.enum(["accept", "decline", "revision"]),
   note: z.string().trim().max(1000).optional().default(""),
 });
+
+const featureList = (value) =>
+  String(value || "")
+    .split(/[,\n]/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+/* The customer's active custom agreement, if one is in force. This is derived
+   from the subscription that a verified custom-offer payment provisioned, so
+   an offer that has only been sent or accepted (but not paid) never appears as
+   active. One-off engagements are returned even though they have no recurring
+   subscription. */
+async function activeCustomOffer(userId) {
+  const { subscription, plan } = await currentPlan(userId);
+  const periodOpen = Boolean(
+    subscription &&
+      (subscription.status === "active" || subscription.status === "canceled") &&
+      new Date(subscription.current_period_end) > new Date()
+  );
+
+  if (plan?.custom && plan.custom_request_id && periodOpen) {
+    const offer = await one(
+      `select * from custom_offers
+        where request_id = $1 and status in ('paid', 'accepted')
+        order by responded_at desc nulls last, created_at desc
+        limit 1`,
+      [plan.custom_request_id]
+    );
+    const breakdown = creditBreakdown(plan, subscription);
+    const benefits = Array.isArray(plan.features) ? plan.features : [];
+    return {
+      id: offer?.id || null,
+      requestId: plan.custom_request_id,
+      name: plan.name,
+      description: offer?.description || "",
+      status: "active",
+      price: Number(plan.price),
+      currency: plan.currency || "USD",
+      billingPeriod: offer?.billing_period || "monthly",
+      credits: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
+      creditAllowance: totalCreditAllowance(plan, subscription),
+      creditsUsed: Number(subscription.credits_used || 0),
+      creditsRemaining: breakdown.remaining,
+      purchasedCredits: breakdown.purchased,
+      customerLimit: plan.message_limit,
+      websiteLimit: plan.assistant_limit,
+      assistantLimit: plan.assistant_limit,
+      staffLimit: plan.staff_limit ?? null,
+      includedFeatures: offer?.included_features || "",
+      conditions: offer?.conditions || "",
+      benefits,
+      activatedAt: subscription.custom_activated_at || subscription.started_at,
+      expiresAt: subscription.current_period_end,
+      renewsAt:
+        offer?.billing_period === "one-off" ? null : subscription.current_period_end,
+      zeroCost: Boolean(offer?.zero_cost),
+    };
+  }
+
+  /* A verified one-off offer pays for an engagement, not a subscription. It is
+     still shown on the customer's dashboard with the agreed terms. */
+  const oneOff = await one(
+    `select o.*, r.id as request_id
+       from custom_offers o
+       join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+      order by o.responded_at desc nulls last, o.created_at desc
+      limit 1`,
+    [userId]
+  );
+  if (!oneOff) return null;
+  return {
+    id: oneOff.id,
+    requestId: oneOff.request_id,
+    name: oneOff.name,
+    description: oneOff.description,
+    status: "active",
+    price: Number(oneOff.price),
+    currency: oneOff.currency || "USD",
+    billingPeriod: "one-off",
+    credits: oneOff.credits == null ? null : Number(oneOff.credits),
+    creditAllowance: null,
+    creditsUsed: null,
+    creditsRemaining: null,
+    purchasedCredits: null,
+    customerLimit: oneOff.customer_limit == null ? null : Number(oneOff.customer_limit),
+    websiteLimit: oneOff.website_limit == null ? null : Number(oneOff.website_limit),
+    assistantLimit: oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit),
+    staffLimit: null,
+    includedFeatures: oneOff.included_features || "",
+    conditions: oneOff.conditions || "",
+    benefits: featureList(oneOff.included_features),
+    activatedAt: oneOff.responded_at,
+    expiresAt: null,
+    renewsAt: null,
+    zeroCost: Boolean(oneOff.zero_cost),
+  };
+}
 
 const offerView = (row) => ({
   id: row.id,
@@ -62,6 +161,7 @@ router.get("/", async (req, res, next) => {
         )
       : [];
     res.json({
+      activeOffer: await activeCustomOffer(req.user.id),
       requests: requests.map((row) => ({
         id: row.id,
         title: row.title,

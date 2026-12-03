@@ -453,6 +453,72 @@ async function ensureSubscriptionRow(userId, planId) {
   );
 }
 
+/* A verified one-off custom offer grants what was agreed without replacing
+   the customer's recurring plan: the credits are added to the existing
+   balance (bonus_credits is never reset by a renewal) and the agreed
+   allowances and activation date are stored on the subscription. Called only
+   once per paid offer, from the claim inside activatePayment.
+
+   A one-off engagement is not a subscription, so it never flips an unpaid
+   account to a paid plan: the customer keeps whatever plan they already pay
+   for, and the engagement terms sit alongside it. */
+async function applyOneOffOffer(payment, offer, terms) {
+  const credits = Math.max(0, Number(offer.credits || 0));
+  const grantedAt = new Date().toISOString();
+
+  /* The account may never have opened the dashboard, so the subscription row
+     has to exist before its terms can be recorded. It is created unpaid: a
+     one-off engagement does not buy a plan. */
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, 'starter', 'unpaid', false)
+     on conflict (user_id) do nothing`,
+    [payment.user_id]
+  );
+
+  const snapshot = {
+    ...terms,
+    creditsGranted: credits,
+    activatedAt: grantedAt,
+    expiresAt: null,
+    paymentId: payment.id,
+  };
+
+  await query(
+    `update subscriptions
+        set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+            custom_offer_id = $3,
+            custom_offer_terms = $4::jsonb,
+            custom_offer_activated_at = now(),
+            custom_offer_expires_at = null,
+            updated_at = now()
+      where user_id = $1`,
+    [payment.user_id, credits, offer.id, JSON.stringify(snapshot)]
+  );
+
+  if (credits > 0) {
+    const after = await one(
+      "select credits_used, bonus_credits from subscriptions where user_id = $1",
+      [payment.user_id]
+    );
+    /* Granted credits join the same purchased/extra credit bucket, so the
+       existing audit type is used rather than inventing a second ledger. */
+    await recordCreditTransaction(
+      payment.user_id,
+      "purchased_add",
+      credits,
+      Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0),
+      {
+        planId: payment.plan_id,
+        paymentId: payment.id,
+        note: `Custom one-off offer "${offer.name}": ${credits.toLocaleString("en-GB")} credits granted (${terms.currency} ${Number(
+          terms.price || 0
+        ).toFixed(2)}). Existing plan credits were kept.`,
+      }
+    );
+  }
+}
+
 /* Applies a verified invoice. Three kinds share this one entry point:
    - plan     : a new plan or a renewal — the period restarts and the plan's
                 monthly allowance is reset (purchased credits are kept)
@@ -463,6 +529,9 @@ async function ensureSubscriptionRow(userId, planId) {
 export async function activatePayment(payment, { verifiedBy = null, method = "" } = {}) {
   if (payment.status === "paid") return payment;
   const kind = payment.kind || "plan";
+  /* A paid one-off engagement grants credits and allowances but does not buy
+     or re-enable a recurring plan, so it must not unblock a cancelled service. */
+  let oneOffEngagement = false;
 
   if (kind === "credits") {
     const credits = Number(payment.credit_amount || 0);
@@ -498,20 +567,49 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     }
   } else if (kind === "custom") {
     /* A verified custom offer is provisioned onto the existing subscription:
-       one custom plan row carries the agreed allowances and the subscription
-       points at it for the paid period. Accepting an offer alone never
-       activates anything — this code only runs from a paid invoice (or an
-       offer an operator explicitly marked zero-cost). */
+       a monthly/annual offer points the subscription at one custom plan that
+       carries the agreed allowances, while a one-off engagement keeps the
+       recurring plan and grants its credits and allowances on top. Accepting
+       an offer alone never activates anything — this code only runs from a
+       paid invoice (or an offer an operator explicitly marked zero-cost). */
     const offer = await one("select * from custom_offers where payment_id = $1", [payment.id]);
     if (!offer) throw new Error("The custom offer on this payment no longer exists.");
 
-    if (offer.status !== "paid") {
+    /* Claim the offer exactly once. The conditional update is the idempotency
+       lock: a repeated verification, a retried webhook, a double click or two
+       operators at the same moment can never grant the same offer twice. */
+    const claimed = await one(
+      `update custom_offers
+          set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now()
+        where id = $1 and status <> 'paid'
+        returning *`,
+      [offer.id]
+    );
+
+    if (claimed) {
+      const offerTerms = {
+        offerId: offer.id,
+        requestId: offer.request_id,
+        name: offer.name,
+        description: offer.description || "",
+        price: Number(offer.price || 0),
+        currency: offer.currency || "USD",
+        billingPeriod: offer.billing_period || "one-off",
+        credits: offer.credits == null ? null : Number(offer.credits),
+        customerLimit: offer.customer_limit == null ? null : Number(offer.customer_limit),
+        websiteLimit: offer.website_limit == null ? null : Number(offer.website_limit),
+        assistantLimit:
+          offer.assistant_limit == null && offer.website_limit == null
+            ? null
+            : Number(offer.assistant_limit ?? offer.website_limit),
+        includedFeatures: offer.included_features || "",
+        conditions: offer.conditions || "",
+        zeroCost: Boolean(offer.zero_cost),
+      };
+
       if (offer.billing_period === "one-off") {
-        /* A one-off engagement has no recurring allowance to provision. */
-        await query(
-          `update custom_offers set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now() where id = $1`,
-          [offer.id]
-        );
+        oneOffEngagement = true;
+        await applyOneOffOffer(payment, offer, offerTerms);
       } else {
         const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
         const features = String(offer.included_features || "")
@@ -520,7 +618,9 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
           .filter(Boolean);
         const credits = Math.max(0, Number(offer.credits || 0));
         const customers = Math.max(0, Number(offer.customer_limit || 0));
-        const agents = Math.max(0, Number(offer.website_limit ?? offer.assistant_limit ?? 0));
+        /* The AI agent allowance is its own agreed figure. The website count is
+           a separate term and must never be used as the agent limit. */
+        const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
         await query(
           `insert into plans
              (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
@@ -571,12 +671,21 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
             where user_id = $1`,
           [payment.user_id, planId]
         );
+        /* The accepted terms are stored on the subscription too, so the
+           customer and operator dashboards read the same agreement even after
+           the request record is edited. */
+        await query(
+          `update subscriptions
+              set custom_offer_id = $2,
+                  custom_offer_terms = $3::jsonb,
+                  custom_offer_activated_at = coalesce(custom_activated_at, now()),
+                  custom_offer_expires_at = current_period_end,
+                  updated_at = now()
+            where user_id = $1`,
+          [payment.user_id, offer.id, JSON.stringify(offerTerms)]
+        );
       }
 
-      await query(
-        `update custom_offers set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now() where id = $1`,
-        [offer.id]
-      );
       await query("update custom_requests set status = 'approved', updated_at = now() where id = $1", [
         offer.request_id,
       ]);
@@ -839,7 +948,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
      the subscription. Newly registered customers and admin-created accounts
      start with ai_enabled = false; the first verified payment flips it on.
      Credit-pack purchases do not change service access on their own. */
-  if (kind !== "credits") {
+  if (kind !== "credits" && !oneOffEngagement) {
     await unblockService(payment.user_id, "website_ai");
     await query(
       `update subscriptions set ai_enabled = true, updated_at = now() where user_id = $1`,

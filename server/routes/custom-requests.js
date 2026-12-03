@@ -3,7 +3,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
-import { creditBreakdown, currentPlan, totalCreditAllowance } from "../plans.js";
+import { creditBreakdown, currentPlan, oneOffTerms, totalCreditAllowance } from "../plans.js";
 
 const router = express.Router();
 router.use(requireOwnerAuth);
@@ -60,6 +60,7 @@ async function activeCustomOffer(userId) {
     );
     const breakdown = creditBreakdown(plan, subscription);
     const benefits = Array.isArray(plan.features) ? plan.features : [];
+    const terms = oneOffTerms(subscription) || {};
     return {
       id: offer?.id || null,
       requestId: plan.custom_request_id,
@@ -75,9 +76,11 @@ async function activeCustomOffer(userId) {
       creditsRemaining: breakdown.remaining,
       purchasedCredits: breakdown.purchased,
       customerLimit: plan.message_limit,
-      websiteLimit: plan.assistant_limit,
+      /* The website count is an agreed term, not the AI agent allowance. */
+      websiteLimit: terms.websiteLimit ?? (offer?.website_limit == null ? null : Number(offer.website_limit)),
       assistantLimit: plan.assistant_limit,
       staffLimit: plan.staff_limit ?? null,
+      carriedForwardCredits: breakdown.carriedForward,
       includedFeatures: offer?.included_features || "",
       conditions: offer?.conditions || "",
       benefits,
@@ -89,18 +92,28 @@ async function activeCustomOffer(userId) {
     };
   }
 
-  /* A verified one-off offer pays for an engagement, not a subscription. It is
-     still shown on the customer's dashboard with the agreed terms. */
+  /* A verified one-off offer pays for an engagement, not a subscription. The
+     granted credits and allowances live on the subscription, so the dashboard
+     shows the real activated agreement and the real remaining balance. */
   const oneOff = await one(
     `select o.*, r.id as request_id
        from custom_offers o
        join custom_requests r on r.id = o.request_id
       where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+        and ($2::uuid is null or o.id = $2::uuid)
       order by o.responded_at desc nulls last, o.created_at desc
       limit 1`,
-    [userId]
+    [userId, subscription?.custom_offer_id || null]
   );
   if (!oneOff) return null;
+
+  const terms = subscription?.custom_offer_id === oneOff.id ? oneOffTerms(subscription) || {} : {};
+  const breakdown = creditBreakdown(plan, subscription);
+  const granted = Math.max(0, Number(terms.creditsGranted ?? oneOff.credits ?? 0));
+  /* Granted credits sit in the extra-credits bucket, so what is left of that
+     bucket is what remains of the engagement credits (plus any purchased). */
+  const remainingExtra = breakdown.purchasedRemaining;
+  const usedFromGrant = granted > 0 ? Math.max(0, Math.min(granted, granted - remainingExtra)) : 0;
   return {
     id: oneOff.id,
     requestId: oneOff.request_id,
@@ -110,20 +123,22 @@ async function activeCustomOffer(userId) {
     price: Number(oneOff.price),
     currency: oneOff.currency || "USD",
     billingPeriod: "one-off",
-    credits: oneOff.credits == null ? null : Number(oneOff.credits),
-    creditAllowance: null,
-    creditsUsed: null,
-    creditsRemaining: null,
-    purchasedCredits: null,
+    credits: granted || (oneOff.credits == null ? null : Number(oneOff.credits)),
+    creditAllowance: granted || null,
+    creditsUsed: granted ? usedFromGrant : null,
+    creditsRemaining: granted ? remainingExtra : null,
+    purchasedCredits: breakdown.purchased,
     customerLimit: oneOff.customer_limit == null ? null : Number(oneOff.customer_limit),
-    websiteLimit: oneOff.website_limit == null ? null : Number(oneOff.website_limit),
-    assistantLimit: oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit),
-    staffLimit: null,
+    websiteLimit: terms.websiteLimit ?? (oneOff.website_limit == null ? null : Number(oneOff.website_limit)),
+    assistantLimit:
+      terms.assistantLimit ?? (oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit)),
+    staffLimit: terms.staffLimit ?? null,
     includedFeatures: oneOff.included_features || "",
     conditions: oneOff.conditions || "",
     benefits: featureList(oneOff.included_features),
-    activatedAt: oneOff.responded_at,
-    expiresAt: null,
+    activatedAt: subscription?.custom_offer_activated_at || oneOff.responded_at,
+    /* A one-off engagement does not renew; nothing is charged again. */
+    expiresAt: subscription?.custom_offer_expires_at || null,
     renewsAt: null,
     zeroCost: Boolean(oneOff.zero_cost),
   };

@@ -626,6 +626,18 @@ alter table custom_offers add column if not exists assistant_limit integer;
 alter table subscriptions add column if not exists custom_activated_at timestamptz;
 alter table subscriptions add column if not exists custom_previous_plan_id text;
 
+/* A paid one-off custom agreement (an engagement rather than a monthly plan)
+   carries its own granted credits, agreed allowances and expiry on top of the
+   customer's existing plan. The terms are a snapshot of the accepted offer, so
+   the customer and the operator see exactly what was agreed even after the
+   request record changes. Credits granted this way are added to bonus_credits,
+   which is the existing bucket for credits on top of the plan and is never
+   reset by a renewal. */
+alter table subscriptions add column if not exists custom_offer_id uuid;
+alter table subscriptions add column if not exists custom_offer_terms jsonb not null default '{}'::jsonb;
+alter table subscriptions add column if not exists custom_offer_activated_at timestamptz;
+alter table subscriptions add column if not exists custom_offer_expires_at timestamptz;
+
 /* ---------- automatic website knowledge synchronisation ---------- */
 
 /* One configuration per tenant. next_sync_at + locked_at make the schedule

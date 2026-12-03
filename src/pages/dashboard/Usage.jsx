@@ -214,7 +214,9 @@ export default function Usage({ onNavigate }) {
             <small>
               {credits.unlimited
                 ? "By agreement"
-                : `${num(credits.planAllowance)} plan${credits.purchased ? ` + ${num(credits.purchased)} purchased` : ""}`}
+                : `${num(credits.planAllowance)} plan${
+                    credits.carriedForward ? ` + ${num(credits.carriedForward)} carried forward` : ""
+                  }${credits.purchased ? ` + ${num(credits.purchased)} extra` : ""}`}
             </small>
           </div>
           <div className="usage-stat">
@@ -233,9 +235,9 @@ export default function Usage({ onNavigate }) {
             <small>Plan allowance only — resets at renewal</small>
           </div>
           <div className="usage-stat">
-            <span className="usage-stat-label">Purchased credits remaining</span>
+            <span className="usage-stat-label">Extra credits remaining</span>
             <strong>{num(credits.purchasedRemaining, 1)}</strong>
-            <small>Never expire, kept across renewals and upgrades</small>
+            <small>Purchased or custom-offer credits — never expire, kept across renewals and upgrades</small>
           </div>
           <div className="usage-stat">
             <span className="usage-stat-label">Renews on</span>

@@ -448,6 +448,21 @@ export async function deactivateStaff(ownerId, staffId, removedBy) {
        values ($1, 'assistant', $2, 'system', 'done')`,
       [conversation.id, "Your previous representative is no longer available. The team is reconnecting you."]
     );
+    /* The representative is gone, so the owner is now the only person who can
+       pick this customer up. One alert per released conversation. */
+    await createNotification({
+      userId: ownerId,
+      kind: "human_request",
+      level: "warning",
+      title: "A customer is back in the waiting queue",
+      body: `${row.full_name || row.email} was deactivated — a conversation they were handling is waiting for a person.`,
+      link: `/dashboard?tab=live&conversation=${conversation.id}`,
+      conversationId: conversation.id,
+      dedupeKey: `staff-released:${conversation.id}:${staffId}`,
+      pushBody: "A customer is waiting after a representative was deactivated.",
+      tag: `sbd-staff-released-${conversation.id}`,
+      forcePush: true,
+    }).catch(() => {});
   }
 
   await query(

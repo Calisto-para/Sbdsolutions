@@ -1,5 +1,4 @@
 import { query, one } from "./db.js";
-import { AiNotConfiguredError } from "./ai.js";
 import { isServiceBlocked } from "./cancellation.js";
 
 /* Every account sits on a plan. The row is created on first use so older
@@ -81,11 +80,18 @@ export function creditBreakdown(plan, subscription) {
   const planAllowance = unlimited
     ? null
     : Math.max(0, Number(plan?.credit_limit || 0));
+  /* Unused monthly credits carried forward by an upgrade are stored as a
+     negative credits_used. They are real available balance, never a negative
+     consumption figure, so the dashboard reports them separately. */
+  const carriedForward = Math.max(0, -used);
+  const consumed = Math.max(0, used);
   if (planAllowance == null) {
     return {
       planAllowance: null,
       purchased,
       used,
+      consumed,
+      carriedForward,
       monthlyUsed: 0,
       purchasedUsed: 0,
       monthlyRemaining: null,
@@ -117,6 +123,10 @@ export function creditBreakdown(plan, subscription) {
     planAllowance,
     purchased,
     used,
+    /* What this period actually consumed (never negative), and the unused
+       monthly credits an upgrade carried into this period. */
+    consumed,
+    carriedForward,
     monthlyUsed: effectiveMonthlyUsed,
     purchasedUsed,
     monthlyRemaining,
@@ -125,6 +135,25 @@ export function creditBreakdown(plan, subscription) {
       ? Math.max(0, purchased - purchasedUsed)  /* only purchased remaining available */
       : Math.max(0, planAllowance + purchased - used),
   };
+}
+
+/* The agreed terms of an active one-off custom engagement, if there is one.
+   One-off offers are paid engagements: they grant credits once and can raise
+   the agent/staff allowance for the agreed period, without replacing the
+   customer's recurring plan or resetting their credits. */
+export function oneOffTerms(subscription) {
+  const terms = subscription?.custom_offer_terms;
+  if (!terms || typeof terms !== "object" || !terms.offerId) return null;
+  const expiresAt = subscription?.custom_offer_expires_at;
+  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) return null;
+  return terms;
+}
+
+/* Extra AI agents agreed on a one-off engagement, on top of the plan. */
+export function oneOffAssistantLimit(subscription) {
+  const terms = oneOffTerms(subscription);
+  const own = Math.max(0, Number(terms?.assistantLimit || 0));
+  return own;
 }
 
 /* The effective monthly allowance is the plan's credits plus any extra credits
@@ -417,12 +446,10 @@ export async function requireActiveAiAccount(userId, service = "website_ai") {
   if (!plan) {
     throw new Error("No plan found for this account.");
   }
-  if (plan.custom) {
-    /* Enterprise customers are billed by agreement and are not self-serve.
-       The dashboard and widget routes should reject these before calling
-       OpenAI. */
-    throw new AiNotConfiguredError();
-  }
+  /* A custom plan is a real paid entitlement: it carries its own credit
+     allowance (or an operator-assigned one for Enterprise), so it must be
+     usable by the AI routes. A verified custom payment activates the plan and
+     the same subscription/credit checks below apply to it. */
 
   /* Subscription state first: unpaid, expired, cancelled or deactivated
      accounts must not reach the credit logic at all. */
@@ -581,16 +608,17 @@ export async function recordCreditTransaction(userId, type, credits, balanceAfte
 /* Effective AI agent allowance. Standard plans use the plan's own limit;
    Enterprise must be given an explicit allowance by an operator. */
 export function assistantLimitFor(plan, subscription) {
-  if (!plan) return 0;
+  const agreed = oneOffAssistantLimit(subscription);
+  if (!plan) return agreed;
   if (plan.custom) {
     /* A custom plan carries its own allowance; Enterprise (no plan limit) uses
        the allowance an operator assigned to the account. */
     const own = Math.max(0, Number(plan.assistant_limit || 0));
-    if (own > 0) return own;
+    if (own > 0) return Math.max(own, agreed);
     const assigned = subscription?.agent_allowance;
-    return assigned == null ? 0 : Math.max(0, Number(assigned));
+    return Math.max(assigned == null ? 0 : Number(assigned), agreed);
   }
-  return Math.max(0, Number(plan.assistant_limit || 0));
+  return Math.max(Math.max(0, Number(plan.assistant_limit || 0)), agreed);
 }
 
 export async function agentUsage(userId) {
@@ -653,10 +681,18 @@ export async function subscriptionSummary(userId) {
   /* Seats are only available on a paid period. The dashboard shows 0 until the
      first verified payment activates the plan. */
   const agentLimit = active ? assistantLimitFor(plan, subscription) : 0;
+  const agreed = oneOffTerms(subscription);
+  const planStaffLimit = plan?.custom
+    ? plan.staff_limit ?? subscription.staff_allowance ?? null
+    : plan?.staff_limit ?? null;
+  /* A one-off engagement can raise the support-seat allowance for its term. */
+  const agreedStaffLimit = agreed?.staffLimit == null ? null : Math.max(0, Number(agreed.staffLimit));
   const staffLimit = active
-    ? plan?.custom
-      ? plan.staff_limit ?? subscription.staff_allowance ?? null
-      : plan?.staff_limit ?? null
+    ? agreedStaffLimit == null
+      ? planStaffLimit
+      : planStaffLimit == null
+        ? agreedStaffLimit
+        : Math.max(Number(planStaffLimit || 0), agreedStaffLimit)
     : 0;
   return {
     planId: plan?.id || subscription.plan_id,
@@ -706,6 +742,10 @@ export async function subscriptionSummary(userId) {
       spendingUsed: subscription.spending_used ?? 0,
       spendingLimit: (!plan?.custom && Number(plan.underlying_cost || 0)) || null,
       customRequestId: plan?.custom_request_id || null,
+      /* The active one-off agreement (if any), so the dashboard can show the
+         agreed allowances alongside the recurring plan. */
+      customOffer: agreed,
+      carriedForwardCredits: creditBreakdown(plan, subscription).carriedForward,
     },
   };
 }

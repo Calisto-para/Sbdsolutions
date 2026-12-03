@@ -10,7 +10,7 @@ import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
 import { activatePayment, paymentView } from "../payments.js";
-import { subscriptionEntitlement } from "../plans.js";
+import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 
@@ -213,6 +213,13 @@ router.get("/users/:id", async (req, res, next) => {
     const planRow = subscription?.plan_id
       ? await one("select * from plans where id = $1", [subscription.plan_id])
       : null;
+    /* The same credit arithmetic the customer sees, so the operator and the
+       customer can never disagree about allocated, used or remaining credits. */
+    const credits = planRow && subscription ? creditBreakdown(planRow, subscription) : null;
+    const agreedOffer =
+      subscription?.custom_offer_id && subscription?.custom_offer_terms
+        ? subscription.custom_offer_terms
+        : null;
 
     res.json({
       user: {
@@ -226,22 +233,35 @@ router.get("/users/:id", async (req, res, next) => {
             planId: subscription.plan_id,
             planName: planRow?.name || "",
             customPlan: Boolean(planRow?.custom && planRow?.custom_request_id),
-            creditsAllowance: planRow ? (planRow.unlimited_credits ? null : Number(planRow.credit_limit || 0)) : null,
+            creditsAllowance:
+              credits == null
+                ? null
+                : credits.planAllowance == null
+                  ? null
+                  : credits.planAllowance + credits.purchased + credits.carriedForward,
             /* Website AI has no unique-visitor allowance; WhatsApp limits live
                in their own system and are not shown here. */
-            creditsRemaining: planRow && !planRow.unlimited_credits
-              ? Math.max(0, Number(planRow.credit_limit || 0) + Number(subscription.bonus_credits || 0) - Number(subscription.credits_used || 0))
-              : null,
-            monthlyCreditsRemaining: planRow && !planRow.unlimited_credits
-              ? Math.max(0, Number(planRow.credit_limit || 0) - Number(subscription.credits_used || 0))
-              : null,
-            purchasedCreditsRemaining: (() => {
-              if (!planRow || planRow.unlimited_credits) return Number(subscription.bonus_credits || 0);
-              const monthlyUsed = Math.min(Number(subscription.monthly_credits_used || 0), Number(planRow.credit_limit || 0));
-              const purchasedUsed = Math.max(0, Number(subscription.credits_used || 0) - monthlyUsed);
-              return Math.max(0, Number(subscription.bonus_credits || 0) - purchasedUsed);
-            })(),
+            creditsUsed: credits ? credits.consumed : null,
+            creditsRemaining: credits ? credits.remaining : null,
+            monthlyCreditsRemaining: credits ? credits.monthlyRemaining : null,
+            purchasedCreditsRemaining: credits ? credits.purchasedRemaining : null,
+            carriedForwardCredits: credits ? credits.carriedForward : 0,
             assistantLimit: planRow ? Number(planRow.assistant_limit || 0) : null,
+            /* The active one-off agreement (granted credits and allowances), if
+               the customer has one on top of the recurring plan. */
+            customOffer: agreedOffer
+              ? {
+                  id: agreedOffer.offerId || subscription.custom_offer_id,
+                  name: agreedOffer.name || "",
+                  price: Number(agreedOffer.price || 0),
+                  currency: agreedOffer.currency || "USD",
+                  creditsGranted: Number(agreedOffer.creditsGranted || 0),
+                  assistantLimit: agreedOffer.assistantLimit ?? null,
+                  websiteLimit: agreedOffer.websiteLimit ?? null,
+                  activatedAt: subscription.custom_offer_activated_at || agreedOffer.activatedAt || null,
+                  expiresAt: subscription.custom_offer_expires_at || null,
+                }
+              : null,
             customActivatedAt: subscription.custom_activated_at || null,
             customPreviousPlanId: subscription.custom_previous_plan_id || null,
             status: subscription.status,

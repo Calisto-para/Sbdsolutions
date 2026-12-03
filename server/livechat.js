@@ -114,11 +114,21 @@ export const shapeMessage = (row) =>
       }
     : null;
 
-/* Tell the owner (and their phone) that a visitor asked for a person. */
+/* Tell the owner (and their phone) that a visitor asked for a person, and the
+   assigned support representative as well when the conversation already
+   belongs to one. The same notification is what the dashboard centre,
+   email and push all read, so one request can never produce two alerts for
+   the same person. */
 export async function notifyHumanRequest({ conversation, assistant }) {
   const title = "New Human Support Request";
   const body = "A visitor is requesting assistance from your business.";
-  const stamp = new Date(conversation.human_requested_at || Date.now()).toISOString().slice(0, 19);
+  /* Each genuine request increments the server-owned sequence, so a repeated
+     click, a refresh or a retried call cannot trigger a second notification,
+     while a new request in the same second still does. */
+  const stamp =
+    Number(conversation.human_request_seq || 0) > 0
+      ? String(conversation.human_request_seq)
+      : new Date(conversation.human_requested_at || Date.now()).toISOString().slice(0, 19);
   /* The email has to be useful on a phone: who is asking, how to reach them and
      what they last said, not just "a visitor needs help". */
   const last = await one(
@@ -130,13 +140,14 @@ export async function notifyHumanRequest({ conversation, assistant }) {
   const preview = String(last?.content || "").trim().slice(0, 400);
   const reference = `CHAT-${String(conversation.id).slice(0, 8).toUpperCase()}`;
   const wait = Number(conversation.human_wait_minutes || 0);
-  return createNotification({
+  const link = `/dashboard?tab=live&conversation=${conversation.id}`;
+  const owner = await createNotification({
     userId: conversation.user_id,
     kind: "human_request",
     level: "warning",
     title,
     body,
-    link: `/dashboard?tab=live&conversation=${conversation.id}`,
+    link,
     conversationId: conversation.id,
     dedupeKey: `human-request:${conversation.id}:${stamp}`,
     emailSubject: `${title} — ${assistant?.name || "website chat"} (${reference})`,
@@ -163,6 +174,46 @@ export async function notifyHumanRequest({ conversation, assistant }) {
     requireInteraction: true,
     priority: "high",
   });
+
+  /* The representative this conversation already belongs to is the person who
+     must act on it. The owner still hears about it, so nothing is silently
+     routed away, but the representative gets their own addressed notification
+     (dashboard centre, email and push) rather than relying on the owner. */
+  const assignee = conversation.human_assigned_to || "";
+  if (assignee && assignee !== conversation.user_id) {
+    const who = conversation.visitor_name || "A website visitor";
+    await createNotification({
+      userId: assignee,
+      kind: "human_request",
+      level: "warning",
+      title: "A customer is waiting for you",
+      body: `${who} is asking for a human in a conversation assigned to you.`,
+      link,
+      conversationId: conversation.id,
+      dedupeKey: `human-request-staff:${conversation.id}:${stamp}`,
+      emailSubject: `A customer is waiting for you — ${reference}`,
+      emailText: [
+        `${who} asked for a human in a conversation assigned to you.`,
+        `Reference: ${reference}`,
+        "The visitor is waiting in the website chat.",
+        conversation.visitor_name ? `Visitor: ${conversation.visitor_name}` : "",
+        conversation.visitor_email ? `Email: ${conversation.visitor_email}` : "",
+        conversation.visitor_phone ? `Phone: ${conversation.visitor_phone}` : "",
+        conversation.visitor_service ? `Needs: ${conversation.visitor_service}` : "",
+        preview ? `Last message from the visitor: "${preview}"` : "",
+        "Open the conversation in your support inbox and reply.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      pushBody: `${who} is waiting for a human.`,
+      tag: `sbd-human-request-staff-${conversation.id}`,
+      forcePush: true,
+      requireInteraction: true,
+      priority: "high",
+    });
+  }
+
+  return owner;
 }
 
 /* The visitor left their name and contact details after the expected wait

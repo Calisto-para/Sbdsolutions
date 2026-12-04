@@ -16,6 +16,7 @@ import {
   paymentMethodsConfigured,
   paymentView,
   providerSaysPaid,
+  repairPaidPayment,
   verifyOnlinePayment,
 } from "../payments.js";
 import { quoteInCurrency, publicRates } from "../fx.js";
@@ -314,7 +315,17 @@ router.post("/payments/:id/verify", requireOwnerAuth, async (req, res, next) => 
     ]);
     if (!payment) return res.status(404).json({ error: "Payment not found." });
     if (payment.status === "paid") {
-      return res.json({ ...(await subscriptionSummary(req.user.id)), payments: await paymentsFor(req.user.id), message: "This payment is already verified." });
+      /* The invoice can already be paid while the account still shows the old
+         plan (a verification that never finished applying). Re-apply it, so the
+         customer sees what they paid for instead of "already verified". */
+      const repair = await repairPaidPayment(payment, { method: payment.method || "transfer" });
+      return res.json({
+        ...(await subscriptionSummary(req.user.id)),
+        payments: await paymentsFor(req.user.id),
+        message: repair.applied
+          ? "Payment received — your plan is active now."
+          : "This payment is already verified and your plan is up to date.",
+      });
     }
     if (!onlineEnabled()) {
       return res.status(400).json({

@@ -193,7 +193,11 @@ try {
   check("verified payment appears in the admin paid view", (paidList.body.payments || []).some((row) => row.id === paymentId));
 
   const replay = await admin(`/api/admin/payments/${paymentId}/verify`, { method: "POST", body: "{}" });
-  check("duplicate verification is refused", replay.status === 409, `${replay.status}`);
+  check(
+    "duplicate verification reports nothing left to do",
+    replay.status === 200 && replay.body.repaired === false,
+    `${replay.status} ${JSON.stringify(replay.body.message || replay.body.error)}`
+  );
   const afterReplay = await customer("/api/subscriptions");
   check("duplicate verification allocates no extra credits", afterReplay.body.usage?.creditLimit === 10000, `${afterReplay.body.usage?.creditLimit}`);
 

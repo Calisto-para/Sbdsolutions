@@ -9,7 +9,7 @@ import { mailDiagnostics } from "../mail-check.js";
 import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
-import { activatePayment, paymentView } from "../payments.js";
+import { activatePayment, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
 import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
@@ -457,15 +457,27 @@ router.get("/payments", async (req, res, next) => {
          (select count(*)::int from payments where status = 'rejected') as rejected`
     );
 
-    res.json({
-      payments: rows.map((row) => ({
+    /* A verified invoice can still be sitting on an account whose plan never
+       changed (payments verified before the entitlement fix). The operator
+       needs to see that, because it is the difference between "nothing to do"
+       and "one click repairs this customer". */
+    const payments = await Promise.all(
+      rows.map(async (row) => ({
         ...paymentView(row),
         planName: row.plan_name || row.plan_id,
         customerName: row.full_name,
         customerEmail: row.email,
-      })),
-      totals,
-    });
+        /* A single unreadable invoice must never take the whole payment list
+           down, so a failed check treats the row as up to date and shows no
+           repair button rather than breaking the page. */
+        entitlementsApplied:
+          row.status === "paid"
+            ? !(await paymentEntitlementMissing(row).catch(() => false))
+            : null,
+      }))
+    );
+
+    res.json({ payments, totals });
   } catch (error) {
     next(error);
   }
@@ -478,6 +490,32 @@ router.post("/payments/:id/verify", async (req, res, next) => {
     if (payment.status === "rejected") {
       return res.status(400).json({ error: "This payment was rejected. Ask the customer to choose the plan again." });
     }
+    /* A payment that is already marked paid may never have reached the
+       customer's account: the plan was not changed and the credits were not
+       granted. Verifying it again re-applies what was paid for, instead of
+       refusing with "already paid" while the customer stays on the old plan. */
+    if (payment.status === "paid") {
+      const repair = await repairPaidPayment(payment, {
+        verifiedBy: req.user.id,
+        method: payment.method || "transfer",
+      });
+      if (repair.applied) {
+        await logAudit({
+          actorId: req.user.id,
+          action: "payment.repair",
+          target: payment.id,
+          meta: { reference: payment.reference, amount: Number(payment.amount), currency: payment.currency },
+        });
+      }
+      return res.json({
+        ok: true,
+        repaired: repair.applied,
+        message: repair.applied
+          ? "This payment had not been applied to the customer's account. The plan and its credits are active now."
+          : "This payment is already verified and the customer's plan and credits are up to date.",
+      });
+    }
+
     if (payment.status !== "pending") {
       return res.status(409).json({ error: `This payment is already ${payment.status}. Nothing was activated again.` });
     }

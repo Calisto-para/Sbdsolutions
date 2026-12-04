@@ -3,7 +3,7 @@ import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
 import { createNotification } from "./notify.js";
-import { recordCreditTransaction } from "./plans.js";
+import { recordCreditTransaction, subscriptionIsPaid } from "./plans.js";
 import { unblockService } from "./cancellation.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
@@ -484,7 +484,10 @@ async function applyOneOffOffer(payment, offer, terms) {
     paymentId: payment.id,
   };
 
-  await query(
+  /* The conditional update is the lock: an engagement is granted once, even
+     when a retried webhook, a second click or an operator repair calls this
+     again. A grant that finds the offer already on the account adds nothing. */
+  const granted = await one(
     `update subscriptions
         set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
             custom_offer_id = $3,
@@ -492,15 +495,13 @@ async function applyOneOffOffer(payment, offer, terms) {
             custom_offer_activated_at = now(),
             custom_offer_expires_at = null,
             updated_at = now()
-      where user_id = $1`,
+      where user_id = $1 and custom_offer_id is distinct from $3::uuid
+      returning credits_used, bonus_credits`,
     [payment.user_id, credits, offer.id, JSON.stringify(snapshot)]
   );
 
-  if (credits > 0) {
-    const after = await one(
-      "select credits_used, bonus_credits from subscriptions where user_id = $1",
-      [payment.user_id]
-    );
+  if (granted && credits > 0) {
+    const after = granted;
     /* Granted credits join the same purchased/extra credit bucket, so the
        existing audit type is used rather than inventing a second ledger. */
     await recordCreditTransaction(
@@ -526,8 +527,12 @@ async function applyOneOffOffer(payment, offer, terms) {
                 billing date and consumed usage are not reset
    - credits  : a one-off pack of extra credits, added exactly once
    Safe to call twice — an already-paid invoice is returned. */
-export async function activatePayment(payment, { verifiedBy = null, method = "" } = {}) {
+export async function activatePayment(payment, options = {}) {
   if (payment.status === "paid") return payment;
+  return applyPaidInvoice(payment, options);
+}
+
+async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repair = false } = {}) {
   const kind = payment.kind || "plan";
   /* A paid one-off engagement grants credits and allowances but does not buy
      or re-enable a recurring plan, so it must not unblock a cancelled service. */
@@ -575,16 +580,17 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const offer = await one("select * from custom_offers where payment_id = $1", [payment.id]);
     if (!offer) throw new Error("The custom offer on this payment no longer exists.");
 
-    /* Claim the offer exactly once. The conditional update is the idempotency
-       lock: a repeated verification, a retried webhook, a double click or two
-       operators at the same moment can never grant the same offer twice. */
-    const claimed = await one(
-      `update custom_offers
-          set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now()
-        where id = $1 and status <> 'paid'
-        returning *`,
-      [offer.id]
+    /* The subscription's custom_offer_id is the idempotency marker: an offer
+       is applied to an account exactly once, whether this call comes from the
+       first verification, a retried webhook, a customer opening a paid
+       invoice, an operator repairing it, or the boot-time backfill. A paid
+       offer that never reached the account is applied now rather than being
+       skipped as "already paid". */
+    const applied = await one(
+      "select 1 from subscriptions where user_id = $1 and custom_offer_id = $2",
+      [payment.user_id, offer.id]
     );
+    const claimed = !applied;
 
     if (claimed) {
       const offerTerms = {
@@ -659,6 +665,13 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
            on conflict (user_id) do nothing`,
           [payment.user_id, planId]
         );
+        /* One statement moves the account onto the agreed plan and records
+           the accepted terms, conditional on this offer not already being on
+           the account. That condition is the lock: two operators clicking at
+           once, or a repair racing a webhook, can never buy a second billing
+           period. The terms are stored on the subscription too, so the
+           customer and operator dashboards read the same agreement even after
+           the request record is edited. */
         await query(
           `update subscriptions
               set plan_id = $2,
@@ -667,29 +680,30 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
                   custom_activated_at = now(),
                   custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
                   current_period_end = greatest(current_period_end, now()) + interval '${interval}',
+                  custom_offer_id = $3,
+                  custom_offer_terms = $4::jsonb,
+                  custom_offer_activated_at = now(),
+                  custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
                   updated_at = now()
-            where user_id = $1`,
-          [payment.user_id, planId]
-        );
-        /* The accepted terms are stored on the subscription too, so the
-           customer and operator dashboards read the same agreement even after
-           the request record is edited. */
-        await query(
-          `update subscriptions
-              set custom_offer_id = $2,
-                  custom_offer_terms = $3::jsonb,
-                  custom_offer_activated_at = coalesce(custom_activated_at, now()),
-                  custom_offer_expires_at = current_period_end,
-                  updated_at = now()
-            where user_id = $1`,
-          [payment.user_id, offer.id, JSON.stringify(offerTerms)]
+            where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
+          [payment.user_id, planId, offer.id, JSON.stringify(offerTerms)]
         );
       }
 
-      await query("update custom_requests set status = 'approved', updated_at = now() where id = $1", [
-        offer.request_id,
-      ]);
     }
+
+    /* The offer and its request reach their final state even when the account
+       already carried the agreement, so a repair never leaves a paid offer
+       looking accepted-but-unpaid. */
+    await query(
+      `update custom_offers
+          set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now()
+        where id = $1`,
+      [offer.id]
+    );
+    await query("update custom_requests set status = 'approved', updated_at = now() where id = $1", [
+      offer.request_id,
+    ]);
   } else if (kind === "upgrade") {
     const planId = payment.target_plan_id || payment.plan_id;
     const plan = await one("select * from plans where id = $1", [planId]);
@@ -724,7 +738,10 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     // from the old plan. monthly_credits_used resets to 0 for the new plan.
     const newCreditsUsed = creditsUsed - oldAllowance;
 
-    await query(
+    /* Only the invoice that actually moves the account performs the upgrade.
+       Repairing an upgrade that was already applied finds the plan in place
+       and adds nothing, so its credits are never granted twice. */
+    const moved = await one(
       `update subscriptions
           set plan_id = $2,
               status = 'active',
@@ -733,7 +750,8 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
               credits_used = $3::numeric,
               monthly_credits_used = 0,
               updated_at = now()
-        where user_id = $1`,
+        where user_id = $1 and plan_id is distinct from $2
+        returning credits_used, monthly_credits_used, bonus_credits`,
       [payment.user_id, plan.id, newCreditsUsed]
     );
 
@@ -741,7 +759,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const newAllowance = plan.unlimited_credits || plan.custom
       ? 0
       : Number(plan.credit_limit || 0);
-    if (newAllowance > 0) {
+    if (moved && newAllowance > 0) {
       const after = await one(
         "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
         [payment.user_id]
@@ -956,6 +974,11 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     );
   }
 
+  /* A repair only re-applies missing entitlements to an invoice that is
+     already paid: its verification date, operator and audit trail stay as they
+     were, and no second confirmation is sent. */
+  if (repair) return payment;
+
   const planRow = await one("select underlying_cost from plans where id = $1", [
     payment.target_plan_id || payment.plan_id,
   ]);
@@ -975,6 +998,92 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
      a duplicate webhook or a double click never sends a second confirmation. */
   if (updated) await notifyPaymentConfirmed({ payment, kind }).catch(() => {});
   return updated || payment;
+}
+
+/* ---------- invoices that are paid but were never applied ---------- */
+
+/* Whether a paid invoice still owes the customer its entitlements. The checks
+   are deliberately conservative: "missing" is only reported when the account
+   carries no evidence that the invoice was ever applied, so a repair can never
+   invent a second paid period or grant the same credits twice. */
+export async function paymentEntitlementMissing(payment) {
+  const kind = payment.kind || "plan";
+  const subscription = await one("select * from subscriptions where user_id = $1", [
+    payment.user_id,
+  ]);
+
+  if (kind === "credits") {
+    const purchase = await one("select id from credit_purchases where payment_id = $1", [payment.id]);
+    return !purchase;
+  }
+
+  /* The subscription's custom_offer_id records which agreement is in force.
+     An offer that is on the account has been applied; an offer that a newer
+     agreement replaced must never overwrite it. */
+  if (kind === "custom") {
+    const offer = await one("select * from custom_offers where payment_id = $1", [payment.id]);
+    if (!offer) return false;
+    if (!subscription) return true;
+    if (subscription.custom_offer_id === offer.id) return false;
+    if (subscription.custom_offer_id) {
+      const appliedOffer = await one("select created_at from custom_offers where id = $1", [
+        subscription.custom_offer_id,
+      ]);
+      if (appliedOffer && new Date(appliedOffer.created_at) > new Date(offer.created_at)) return false;
+    }
+    return !(await hasLaterPaidInvoice(payment));
+  }
+
+  /* A paid period that is still running was bought by an invoice that was
+     applied. Repair is for accounts that never got what they paid for. */
+  if (subscriptionIsPaid(subscription)) return false;
+
+  if (kind === "upgrade") {
+    const target = payment.target_plan_id || payment.plan_id;
+    if (subscription?.plan_id === target) return false;
+    return !(await hasLaterPaidInvoice(payment));
+  }
+
+  /* A plan invoice is repaired only when nothing shows it was ever applied:
+     no credit movement recorded against it and no billing period that began
+     when it was verified. An account that lapsed after a paid period therefore
+     keeps its history instead of gaining a free month. */
+  const allocated = await one(
+    "select 1 from credit_transactions where user_id = $1 and payment_id = $2 limit 1",
+    [payment.user_id, payment.id]
+  );
+  if (allocated) return false;
+  if (subscription?.period_start_at && payment.verified_at) {
+    const started = new Date(subscription.period_start_at).getTime();
+    const verified = new Date(payment.verified_at).getTime();
+    if (started >= verified - 5 * 60 * 1000) return false;
+  }
+  return !(await hasLaterPaidInvoice(payment));
+}
+
+/* A later paid invoice owns the account's current state, so repairing an older
+   one would overwrite what the customer bought after it. */
+async function hasLaterPaidInvoice(payment) {
+  const later = await one(
+    `select 1 from payments
+      where user_id = $1 and id <> $2 and status = 'paid'
+        and coalesce(kind, 'plan') in ('plan', 'upgrade', 'custom')
+        and coalesce(verified_at, created_at) > coalesce($3::timestamptz, created_at)
+      limit 1`,
+    [payment.user_id, payment.id, payment.verified_at]
+  );
+  return Boolean(later);
+}
+
+/* Re-applies a paid invoice whose entitlements never reached the account. Used
+   when an operator verifies a payment the provider had already marked paid,
+   when the customer opens a paid invoice, and by the boot-time backfill, so a
+   customer who paid before the fix is corrected without paying again. */
+export async function repairPaidPayment(payment, options = {}) {
+  if (payment.status !== "paid") return { applied: false, reason: "not-paid" };
+  if (!(await paymentEntitlementMissing(payment))) return { applied: false, reason: "applied" };
+  await applyPaidInvoice(payment, { ...options, repair: true });
+  return { applied: true, reason: "repaired" };
 }
 
 /* One confirmation to the customer and one to every administrator, after the

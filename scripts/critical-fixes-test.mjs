@@ -504,7 +504,11 @@ try {
 
   /* Duplicate verification must never allocate twice. */
   const duplicate = await admin(`/api/admin/payments/${customPaymentId}/verify`, { method: "POST", body: "{}" });
-  check("verifying the same payment again is refused", duplicate.status === 409, `${duplicate.status}`);
+  check(
+    "verifying the same payment again reports nothing left to do",
+    duplicate.status === 200 && duplicate.body.repaired === false,
+    `${duplicate.status} ${JSON.stringify(duplicate.body.message || duplicate.body.error)}`
+  );
   const usageAfterDuplicate = await customer("/api/usage");
   check("a repeated verification adds no credits", usageAfterDuplicate.body.credits?.allowance === 51000, `${usageAfterDuplicate.body.credits?.allowance}`);
 
@@ -539,9 +543,12 @@ try {
     admin(`/api/admin/payments/${racePaymentId}/verify`, { method: "POST", body: "{}" }),
     admin(`/api/admin/payments/${racePaymentId}/verify`, { method: "POST", body: "{}" }),
   ]);
+  /* Both calls may complete now that re-verifying a paid invoice repairs it
+     instead of failing; the assertion that matters is the one below, that the
+     offer's credits were granted exactly once. */
   check(
-    "only one of two simultaneous verifications succeeds",
-    raceResults.filter((row) => row.status === 200).length === 1,
+    "two simultaneous verifications do not fail the operator",
+    raceResults.every((row) => row.status === 200),
     raceResults.map((row) => row.status).join(",")
   );
   const afterRace = await customer("/api/usage");

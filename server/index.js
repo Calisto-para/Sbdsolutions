@@ -533,12 +533,22 @@ async function connectDatabase(attempt = 1) {
 
     /* One-time correction for accounts auto-assigned a Starter plan or agent
        seats without a verified payment. Paid subscriptions are untouched. */
-    const { repairUnpaidStarterAccess } = await import("./plan-repair.js");
+    const { repairPaidInvoiceEntitlements, repairUnpaidStarterAccess } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
 
     dbState.ready = true;
     dbState.error = null;
     console.log(`[db] connection attempt ${attempt}: ready (${statements.length} statements)`);
+
+    /* Paid invoices that were never applied to the paying account (a custom
+       offer the customer paid for but never received, or a new account whose
+       plan and credits never activated) are corrected in the background after
+       readiness, so a long payment history never delays the health check or the
+       first request. The repair runs once and only on invoices the entitlement
+       check proves were never provisioned. */
+    repairPaidInvoiceEntitlements().catch((error) =>
+      console.error(`[repair] paid-invoice backfill failed: ${error.message}`)
+    );
 
     /* Start the website knowledge scheduler only once the schema is ready.
        It reads its due times from the database, so a restart resumes the

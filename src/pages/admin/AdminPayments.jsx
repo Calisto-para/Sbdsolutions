@@ -45,7 +45,12 @@ export default function AdminPayments() {
   }
 
   async function verify(id) {
-    if (!window.confirm("Verify this payment and activate the plan?")) return;
+    const row = data?.payments?.find((payment) => payment.id === id);
+    const alreadyPaid = row?.status === "paid";
+    const question = alreadyPaid
+      ? "This payment is marked paid but the customer's plan or credits were never applied. Re-apply it now?"
+      : "Verify this payment and activate the plan?";
+    if (!window.confirm(question)) return;
     setBusy(id);
     setError("");
     setNotice("");
@@ -210,6 +215,17 @@ export default function AdminPayments() {
                         </div>
                       ) : payment.status === "paid" ? (
                         <div className="panel-actions">
+                          {payment.entitlementsApplied === false ? (
+                            <button
+                              type="button"
+                              className="btn btn--primary btn--sm"
+                              disabled={busy === payment.id}
+                              onClick={() => verify(payment.id)}
+                              title="This invoice is paid but the customer's plan and credits were never updated. Re-applying fixes their account."
+                            >
+                              Re-apply plan
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="btn btn--ghost btn--sm"

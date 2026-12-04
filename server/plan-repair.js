@@ -76,3 +76,65 @@ export async function repairUnpaidStarterAccess() {
     return { skipped: true, removed: 0, revoked: 0, error: error.message };
   }
 }
+
+/* One-time correction for invoices that were marked paid before their
+ * entitlements were applied: a custom offer that stayed "accepted" while the
+ * customer's plan never changed, or a new account whose paid invoice never
+ * created its subscription. Those customers paid and received nothing, and no
+ * retry could help because the invoice already read "paid".
+ *
+ * Only invoices the entitlement check proves were never applied are touched,
+ * and the repair is idempotent (the subscription's offer marker and plan id are
+ * the lock), so a customer is provisioned exactly once and no paid period is
+ * granted twice. Everything it cannot prove is left for an operator, who can
+ * re-apply any paid invoice from Admin → Payments. */
+const ENTITLEMENT_REPAIR_KEY = "paid-invoice-entitlements:v1";
+
+export async function repairPaidInvoiceEntitlements() {
+  try {
+    const done = await one("select key from data_repairs where key = $1", [ENTITLEMENT_REPAIR_KEY]);
+    if (done) return { skipped: true, repaired: 0, failed: 0 };
+
+    const { paymentEntitlementMissing, repairPaidPayment } = await import("./payments.js");
+    const rows = await query(
+      `select * from payments where status = 'paid' order by created_at desc limit 500`
+    );
+
+    let repaired = 0;
+    const failed = [];
+    for (const payment of rows) {
+      try {
+        if (!(await paymentEntitlementMissing(payment))) continue;
+        const result = await repairPaidPayment(payment);
+        if (result.applied) repaired += 1;
+      } catch (error) {
+        failed.push(payment.reference || payment.id);
+        console.error(
+          `[repair] paid invoice ${payment.reference || payment.id} could not be applied: ${error.message}`
+        );
+      }
+    }
+
+    await query(
+      "insert into data_repairs (key, repaired) values ($1, $2) on conflict (key) do nothing",
+      [ENTITLEMENT_REPAIR_KEY, repaired]
+    ).catch((error) => {
+      console.error(`[repair] could not record ${ENTITLEMENT_REPAIR_KEY}: ${error.message}`);
+    });
+
+    if (repaired > 0) {
+      console.log(`[repair] paid invoices applied to their accounts: ${repaired}`);
+    }
+    if (failed.length > 0) {
+      console.log(
+        `[repair] ${failed.length} paid invoice(s) still need an operator: ${failed.slice(0, 10).join(", ")}`
+      );
+    }
+    return { skipped: false, repaired, failed: failed.length };
+  } catch (error) {
+    /* A repair failure must never keep the site offline; it is retried on the
+       next boot because the marker was not written. */
+    console.error(`[repair] paid-invoice entitlements repair failed: ${error.message}`);
+    return { skipped: true, repaired: 0, failed: 0, error: error.message };
+  }
+}

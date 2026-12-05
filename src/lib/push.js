@@ -19,6 +19,26 @@ const SDK = "11.6.1";
 const APP_SRC = `https://www.gstatic.com/firebasejs/${SDK}/firebase-app-compat.js`;
 const MSG_SRC = `https://www.gstatic.com/firebasejs/${SDK}/firebase-messaging-compat.js`;
 const WORKER_URL = "/firebase-messaging-sw.js";
+const TOKEN_KEY = "sbd:push:token";
+
+/* The token this browser used last time. A rotated token is removed from the
+   account before the new one is registered, so refresh does not leave a stale
+   device row receiving nothing. */
+const storedToken = () => {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+const rememberToken = (token) => {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode */
+  }
+};
 
 let loading = null;
 let foregroundStarted = false;
@@ -139,13 +159,67 @@ export async function enablePhoneNotifications(publicConfigInput) {
   return token;
 }
 
+/**
+ * Register one token with the signed-in account, retiring the token this
+ * browser used before when the browser rotated it. Every device gets its own
+ * row, so a second phone or browser adds a device instead of replacing one.
+ */
+export async function registerDeviceToken(token, device = {}) {
+  const previous = storedToken();
+  if (previous && previous !== token) {
+    try {
+      await fetch("/api/notifications/push/devices/remove", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: previous }),
+      });
+    } catch {
+      /* the new token is still registered below */
+    }
+  }
+  try {
+    const response = await fetch("/api/notifications/push/devices", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token,
+        label: device.label || defaultLabel(),
+        platform: device.platform || (/Android/i.test(navigator.userAgent) ? "android" : "web"),
+        userAgent: String(navigator.userAgent || "").slice(0, 300),
+      }),
+    });
+    if (!response.ok) return { registered: false, reason: `http-${response.status}`, token };
+    const data = await response.json().catch(() => ({}));
+    rememberToken(token);
+    return { registered: true, token, devices: data.devices || [], message: data.message || "" };
+  } catch (error) {
+    return { registered: false, reason: error.message, token };
+  }
+}
+
+/* Ask for permission, obtain the token and store it against this account. */
+export async function enableAndRegisterDevice(publicConfigInput) {
+  const token = await enablePhoneNotifications(publicConfigInput);
+  const result = await registerDeviceToken(token);
+  if (!result.registered) {
+    throw new Error("Permission was granted, but this device could not be saved. Please try again.");
+  }
+  return result;
+}
+
 /* The browser's existing token, if this device is already registered. */
 export async function existingToken(publicConfigInput) {
   try {
     if (typeof Notification !== "undefined" && Notification.permission !== "granted") return "";
     const resolved = await publicConfig(publicConfigInput);
     if (!resolved?.config?.projectId) return "";
-    const registration = await navigator.serviceWorker.getRegistration("/");
+    /* A freshly installed app can reach this before the page-load registration
+       has finished; make sure the push-enabled worker exists first. */
+    const registration =
+      (await navigator.serviceWorker.getRegistration("/")) ||
+      (await registerMessagingWorker(resolved));
     if (!registration) return "";
     const firebase = await loadFirebase();
     const app = firebase.apps?.length ? firebase.app() : firebase.initializeApp(resolved.config);
@@ -168,23 +242,8 @@ export async function syncDeviceToken(publicConfigInput, device = {}) {
   if (!support.supported || support.permission !== "granted") return { synced: false, reason: "permission" };
   const token = await existingToken(publicConfigInput);
   if (!token) return { synced: false, reason: "no-token" };
-  try {
-    const response = await fetch("/api/notifications/push/devices", {
-      method: "POST",
-      credentials: "include",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        token,
-        label: device.label || defaultLabel(),
-        platform: device.platform || (/Android/i.test(navigator.userAgent) ? "android" : "web"),
-        userAgent: String(navigator.userAgent || "").slice(0, 300),
-      }),
-    });
-    if (!response.ok) return { synced: false, reason: `http-${response.status}`, token };
-    return { synced: true, token };
-  } catch (error) {
-    return { synced: false, reason: error.message, token };
-  }
+  const result = await registerDeviceToken(token, device);
+  return { synced: result.registered, reason: result.reason || "", token };
 }
 
 function defaultLabel() {
@@ -244,14 +303,24 @@ export function listenForPushNavigation(navigate) {
   const handler = (event) => {
     const link = event.data?.type === "SBD_PUSH_CLICK" ? event.data.link : "";
     if (!link) return;
-    if (typeof navigate === "function") navigate(link);
-    else if (link.startsWith("/")) window.location.assign(link);
+    let target = link;
+    try {
+      const url = new URL(link, window.location.origin);
+      /* Only this app's own pages may be opened from a notification. */
+      if (url.origin !== window.location.origin) return;
+      target = `${url.pathname}${url.search}${url.hash}`;
+    } catch {
+      return;
+    }
+    if (typeof navigate === "function") navigate(target);
+    else window.location.assign(target);
   };
   navigator.serviceWorker.addEventListener("message", handler);
   return () => navigator.serviceWorker.removeEventListener("message", handler);
 }
 
 export async function deleteToken(publicConfigInput) {
+  rememberToken("");
   try {
     const firebase = await loadFirebase();
     if (!firebase.apps?.length) return;

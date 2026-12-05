@@ -3953,3 +3953,33 @@
     justify-content: center;
   }
 }
+
+/* Active custom agreement summary on the customer's Requests page. */
+.req-agreement {
+  border-left: 3px solid #127a4a;
+}
+
+.req-fact-sub {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.req-benefits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.req-benefits li {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 0.74rem;
+  color: var(--muted);
+}

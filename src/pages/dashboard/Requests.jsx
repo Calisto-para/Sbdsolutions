@@ -52,6 +52,7 @@ const empty = {
 
 export default function Requests({ user }) {
   const [rows, setRows] = useState([]);
+  const [activeOffer, setActiveOffer] = useState(null);
   const [form, setForm] = useState({ ...empty, email: user?.email || "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -62,6 +63,7 @@ export default function Requests({ user }) {
     try {
       const data = await api("/custom-requests");
       setRows(data.requests || []);
+      setActiveOffer(data.activeOffer || null);
     } catch (err) {
       setError(err.message);
     }
@@ -277,6 +279,71 @@ export default function Requests({ user }) {
           </div>
         </form>
       </section>
+
+      {activeOffer ? (
+        <section className="panel req-panel req-agreement">
+          <div className="panel-head panel-head--row">
+            <div>
+              <span className="req-eyebrow">Your custom agreement</span>
+              <h2>{activeOffer.name}</h2>
+              <p>{activeOffer.description || "Custom plan by agreement"}</p>
+            </div>
+            <span className="req-status req-status--approved">Active</span>
+          </div>
+          <dl className="req-facts">
+            <div>
+              <dt>Agreed price</dt>
+              <dd>
+                {money(activeOffer.price, activeOffer.currency)}
+                <span className="req-fact-sub">
+                  {activeOffer.billingPeriod === "one-off" ? "one-off" : `per ${activeOffer.billingPeriod}`}
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt>Employees / seats</dt>
+              <dd className="req-fact--key">{activeOffer.staffLimit == null ? "By agreement" : activeOffer.staffLimit}</dd>
+            </div>
+            <div>
+              <dt>Credit allowance</dt>
+              <dd>
+                {activeOffer.creditAllowance == null
+                  ? "Custom"
+                  : Number(activeOffer.creditAllowance).toLocaleString("en-GB")}
+              </dd>
+            </div>
+            <div>
+              <dt>Credits remaining</dt>
+              <dd>{activeOffer.creditsRemaining == null ? "—" : Number(activeOffer.creditsRemaining).toLocaleString("en-GB")}</dd>
+            </div>
+            <div>
+              <dt>Activated</dt>
+              <dd>{when(activeOffer.activatedAt)}</dd>
+            </div>
+            <div>
+              <dt>{activeOffer.billingPeriod === "one-off" ? "Engagement" : "Renews / expires"}</dt>
+              <dd>{activeOffer.expiresAt ? when(activeOffer.expiresAt) : "One-off"}</dd>
+            </div>
+            <div>
+              <dt>AI agents</dt>
+              <dd>{activeOffer.assistantLimit ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>Websites</dt>
+              <dd>{activeOffer.websiteLimit ?? "—"}</dd>
+            </div>
+          </dl>
+          {activeOffer.benefits?.length ? (
+            <ul className="req-benefits">
+              {activeOffer.benefits.map((benefit) => (
+                <li key={benefit}>{benefit}</li>
+              ))}
+            </ul>
+          ) : null}
+          {activeOffer.conditions ? <p className="req-offer__note">Conditions: {activeOffer.conditions}</p> : null}
+          {activeOffer.zeroCost ? <p className="req-offer__note">Zero-cost agreement — approved by SBD, no payment required.</p> : null}
+        </section>
+      ) : null}
 
       <section className="panel req-panel">
         <div className="panel-head panel-head--row">

@@ -3,7 +3,7 @@ import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
 import { createNotification } from "./notify.js";
-import { DEFAULT_PLAN, recordCreditTransaction } from "./plans.js";
+import { recordCreditTransaction, subscriptionIsPaid } from "./plans.js";
 import { unblockService } from "./cancellation.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
@@ -440,18 +440,84 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
   return { activated: true, payment: activated, message: `Payment received — ${what}.` };
 }
 
-/* A verified payment must always land on a real subscription row. A brand-new
-   signup, an operator-created account, or an account whose row was removed may
-   not have one yet — and every activation branch below is an UPDATE. Without
-   this, the payment was marked paid while the plan, credits and allowances
-   silently never applied. Existing rows are never touched here. */
-async function ensureSubscriptionRow(userId, planId, { status = "active", aiEnabled = true } = {}) {
+/* Create the paying account's subscription row if it is missing, without
+   disturbing an existing row (one row per user). The verification then updates
+   that row to the purchased plan, so a new account is always associated with
+   the payment it made. */
+async function ensureSubscriptionRow(userId, planId) {
   await query(
-    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
-     values ($1, $2, $3, $4, now() + interval '30 days')
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, $2, 'unpaid', false)
      on conflict (user_id) do nothing`,
-    [userId, planId || DEFAULT_PLAN, status, aiEnabled]
+    [userId, planId]
   );
+}
+
+/* A verified one-off custom offer grants what was agreed without replacing
+   the customer's recurring plan: the credits are added to the existing
+   balance (bonus_credits is never reset by a renewal) and the agreed
+   allowances and activation date are stored on the subscription. Called only
+   once per paid offer, from the claim inside activatePayment.
+
+   A one-off engagement is not a subscription, so it never flips an unpaid
+   account to a paid plan: the customer keeps whatever plan they already pay
+   for, and the engagement terms sit alongside it. */
+async function applyOneOffOffer(payment, offer, terms) {
+  const credits = Math.max(0, Number(offer.credits || 0));
+  const grantedAt = new Date().toISOString();
+
+  /* The account may never have opened the dashboard, so the subscription row
+     has to exist before its terms can be recorded. It is created unpaid: a
+     one-off engagement does not buy a plan. */
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
+     values ($1, 'starter', 'unpaid', false)
+     on conflict (user_id) do nothing`,
+    [payment.user_id]
+  );
+
+  const snapshot = {
+    ...terms,
+    creditsGranted: credits,
+    activatedAt: grantedAt,
+    expiresAt: null,
+    paymentId: payment.id,
+  };
+
+  /* The conditional update is the lock: an engagement is granted once, even
+     when a retried webhook, a second click or an operator repair calls this
+     again. A grant that finds the offer already on the account adds nothing. */
+  const granted = await one(
+    `update subscriptions
+        set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+            custom_offer_id = $3,
+            custom_offer_terms = $4::jsonb,
+            custom_offer_activated_at = now(),
+            custom_offer_expires_at = null,
+            updated_at = now()
+      where user_id = $1 and custom_offer_id is distinct from $3::uuid
+      returning credits_used, bonus_credits`,
+    [payment.user_id, credits, offer.id, JSON.stringify(snapshot)]
+  );
+
+  if (granted && credits > 0) {
+    const after = granted;
+    /* Granted credits join the same purchased/extra credit bucket, so the
+       existing audit type is used rather than inventing a second ledger. */
+    await recordCreditTransaction(
+      payment.user_id,
+      "purchased_add",
+      credits,
+      Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0),
+      {
+        planId: payment.plan_id,
+        paymentId: payment.id,
+        note: `Custom one-off offer "${offer.name}": ${credits.toLocaleString("en-GB")} credits granted (${terms.currency} ${Number(
+          terms.price || 0
+        ).toFixed(2)}). Existing plan credits were kept.`,
+      }
+    );
+  }
 }
 
 /* Applies a verified invoice. Three kinds share this one entry point:
@@ -461,18 +527,26 @@ async function ensureSubscriptionRow(userId, planId, { status = "active", aiEnab
                 billing date and consumed usage are not reset
    - credits  : a one-off pack of extra credits, added exactly once
    Safe to call twice — an already-paid invoice is returned. */
-export async function activatePayment(payment, { verifiedBy = null, method = "" } = {}) {
+export async function activatePayment(payment, options = {}) {
   if (payment.status === "paid") return payment;
+  return applyPaidInvoice(payment, options);
+}
+
+async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repair = false } = {}) {
   const kind = payment.kind || "plan";
+  /* A paid one-off engagement grants credits and allowances but does not buy
+     or re-enable a recurring plan, so it must not unblock a cancelled service. */
+  let oneOffEngagement = false;
 
   if (kind === "credits") {
     const credits = Number(payment.credit_amount || 0);
-    /* A credit pack adds credits to a subscription; it never activates one, so
-       a row created here stays unpaid with AI switched off. */
-    await ensureSubscriptionRow(payment.user_id, payment.plan_id, { status: "unpaid", aiEnabled: false });
     if (!Number.isFinite(credits) || credits <= 0) {
       throw new Error("This credit purchase has no credit amount.");
     }
+    /* A credit pack only adds credits. A missing subscription row is created
+       unpaid with AI switched off, so buying credits never activates a plan —
+       but the credits are never lost against zero rows either. */
+    await ensureSubscriptionRow(payment.user_id, "starter");
     /* The unique index on payment_id is the idempotency lock: a duplicate
        webhook or a double click cannot add the credits twice. */
     const purchase = await one(
@@ -502,20 +576,53 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     }
   } else if (kind === "custom") {
     /* A verified custom offer is provisioned onto the existing subscription:
-       one custom plan row carries the agreed allowances and the subscription
-       points at it for the paid period. Accepting an offer alone never
-       activates anything — this code only runs from a paid invoice (or an
-       offer an operator explicitly marked zero-cost). */
+       a monthly/annual offer points the subscription at one custom plan that
+       carries the agreed allowances, while a one-off engagement keeps the
+       recurring plan and grants its credits and allowances on top. Accepting
+       an offer alone never activates anything — this code only runs from a
+       paid invoice (or an offer an operator explicitly marked zero-cost). */
     const offer = await one("select * from custom_offers where payment_id = $1", [payment.id]);
     if (!offer) throw new Error("The custom offer on this payment no longer exists.");
 
-    if (offer.status !== "paid") {
+    /* The subscription's custom_offer_id is the idempotency marker: an offer
+       is applied to an account exactly once, whether this call comes from the
+       first verification, a retried webhook, a customer opening a paid
+       invoice, an operator repairing it, or the boot-time backfill. A paid
+       offer that never reached the account is applied now rather than being
+       skipped as "already paid". */
+    const applied = await one(
+      "select 1 from subscriptions where user_id = $1 and custom_offer_id = $2",
+      [payment.user_id, offer.id]
+    );
+    const claimed = !applied;
+
+    if (claimed) {
+      const offerTerms = {
+        offerId: offer.id,
+        requestId: offer.request_id,
+        name: offer.name,
+        description: offer.description || "",
+        price: Number(offer.price || 0),
+        currency: offer.currency || "USD",
+        billingPeriod: offer.billing_period || "one-off",
+        credits: offer.credits == null ? null : Number(offer.credits),
+        customerLimit: offer.customer_limit == null ? null : Number(offer.customer_limit),
+        websiteLimit: offer.website_limit == null ? null : Number(offer.website_limit),
+        assistantLimit:
+          offer.assistant_limit == null && offer.website_limit == null
+            ? null
+            : Number(offer.assistant_limit ?? offer.website_limit),
+        /* The agreed employee / support-staff allowance is part of the terms
+           the customer accepted, so it is snapshotted with the rest. */
+        staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
+        includedFeatures: offer.included_features || "",
+        conditions: offer.conditions || "",
+        zeroCost: Boolean(offer.zero_cost),
+      };
+
       if (offer.billing_period === "one-off") {
-        /* A one-off engagement has no recurring allowance to provision. */
-        await query(
-          `update custom_offers set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now() where id = $1`,
-          [offer.id]
-        );
+        oneOffEngagement = true;
+        await applyOneOffOffer(payment, offer, offerTerms);
       } else {
         const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
         const features = String(offer.included_features || "")
@@ -524,13 +631,14 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
           .filter(Boolean);
         const credits = Math.max(0, Number(offer.credits || 0));
         const customers = Math.max(0, Number(offer.customer_limit || 0));
-        const agents = Math.max(0, Number(offer.website_limit ?? offer.assistant_limit ?? 0));
-        /* The agreed employee / support-staff allowance travels with the offer
-           and becomes the custom plan's seat limit, which is what staff seat
-           checks read. NULL means the agreement stated no figure. */
-        const staffAllowance = offer.staff_allowance == null
-          ? null
-          : Math.max(0, Number(offer.staff_allowance));
+        /* The AI agent allowance is its own agreed figure. The website count is
+           a separate term and must never be used as the agent limit. */
+        const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
+        /* The agreed employee allowance becomes the custom plan's seat limit,
+           which is what the staff seat check reads. NULL means the agreement
+           stated no figure. */
+        const staffAllowance =
+          offer.staff_allowance == null ? null : Math.max(0, Number(offer.staff_allowance));
         await query(
           `insert into plans
              (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
@@ -570,6 +678,13 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
            on conflict (user_id) do nothing`,
           [payment.user_id, planId]
         );
+        /* One statement moves the account onto the agreed plan and records
+           the accepted terms, conditional on this offer not already being on
+           the account. That condition is the lock: two operators clicking at
+           once, or a repair racing a webhook, can never buy a second billing
+           period. The terms are stored on the subscription too, so the
+           customer and operator dashboards read the same agreement even after
+           the request record is edited. */
         await query(
           `update subscriptions
               set plan_id = $2,
@@ -578,26 +693,42 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
                   custom_activated_at = now(),
                   custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
                   current_period_end = greatest(current_period_end, now()) + interval '${interval}',
-                  staff_allowance = coalesce($3::integer, staff_allowance),
+                  custom_offer_id = $3,
+                  custom_offer_terms = $4::jsonb,
+                  custom_offer_activated_at = now(),
+                  custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
+                  staff_allowance = coalesce($5::integer, staff_allowance),
                   updated_at = now()
-            where user_id = $1`,
-          [payment.user_id, planId, staffAllowance]
+            where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
+          [payment.user_id, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
         );
       }
 
-      await query(
-        `update custom_offers set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now() where id = $1`,
-        [offer.id]
-      );
-      await query("update custom_requests set status = 'approved', updated_at = now() where id = $1", [
-        offer.request_id,
-      ]);
     }
+
+    /* The offer and its request reach their final state even when the account
+       already carried the agreement, so a repair never leaves a paid offer
+       looking accepted-but-unpaid. */
+    await query(
+      `update custom_offers
+          set status = 'paid', responded_at = coalesce(responded_at, now()), updated_at = now()
+        where id = $1`,
+      [offer.id]
+    );
+    await query("update custom_requests set status = 'approved', updated_at = now() where id = $1", [
+      offer.request_id,
+    ]);
   } else if (kind === "upgrade") {
     const planId = payment.target_plan_id || payment.plan_id;
     const plan = await one("select * from plans where id = $1", [planId]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
-    await ensureSubscriptionRow(payment.user_id, DEFAULT_PLAN);
+
+    /* A payment can belong to an account whose subscription row is missing
+       (for example a brand-new registration that has never loaded the
+       dashboard, or a row removed by the one-time unpaid-plan repair). The
+       verification must still provision the subscription for the payer, not
+       silently mark the invoice paid without a plan. */
+    await ensureSubscriptionRow(payment.user_id, plan.id);
 
     // Read the current subscription state to compute the carried-forward balance.
     const before = await one(
@@ -621,7 +752,10 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     // from the old plan. monthly_credits_used resets to 0 for the new plan.
     const newCreditsUsed = creditsUsed - oldAllowance;
 
-    await query(
+    /* Only the invoice that actually moves the account performs the upgrade.
+       Repairing an upgrade that was already applied finds the plan in place
+       and adds nothing, so its credits are never granted twice. */
+    const moved = await one(
       `update subscriptions
           set plan_id = $2,
               status = 'active',
@@ -630,7 +764,8 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
               credits_used = $3::numeric,
               monthly_credits_used = 0,
               updated_at = now()
-        where user_id = $1`,
+        where user_id = $1 and plan_id is distinct from $2
+        returning credits_used, monthly_credits_used, bonus_credits`,
       [payment.user_id, plan.id, newCreditsUsed]
     );
 
@@ -638,7 +773,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const newAllowance = plan.unlimited_credits || plan.custom
       ? 0
       : Number(plan.credit_limit || 0);
-    if (newAllowance > 0) {
+    if (moved && newAllowance > 0) {
       const after = await one(
         "select credits_used, monthly_credits_used, bonus_credits from subscriptions where user_id = $1",
         [payment.user_id]
@@ -655,8 +790,11 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
   } else {
     const plan = await one("select * from plans where id = $1", [payment.plan_id]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
-    /* Created with the paid plan, so the renewal below has a row to update and
-       the allowance bookkeeping starts from this plan's own allowance. */
+
+    /* The invoice is the authority: whichever account pays, verification
+       creates its missing subscription row first. Newly registered accounts
+       (and accounts whose unpaid row was removed before an operator verified
+       the transfer) must never end up with a paid invoice and no plan. */
     await ensureSubscriptionRow(payment.user_id, plan.id);
 
     /* Read the current state before the renewal so we can record what expired. */
@@ -842,13 +980,18 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
      the subscription. Newly registered customers and admin-created accounts
      start with ai_enabled = false; the first verified payment flips it on.
      Credit-pack purchases do not change service access on their own. */
-  if (kind !== "credits") {
+  if (kind !== "credits" && !oneOffEngagement) {
     await unblockService(payment.user_id, "website_ai");
     await query(
       `update subscriptions set ai_enabled = true, updated_at = now() where user_id = $1`,
       [payment.user_id]
     );
   }
+
+  /* A repair only re-applies missing entitlements to an invoice that is
+     already paid: its verification date, operator and audit trail stay as they
+     were, and no second confirmation is sent. */
+  if (repair) return payment;
 
   const planRow = await one("select underlying_cost from plans where id = $1", [
     payment.target_plan_id || payment.plan_id,
@@ -869,6 +1012,92 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
      a duplicate webhook or a double click never sends a second confirmation. */
   if (updated) await notifyPaymentConfirmed({ payment, kind }).catch(() => {});
   return updated || payment;
+}
+
+/* ---------- invoices that are paid but were never applied ---------- */
+
+/* Whether a paid invoice still owes the customer its entitlements. The checks
+   are deliberately conservative: "missing" is only reported when the account
+   carries no evidence that the invoice was ever applied, so a repair can never
+   invent a second paid period or grant the same credits twice. */
+export async function paymentEntitlementMissing(payment) {
+  const kind = payment.kind || "plan";
+  const subscription = await one("select * from subscriptions where user_id = $1", [
+    payment.user_id,
+  ]);
+
+  if (kind === "credits") {
+    const purchase = await one("select id from credit_purchases where payment_id = $1", [payment.id]);
+    return !purchase;
+  }
+
+  /* The subscription's custom_offer_id records which agreement is in force.
+     An offer that is on the account has been applied; an offer that a newer
+     agreement replaced must never overwrite it. */
+  if (kind === "custom") {
+    const offer = await one("select * from custom_offers where payment_id = $1", [payment.id]);
+    if (!offer) return false;
+    if (!subscription) return true;
+    if (subscription.custom_offer_id === offer.id) return false;
+    if (subscription.custom_offer_id) {
+      const appliedOffer = await one("select created_at from custom_offers where id = $1", [
+        subscription.custom_offer_id,
+      ]);
+      if (appliedOffer && new Date(appliedOffer.created_at) > new Date(offer.created_at)) return false;
+    }
+    return !(await hasLaterPaidInvoice(payment));
+  }
+
+  /* A paid period that is still running was bought by an invoice that was
+     applied. Repair is for accounts that never got what they paid for. */
+  if (subscriptionIsPaid(subscription)) return false;
+
+  if (kind === "upgrade") {
+    const target = payment.target_plan_id || payment.plan_id;
+    if (subscription?.plan_id === target) return false;
+    return !(await hasLaterPaidInvoice(payment));
+  }
+
+  /* A plan invoice is repaired only when nothing shows it was ever applied:
+     no credit movement recorded against it and no billing period that began
+     when it was verified. An account that lapsed after a paid period therefore
+     keeps its history instead of gaining a free month. */
+  const allocated = await one(
+    "select 1 from credit_transactions where user_id = $1 and payment_id = $2 limit 1",
+    [payment.user_id, payment.id]
+  );
+  if (allocated) return false;
+  if (subscription?.period_start_at && payment.verified_at) {
+    const started = new Date(subscription.period_start_at).getTime();
+    const verified = new Date(payment.verified_at).getTime();
+    if (started >= verified - 5 * 60 * 1000) return false;
+  }
+  return !(await hasLaterPaidInvoice(payment));
+}
+
+/* A later paid invoice owns the account's current state, so repairing an older
+   one would overwrite what the customer bought after it. */
+async function hasLaterPaidInvoice(payment) {
+  const later = await one(
+    `select 1 from payments
+      where user_id = $1 and id <> $2 and status = 'paid'
+        and coalesce(kind, 'plan') in ('plan', 'upgrade', 'custom')
+        and coalesce(verified_at, created_at) > coalesce($3::timestamptz, created_at)
+      limit 1`,
+    [payment.user_id, payment.id, payment.verified_at]
+  );
+  return Boolean(later);
+}
+
+/* Re-applies a paid invoice whose entitlements never reached the account. Used
+   when an operator verifies a payment the provider had already marked paid,
+   when the customer opens a paid invoice, and by the boot-time backfill, so a
+   customer who paid before the fix is corrected without paying again. */
+export async function repairPaidPayment(payment, options = {}) {
+  if (payment.status !== "paid") return { applied: false, reason: "not-paid" };
+  if (!(await paymentEntitlementMissing(payment))) return { applied: false, reason: "applied" };
+  await applyPaidInvoice(payment, { ...options, repair: true });
+  return { applied: true, reason: "repaired" };
 }
 
 /* One confirmation to the customer and one to every administrator, after the

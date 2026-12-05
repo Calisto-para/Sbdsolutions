@@ -14,6 +14,7 @@ import Requests from "./Requests";
 import AccountSettings from "./AccountSettings";
 import Usage from "./Usage";
 import LiveChat from "./LiveChat";
+import NotificationSetup from "../../components/NotificationSetup";
 import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
 import Team from "./Team";
@@ -186,6 +187,7 @@ export default function Dashboard() {
         ) : null}
 
         <div className="dash-body">
+          <NotificationSetup userId={user.id} />
           {tab === "overview" ? <Overview onNavigate={go} /> : null}
           {tab === "knowledge" || tab === "business" ? <KnowledgeBase onNavigate={go} /> : null}
           {tab === "assistants" ? <Assistants onOpen={(id) => go({ tab: "assistant", id })} /> : null}

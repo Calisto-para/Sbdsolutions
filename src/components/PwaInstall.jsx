@@ -40,6 +40,12 @@ export default function PwaInstall() {
       setVisible(false);
       return undefined;
     }
+    /* The dashboard has its own install card in Account settings and the
+       notification setup card, so a second floating banner is noise. */
+    if (location.pathname.startsWith("/dashboard") || location.pathname.startsWith("/admin")) {
+      setVisible(false);
+      return undefined;
+    }
     /* Give the page a moment before asking; never on first paint. */
     const timer = window.setTimeout(() => setVisible(true), 6000);
     return () => window.clearTimeout(timer);

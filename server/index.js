@@ -312,6 +312,50 @@ if (fs.existsSync(WEB_ROOT)) {
       },
     })
   );
+  /* PWA assets live in public/. They are copied into dist/ by the build, but
+     serving them as a fallback keeps the manifest, service worker and icons
+     available even if a host only published the app shell. Without this the
+     SPA fallback below answered /firebase-messaging-sw.js with HTML, so the
+     worker could not register and push never reached the browser. */
+  app.use(
+    express.static(path.resolve("public"), {
+      maxAge: env.isProd ? "1h" : 0,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("firebase-messaging-sw.js")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        }
+        if (filePath.endsWith("manifest.webmanifest")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        }
+      },
+    })
+  );
+
+  /* PWA assets live in public/. The build copies them into dist/, but serving
+     them as a fallback keeps the manifest, service worker and icons available
+     even if a host only published the app shell. Without this the SPA fallback
+     below answered /firebase-messaging-sw.js with HTML, so the worker could not
+     register and push never reached the browser. */
+  app.use(
+    express.static(path.resolve("public"), {
+      maxAge: env.isProd ? "1h" : 0,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("firebase-messaging-sw.js")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Service-Worker-Allowed", "/");
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        }
+        if (filePath.endsWith("manifest.webmanifest")) {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        }
+      },
+    })
+  );
+
   /* Client-side routing: every non-file path boots the React app. */
   app.use((req, res, next) => {
     if (req.method !== "GET" || req.path.startsWith("/api")) return next();
@@ -489,12 +533,22 @@ async function connectDatabase(attempt = 1) {
 
     /* One-time correction for accounts auto-assigned a Starter plan or agent
        seats without a verified payment. Paid subscriptions are untouched. */
-    const { repairUnpaidStarterAccess } = await import("./plan-repair.js");
+    const { repairPaidInvoiceEntitlements, repairUnpaidStarterAccess } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
 
     dbState.ready = true;
     dbState.error = null;
     console.log(`[db] connection attempt ${attempt}: ready (${statements.length} statements)`);
+
+    /* Paid invoices that were never applied to the paying account (a custom
+       offer the customer paid for but never received, or a new account whose
+       plan and credits never activated) are corrected in the background after
+       readiness, so a long payment history never delays the health check or the
+       first request. The repair runs once and only on invoices the entitlement
+       check proves were never provisioned. */
+    repairPaidInvoiceEntitlements().catch((error) =>
+      console.error(`[repair] paid-invoice backfill failed: ${error.message}`)
+    );
 
     /* Start the website knowledge scheduler only once the schema is ready.
        It reads its due times from the database, so a restart resumes the

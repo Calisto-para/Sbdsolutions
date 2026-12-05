@@ -457,6 +457,21 @@ router.post("/conversations/:id/assign", async (req, res, next) => {
       );
       await addSystemMessageOnce(conversation.id, "A team member is reconnecting with you.");
       broadcastStatus(released);
+      /* No representative is assigned any more, so the owner has to know the
+         customer is waiting again. One notification per release. */
+      await createNotification({
+        userId: req.tenantOwnerId,
+        kind: "human_request",
+        level: "warning",
+        title: "A customer is waiting in the support queue",
+        body: `${conversation.visitor_name || "A website visitor"} is waiting for a person again — no representative is assigned.`,
+        link: `/dashboard?tab=live&conversation=${released.id}`,
+        conversationId: released.id,
+        dedupeKey: `queue-returned:${released.id}:${new Date(released.updated_at).toISOString().slice(0, 19)}`,
+        pushBody: "A customer is waiting for a person in the support queue.",
+        tag: `sbd-queue-returned-${released.id}`,
+        forcePush: true,
+      }).catch(() => {});
       return res.json({ conversation: summaryShape(released), message: "Conversation returned to the waiting queue." });
     }
 
@@ -491,10 +506,15 @@ router.post("/conversations/:id/assign", async (req, res, next) => {
       kind: "staff_assignment",
       level: "info",
       title: "A conversation was assigned to you",
-      body: "Open your support inbox to help this customer.",
+      body: `${conversation.visitor_name || "A website visitor"} is waiting for you in a conversation the owner assigned to you.`,
       link: `/dashboard?tab=live&conversation=${row.id}`,
       conversationId: row.id,
-      dedupeKey: `staff-assigned:${row.id}:${target.id}:${Date.now()}`,
+      /* The assignment instant is part of the key, so assigning the same
+         conversation to the same representative again does not repeat the
+         alert, while a genuine reassignment does. */
+      dedupeKey: `staff-assigned:${row.id}:${target.id}:${new Date(row.human_assigned_at).toISOString().slice(0, 19)}`,
+      forcePush: true,
+      tag: `sbd-staff-assigned-${row.id}`,
     }).catch(() => {});
 
     res.json({

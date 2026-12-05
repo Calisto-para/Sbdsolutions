@@ -5,6 +5,7 @@ import {
   enablePhoneNotifications,
   existingToken,
   pushSupport,
+  registerDeviceToken,
   startForegroundNotifications,
   syncDeviceToken,
 } from "../../lib/push";
@@ -99,18 +100,17 @@ export default function StaffNotifications({ onNavigate }) {
     setNotice("");
     try {
       const token = await enablePhoneNotifications(config);
-      const result = await api("/notifications/push/devices", {
-        method: "POST",
-        body: {
-          token,
-          label: navigator.userAgent.includes("Android") ? "Android device" : "This browser",
-          platform: "web",
-          userAgent: navigator.userAgent.slice(0, 300),
-        },
+      const result = await registerDeviceToken(token, {
+        label: navigator.userAgent.includes("Android") ? "Android device" : "This browser",
+        platform: "web",
       });
+      if (!result.registered) {
+        throw new Error("Permission was granted, but this device could not be saved. Please try again.");
+      }
+      await api("/notifications/preferences", { method: "PATCH", body: { push: true } }).catch(() => {});
       setData((current) => ({ ...current, push: { ...(current?.push || {}), devices: result.devices } }));
       setPrefs((current) => ({ ...current, push: true }));
-      setNotice(result.message);
+      setNotice(result.message || "Phone notifications are on for this device.");
     } catch (err) {
       setError(err.message);
     } finally {

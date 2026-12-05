@@ -124,7 +124,11 @@ try {
   check("third agent blocked by custom limit", thirdAgent.status === 403, `HTTP ${thirdAgent.status}`);
 
   const replay = await admin(`/api/admin/payments/${paymentId}/verify`, { method: "POST", body: "{}" });
-  check("payment replay refused", replay.status >= 400, `HTTP ${replay.status}`);
+  check(
+    "payment replay reports nothing left to do",
+    replay.status === 200 && replay.body.repaired === false,
+    `HTTP ${replay.status} ${JSON.stringify(replay.body.message || replay.body.error)}`
+  );
   const afterReplay = await customer("/api/usage");
   check("no duplicate credit grant", afterReplay.body.credits?.purchased === 0 && afterReplay.body.credits?.allowance === 40000, JSON.stringify(afterReplay.body.credits));
 

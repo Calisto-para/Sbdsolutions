@@ -27,7 +27,13 @@ const check = (label, condition, detail = "") => {
 const start = async () => {
   child = spawn("node", ["server/index.js"], { cwd: process.cwd(), env: { ...process.env, PORT: "3114" }, stdio: "ignore" });
   for (let i = 0; i < 60; i++) {
-    try { await fetch(base + "/api/health"); return; } catch { await new Promise((r) => setTimeout(r, 500)); }
+    try {
+      const data = await (await fetch(base + "/api/health")).json();
+      /* dbReady, not just a response: the health route answers before the
+         schema and boot repairs have finished. */
+      if (data.dbReady) return;
+    } catch { /* starting */ }
+    await new Promise((r) => setTimeout(r, 500));
   }
 };
 const stop = async () => {

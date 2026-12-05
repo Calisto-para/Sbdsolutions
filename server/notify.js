@@ -96,7 +96,9 @@ export async function createNotification({
   emailTo = "",
   forcePush = false,
   requireInteraction = false,
-  priority = "normal",
+  /* These are user-visible alerts: high priority keeps Android from batching
+     them into a delayed low-priority window while the app is backgrounded. */
+  priority = "high",
 }) {
   const key = String(dedupeKey || "").trim();
   if (!userId || !title || !key) return { inserted: false, notification: null };

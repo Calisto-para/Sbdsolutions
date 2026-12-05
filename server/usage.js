@@ -60,22 +60,30 @@ export async function usageOverview(userId) {
   const counts = await usageFor(userId);
   const creditAllowance = totalCreditAllowance(plan, subscription);
   const breakdown = creditBreakdown(plan, subscription);
-  const creditsUsed = Number(subscription.credits_used || 0);
-  const creditsPercent = creditAllowance == null ? 0 : percentOf(creditsUsed, creditAllowance);
+  /* `credits_used` can be negative when an upgrade carried unused monthly
+     credits forward. That is available balance, never negative consumption,
+     so the dashboard reports consumed credits clamped at zero and shows the
+     carried-forward amount as part of what is still available. */
+  const creditsUsed = Math.max(0, Number(subscription.credits_used || 0));
+  const carriedForward = breakdown.carriedForward;
+  const displayAllowance = creditAllowance == null ? null : creditAllowance + carriedForward;
+  const creditsPercent = displayAllowance == null ? 0 : percentOf(creditsUsed, displayAllowance);
 
   const credits = {
     used: creditsUsed,
-    allowance: creditAllowance,
+    allowance: displayAllowance,
     planAllowance: breakdown.planAllowance,
-    /* Credits bought on top of the plan. They never expire and are never reset
-       by a renewal; they are shown separately in the dashboard. */
+    /* Credits bought on top of the plan or granted by a custom offer. They
+       never expire and are never reset by a renewal; shown separately. */
     purchased: breakdown.purchased,
+    /* Unused monthly credits carried into this period by an upgrade. */
+    carriedForward,
     monthlyRemaining: breakdown.monthlyRemaining,
     purchasedRemaining: breakdown.purchasedRemaining,
     remaining: creditAllowance == null ? null : breakdown.remaining,
     percent: creditsPercent,
     unlimited: creditAllowance == null,
-    exhausted: creditAllowance != null && creditsUsed >= creditAllowance,
+    exhausted: creditAllowance != null && Number(subscription.credits_used || 0) >= creditAllowance,
   };
 
   return {
@@ -114,16 +122,19 @@ export async function usageOverview(userId) {
   };
 }
 
-/* Local copy to avoid a circular import through plans.js at module load. */
+/* Local copy to avoid a circular import through plans.js at module load. It
+   follows the same rule as plans.assistantLimitFor, including the AI agent
+   allowance agreed on an active one-off custom engagement. */
 function assistantLimitForSafe(plan, subscription) {
-  if (!plan) return 0;
+  const agreed = Math.max(0, Number(subscription?.custom_offer_terms?.assistantLimit || 0));
+  if (!plan) return agreed;
   if (plan.custom) {
     const own = Math.max(0, Number(plan.assistant_limit || 0));
-    if (own > 0) return own;
+    if (own > 0) return Math.max(own, agreed);
     const assigned = subscription?.agent_allowance;
-    return assigned == null ? 0 : Math.max(0, Number(assigned));
+    return Math.max(assigned == null ? 0 : Number(assigned), agreed);
   }
-  return Math.max(0, Number(plan.assistant_limit || 0));
+  return Math.max(Math.max(0, Number(plan.assistant_limit || 0)), agreed);
 }
 
 /* Administrators hear about every usage threshold exactly once per account,

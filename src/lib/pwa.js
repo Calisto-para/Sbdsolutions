@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
  */
 
 const DISMISS_KEY = "sbd:pwa:dismissed-at";
+const INSTALLED_KEY = "sbd:pwa:installed";
 const DISMISS_DAYS = 45;
 
 let deferredPrompt = null;
@@ -26,6 +27,9 @@ if (typeof window !== "undefined") {
     deferredPrompt = null;
     try {
       localStorage.removeItem(DISMISS_KEY);
+      /* Remembered even when a browser stops reporting display-mode after the
+         install, so the install prompt is not shown again. */
+      localStorage.setItem(INSTALLED_KEY, "1");
     } catch {
       /* storage may be unavailable in private mode */
     }
@@ -35,10 +39,17 @@ if (typeof window !== "undefined") {
 
 export function isStandalone() {
   if (typeof window === "undefined") return false;
-  return (
+  if (
     window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
     window.navigator.standalone === true
-  );
+  ) {
+    return true;
+  }
+  try {
+    return localStorage.getItem(INSTALLED_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function detectPlatform() {

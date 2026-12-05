@@ -158,7 +158,11 @@ async function main() {
       cookie: admin.cookie,
     });
     check("re-verifying reports success", again.status === 200 && again.data.ok === true, `HTTP ${again.status}`);
-    check("re-verifying is flagged as already verified", again.data.alreadyVerified === true);
+    check(
+      "re-verifying re-applies nothing when the invoice already landed",
+      again.data.repaired !== true && again.data.alreadyVerified !== false,
+      JSON.stringify(again.data)
+    );
     summary = await call("/subscriptions", { cookie: customer.cookie });
     check("no duplicate credits after re-verify", Number(summary.data.usage.monthlyCreditsRemaining) === 10000, String(summary.data.usage.monthlyCreditsRemaining));
 
@@ -178,18 +182,35 @@ async function main() {
 
     /* ---------- 2. Custom request with employees ---------- */
     console.log("\n2. Website AI Chatbot custom request with employee count");
-    const missing = await call("/custom-requests", {
+    /* The form requires the team size for a chatbot request, but the API keeps
+       it optional so an older client is never rejected; the request simply
+       carries no allowance until the operator states one. */
+    const legacy = await call("/custom-requests", {
       method: "POST",
       cookie: customer.cookie,
       body: {
         kind: "subscription",
         product: "Website chatbot",
-        title: "Chatbot without a team size",
+        title: "Chatbot without a stated team size",
         email: customer.email,
         requirements: "We need a website chatbot for our support team.",
       },
     });
-    check("employee count is required for a chatbot request", missing.status === 400 && /employee/i.test(missing.data.error || ""), `HTTP ${missing.status} ${missing.data.error}`);
+    check("a request without a team size is still accepted (older clients)", legacy.status === 201, `HTTP ${legacy.status} ${legacy.data.error}`);
+
+    const invalidCount = await call("/custom-requests", {
+      method: "POST",
+      cookie: customer.cookie,
+      body: {
+        kind: "subscription",
+        product: "Website chatbot",
+        title: "Chatbot with an impossible team size",
+        email: customer.email,
+        employeeCount: 0,
+        requirements: "We need a website chatbot for our support team.",
+      },
+    });
+    check("an invalid team size is refused with a clear message", invalidCount.status === 400 && /employee/i.test(invalidCount.data.error || ""), `HTTP ${invalidCount.status} ${invalidCount.data.error}`);
 
     const request = await call("/custom-requests", {
       method: "POST",

@@ -9,8 +9,8 @@ import { mailDiagnostics } from "../mail-check.js";
 import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
-import { activatePayment, paymentView } from "../payments.js";
-import { subscriptionEntitlement } from "../plans.js";
+import { activatePayment, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
+import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 
@@ -213,6 +213,13 @@ router.get("/users/:id", async (req, res, next) => {
     const planRow = subscription?.plan_id
       ? await one("select * from plans where id = $1", [subscription.plan_id])
       : null;
+    /* The same credit arithmetic the customer sees, so the operator and the
+       customer can never disagree about allocated, used or remaining credits. */
+    const credits = planRow && subscription ? creditBreakdown(planRow, subscription) : null;
+    const agreedOffer =
+      subscription?.custom_offer_id && subscription?.custom_offer_terms
+        ? subscription.custom_offer_terms
+        : null;
 
     res.json({
       user: {
@@ -226,22 +233,35 @@ router.get("/users/:id", async (req, res, next) => {
             planId: subscription.plan_id,
             planName: planRow?.name || "",
             customPlan: Boolean(planRow?.custom && planRow?.custom_request_id),
-            creditsAllowance: planRow ? (planRow.unlimited_credits ? null : Number(planRow.credit_limit || 0)) : null,
+            creditsAllowance:
+              credits == null
+                ? null
+                : credits.planAllowance == null
+                  ? null
+                  : credits.planAllowance + credits.purchased + credits.carriedForward,
             /* Website AI has no unique-visitor allowance; WhatsApp limits live
                in their own system and are not shown here. */
-            creditsRemaining: planRow && !planRow.unlimited_credits
-              ? Math.max(0, Number(planRow.credit_limit || 0) + Number(subscription.bonus_credits || 0) - Number(subscription.credits_used || 0))
-              : null,
-            monthlyCreditsRemaining: planRow && !planRow.unlimited_credits
-              ? Math.max(0, Number(planRow.credit_limit || 0) - Number(subscription.credits_used || 0))
-              : null,
-            purchasedCreditsRemaining: (() => {
-              if (!planRow || planRow.unlimited_credits) return Number(subscription.bonus_credits || 0);
-              const monthlyUsed = Math.min(Number(subscription.monthly_credits_used || 0), Number(planRow.credit_limit || 0));
-              const purchasedUsed = Math.max(0, Number(subscription.credits_used || 0) - monthlyUsed);
-              return Math.max(0, Number(subscription.bonus_credits || 0) - purchasedUsed);
-            })(),
+            creditsUsed: credits ? credits.consumed : null,
+            creditsRemaining: credits ? credits.remaining : null,
+            monthlyCreditsRemaining: credits ? credits.monthlyRemaining : null,
+            purchasedCreditsRemaining: credits ? credits.purchasedRemaining : null,
+            carriedForwardCredits: credits ? credits.carriedForward : 0,
             assistantLimit: planRow ? Number(planRow.assistant_limit || 0) : null,
+            /* The active one-off agreement (granted credits and allowances), if
+               the customer has one on top of the recurring plan. */
+            customOffer: agreedOffer
+              ? {
+                  id: agreedOffer.offerId || subscription.custom_offer_id,
+                  name: agreedOffer.name || "",
+                  price: Number(agreedOffer.price || 0),
+                  currency: agreedOffer.currency || "USD",
+                  creditsGranted: Number(agreedOffer.creditsGranted || 0),
+                  assistantLimit: agreedOffer.assistantLimit ?? null,
+                  websiteLimit: agreedOffer.websiteLimit ?? null,
+                  activatedAt: subscription.custom_offer_activated_at || agreedOffer.activatedAt || null,
+                  expiresAt: subscription.custom_offer_expires_at || null,
+                }
+              : null,
             customActivatedAt: subscription.custom_activated_at || null,
             customPreviousPlanId: subscription.custom_previous_plan_id || null,
             status: subscription.status,
@@ -437,15 +457,27 @@ router.get("/payments", async (req, res, next) => {
          (select count(*)::int from payments where status = 'rejected') as rejected`
     );
 
-    res.json({
-      payments: rows.map((row) => ({
+    /* A verified invoice can still be sitting on an account whose plan never
+       changed (payments verified before the entitlement fix). The operator
+       needs to see that, because it is the difference between "nothing to do"
+       and "one click repairs this customer". */
+    const payments = await Promise.all(
+      rows.map(async (row) => ({
         ...paymentView(row),
         planName: row.plan_name || row.plan_id,
         customerName: row.full_name,
         customerEmail: row.email,
-      })),
-      totals,
-    });
+        /* A single unreadable invoice must never take the whole payment list
+           down, so a failed check treats the row as up to date and shows no
+           repair button rather than breaking the page. */
+        entitlementsApplied:
+          row.status === "paid"
+            ? !(await paymentEntitlementMissing(row).catch(() => false))
+            : null,
+      }))
+    );
+
+    res.json({ payments, totals });
   } catch (error) {
     next(error);
   }
@@ -461,37 +493,48 @@ router.post("/payments/:id/verify", async (req, res, next) => {
     if (payment.status === "rejected") {
       return res.status(400).json({ error: "This payment was rejected. Ask the customer to choose the plan again." });
     }
-    /* Verifying an already-paid invoice is a success, not an error: the money
-       is confirmed and the customer's account already shows it. A retry, a
-       double click or a provider webhook that got there first must leave the
-       operator with an accurate success message and must never re-apply the
-       entitlements. */
+    /* A payment that is already marked paid may never have reached the
+       customer's account: the plan was not changed and the credits were not
+       granted. Verifying it again re-applies what was paid for, instead of
+       refusing with "already paid" while the customer stays on the old plan. */
     if (payment.status === "paid") {
+      const repair = await repairPaidPayment(payment, {
+        verifiedBy: req.user.id,
+        method: payment.method || "transfer",
+      });
+      if (repair.applied) {
+        await logAudit({
+          actorId: req.user.id,
+          action: "payment.repair",
+          target: payment.id,
+          meta: { reference: payment.reference, amount: Number(payment.amount), currency: payment.currency },
+        });
+      }
       return res.json({
         ok: true,
-        alreadyVerified: true,
-        paymentId: payment.id,
-        verifiedAt: payment.verified_at,
-        message: payment.verified_at
-          ? `This payment was already verified on ${new Date(payment.verified_at).toLocaleDateString("en-GB", { dateStyle: "medium" })}. The customer's plan is active — nothing was activated again.`
-          : "This payment is already verified. The customer's plan is active — nothing was activated again.",
+        repaired: repair.applied,
+        message: repair.applied
+          ? "This payment had not been applied to the customer's account. The plan and its credits are active now."
+          : "This payment is already verified and the customer's plan and credits are up to date.",
       });
     }
 
-    const isCustom = (payment.kind || "plan") === "custom";
+    if (payment.status !== "pending") {
+      return res.status(409).json({ error: `This payment is already ${payment.status}. Nothing was activated again.` });
+    }
+
     try {
       await activatePayment(payment, { verifiedBy: req.user.id, method: payment.method || "transfer" });
     } catch (error) {
       /* Activation writes the invoice last. If the write succeeded and a later
          side effect failed, the money is confirmed: report success instead of
          telling the operator it went wrong while the customer sees it paid. */
-      const after = await one("select status, verified_at from payments where id = $1", [id]);
+      const after = await one("select status from payments where id = $1", [id]);
       if (after?.status !== "paid") {
         console.error(`[admin] payment ${payment.reference || id} activation failed: ${error.message}`);
         return res.status(400).json({
           error: error.message || "This payment could not be activated.",
           code: "ACTIVATION_FAILED",
-          paymentId: id,
         });
       }
       console.error(`[admin] payment ${payment.reference || id} activated, later step failed: ${error.message}`);
@@ -503,17 +546,17 @@ router.post("/payments/:id/verify", async (req, res, next) => {
       target: id,
       meta: { reference: payment.reference, amount: Number(payment.amount), currency: payment.currency },
     });
-    const confirmed = await one("select status, verified_at from payments where id = $1", [id]);
+    const confirmed = await one("select status from payments where id = $1", [id]);
     if (confirmed?.status !== "paid") {
       return res.status(409).json({
         error: "The payment was not marked paid, so nothing was activated. Check the invoice and try again.",
         code: "NOT_ACTIVATED",
       });
     }
+    const isCustom = (payment.kind || "plan") === "custom";
     res.json({
       ok: true,
       paymentId: id,
-      verifiedAt: confirmed.verified_at,
       message: isCustom
         ? "Payment verified. The custom offer is active and its allowances are applied."
         : "Payment verified. The customer is now on the plan.",
@@ -1902,7 +1945,9 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
     const body = z.object({
       name: z.string().trim().min(3).max(160),
       description: z.string().trim().max(4000).default(""),
-      price: z.coerce.number().positive().max(1000000),
+      /* Zero is allowed only for an offer the operator explicitly marks
+         zero-cost; the checks below enforce that pairing. */
+      price: z.coerce.number().min(0).max(1000000),
       currency: z.enum(["USD", "NGN"]).default("USD"),
       billingPeriod: z.enum(["one-off", "monthly", "annual"]).default("one-off"),
       credits: z.coerce.number().int().min(0).max(10000000).optional(),

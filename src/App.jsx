@@ -1,8 +1,10 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { useEffect } from "react";
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import Layout from "./components/Layout";
 import RouteMeta from "./components/RouteMeta";
 import PwaInstall from "./components/PwaInstall";
+import { listenForPushNavigation } from "./lib/push";
 import Home from "./pages/Home";
 import Services from "./pages/Services";
 import Pricing from "./pages/Pricing";
@@ -28,6 +30,14 @@ import Dashboard from "./pages/dashboard/Dashboard";
 import Admin from "./pages/admin/Admin";
 
 /* Old .html addresses still resolve, in-app, to the clean routes. */
+/* A notification tap opens its conversation inside the running app instead of
+   reloading the shell. The worker posts the app-relative link it received. */
+function PushNavigationBridge() {
+  const navigate = useNavigate();
+  useEffect(() => listenForPushNavigation((link) => navigate(link)), [navigate]);
+  return null;
+}
+
 const LEGACY = {
   "/index.html": "/",
   "/src/index.html": "/",
@@ -56,6 +66,7 @@ export default function App() {
   return (
     <AuthProvider>
       <RouteMeta />
+      <PushNavigationBridge />
       <PwaInstall />
       <Routes>
         {Object.entries(LEGACY).map(([from, to]) => (

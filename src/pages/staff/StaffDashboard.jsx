@@ -6,6 +6,7 @@ import LiveChat from "../dashboard/LiveChat";
 import StaffNotifications from "./StaffNotifications";
 import StaffOverview from "./StaffOverview";
 import StaffProfile from "./StaffProfile";
+import NotificationSetup from "../../components/NotificationSetup";
 
 /* Staff workspace.
  *
@@ -193,6 +194,7 @@ export default function StaffDashboard({ initialConversationId = "" }) {
           <div className="dash-loading">Loading your support inbox…</div>
         ) : (
           <div className="dash-body">
+            <NotificationSetup userId={user?.id} />
             {activeTab === "overview" ? (
               <StaffOverview
                 context={context}

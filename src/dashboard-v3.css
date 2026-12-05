@@ -2786,11 +2786,13 @@
 
 /* Custom requests form controls ----------------------------------------- */
 
-/* These fields live directly in a .form-grid (not in .dash-form or .field),
-   so they were falling back to the browser's own input styling. Give them the
-   same surface, radius, padding and focus ring as every other dashboard and
-   website field. */
-.dash-stack .form-grid > label {
+/* These fields sit directly in a .form-grid or in a .req-form fieldset (not
+   in .dash-form or .field), so they were falling back to the browser's own
+   input styling — most visibly the "What should the solution do?" textarea.
+   Give every one of them the same surface, radius, padding and focus ring as
+   the rest of the dashboard and website fields. */
+.dash-stack .form-grid > label,
+.dash-stack .req-form label {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2799,8 +2801,10 @@
   color: var(--ink);
 }
 
-.dash-stack .form-grid > label input,
-.dash-stack .form-grid > label textarea {
+.dash-stack .form-grid > label input:not([type="checkbox"]):not([type="radio"]),
+.dash-stack .form-grid > label textarea,
+.dash-stack .req-form label input:not([type="checkbox"]):not([type="radio"]),
+.dash-stack .req-form label textarea {
   width: 100%;
   padding: 11px 13px;
   border: 1px solid var(--line-strong);
@@ -2813,21 +2817,48 @@
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.dash-stack .form-grid > label textarea {
+.dash-stack .form-grid > label textarea,
+.dash-stack .req-form label textarea {
   min-height: 120px;
   resize: vertical;
 }
 
 .dash-stack .form-grid > label input::placeholder,
-.dash-stack .form-grid > label textarea::placeholder {
+.dash-stack .form-grid > label textarea::placeholder,
+.dash-stack .req-form label input::placeholder,
+.dash-stack .req-form label textarea::placeholder {
   color: var(--muted-light, #8b9ab0);
 }
 
-.dash-stack .form-grid > label input:focus,
-.dash-stack .form-grid > label textarea:focus {
+.dash-stack .form-grid > label input:not([type="checkbox"]):not([type="radio"]):focus,
+.dash-stack .form-grid > label textarea:focus,
+.dash-stack .req-form label input:not([type="checkbox"]):not([type="radio"]):focus,
+.dash-stack .req-form label textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(26, 86, 240, 0.14);
   outline: none;
+}
+
+/* Checkbox rows keep the box inline with its label instead of stretching it
+   across the column like a text field. */
+.dash-stack .form-grid > label.admin-check,
+.dash-stack .req-form label.admin-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.dash-stack .form-grid > label.admin-check input[type="checkbox"],
+.dash-stack .req-form label.admin-check input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--accent);
 }
 
 /* Website knowledge synchronisation ------------------------------------- */

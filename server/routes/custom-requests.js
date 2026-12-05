@@ -9,21 +9,40 @@ router.use(requireOwnerAuth);
 
 const STATUSES = ["pending", "reviewing", "offer_sent", "awaiting_customer", "approved", "rejected", "completed"];
 
-const createSchema = z.object({
-  kind: z.enum(["service", "subscription"]).default("service"),
-  product: z.string().trim().max(120).default(""),
-  title: z.string().trim().min(3).max(160),
-  contactName: z.string().trim().max(120).default(""),
-  businessName: z.string().trim().max(160).default(""),
-  email: z.string().trim().email().max(200),
-  phone: z.string().trim().max(40).default(""),
-  expectedUsage: z.string().trim().max(1000).default(""),
-  requirements: z.string().trim().min(20, "Describe the requirement in at least 20 characters.").max(6000),
-  websites: z.coerce.number().int().min(0).max(1000).optional(),
-  whatsappNumbers: z.coerce.number().int().min(0).max(1000).optional(),
-  budget: z.string().trim().max(120).default(""),
-  billingPreference: z.string().trim().max(120).default(""),
-});
+const createSchema = z
+  .object({
+    kind: z.enum(["service", "subscription"]).default("service"),
+    product: z.string().trim().max(120).default(""),
+    title: z.string().trim().min(3).max(160),
+    contactName: z.string().trim().max(120).default(""),
+    businessName: z.string().trim().max(160).default(""),
+    email: z.string().trim().email().max(200),
+    phone: z.string().trim().max(40).default(""),
+    expectedUsage: z.string().trim().max(1000).default(""),
+    requirements: z.string().trim().min(20, "Describe the requirement in at least 20 characters.").max(6000),
+    websites: z.coerce.number().int().min(0).max(1000).optional(),
+    whatsappNumbers: z.coerce.number().int().min(0).max(1000).optional(),
+    /* Employees / support staff who will use the chatbot. Stored on the request
+       and carried into the offer, so the agreed seat allowance can be applied
+       when the customer pays. */
+    employeeCount: z.coerce
+      .number()
+      .int("Enter the number of employees as a whole number.")
+      .min(1, "Enter at least 1 employee or support staff member.")
+      .max(10000, "That number is too high — enter the number you will actually use.")
+      .optional(),
+    budget: z.string().trim().max(120).default(""),
+    billingPreference: z.string().trim().max(120).default(""),
+  })
+  .superRefine((data, ctx) => {
+    if (/chatbot/i.test(data.product) && data.employeeCount == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["employeeCount"],
+        message: "Tell us how many employees or support staff will use the chatbot.",
+      });
+    }
+  });
 
 const respondSchema = z.object({
   action: z.enum(["accept", "decline", "revision"]),
@@ -41,6 +60,7 @@ const offerView = (row) => ({
   customerLimit: row.customer_limit,
   websiteLimit: row.website_limit,
   assistantLimit: row.assistant_limit,
+  staffAllowance: row.staff_allowance == null ? null : Number(row.staff_allowance),
   zeroCost: Boolean(row.zero_cost),
   includedFeatures: row.included_features,
   conditions: row.conditions,
@@ -73,6 +93,7 @@ router.get("/", async (req, res, next) => {
         billingPreference: row.billing_preference,
         websites: row.websites,
         whatsappNumbers: row.whatsapp_numbers,
+        employeeCount: row.employee_count,
         status: row.status,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -90,13 +111,14 @@ router.post("/", async (req, res, next) => {
     const created = await one(
       `insert into custom_requests
          (user_id, kind, product, title, contact_name, business_name, email, phone, expected_usage,
-          requirements, websites, whatsapp_numbers, budget, billing_preference)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+          requirements, websites, whatsapp_numbers, employee_count, budget, billing_preference)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        returning *`,
       [
         req.user.id, input.kind, input.product, input.title, input.contactName, input.businessName,
         input.email, input.phone, input.expectedUsage, input.requirements,
-        input.websites ?? null, input.whatsappNumbers ?? null, input.budget, input.billingPreference,
+        input.websites ?? null, input.whatsappNumbers ?? null, input.employeeCount ?? null,
+        input.budget, input.billingPreference,
       ]
     );
     res.status(201).json({ request: { id: created.id, status: created.status } });

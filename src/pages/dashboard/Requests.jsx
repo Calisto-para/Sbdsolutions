@@ -11,8 +11,44 @@ const PRODUCT_OPTIONS = ["Website chatbot", "WhatsApp messaging", "Website/chatb
   (value) => ({ value, label: value })
 );
 
+const STATUS_LABELS = {
+  pending: "Submitted",
+  reviewing: "In review",
+  offer_sent: "Offer ready",
+  awaiting_customer: "Awaiting payment",
+  approved: "Active",
+  rejected: "Declined",
+  completed: "Completed",
+};
+
+const OFFER_LABELS = {
+  draft: "Draft",
+  sent: "Awaiting your reply",
+  accepted: "Accepted — payment due",
+  paid: "Active",
+  declined: "Declined",
+  revision_requested: "Changes requested",
+  withdrawn: "Withdrawn",
+};
+
 const when = (value) => (value ? new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium" }) : "—");
-const empty = { kind: "service", product: "Website chatbot", title: "", requirements: "", expectedUsage: "", budget: "", billingPreference: "", websites: "", whatsappNumbers: "" };
+const money = (amount, currency = "USD") =>
+  `${currency} ${Number(amount || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const statusClass = (status) => `req-status req-status--${String(status || "").replace(/_/g, "-")}`;
+const isChatbot = (product) => /chatbot/i.test(product || "");
+
+const empty = {
+  kind: "service",
+  product: "Website chatbot",
+  title: "",
+  requirements: "",
+  expectedUsage: "",
+  budget: "",
+  billingPreference: "",
+  websites: "",
+  whatsappNumbers: "",
+  employeeCount: "",
+};
 
 export default function Requests({ user }) {
   const [rows, setRows] = useState([]);
@@ -30,17 +66,27 @@ export default function Requests({ user }) {
       setError(err.message);
     }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
+
+  const field = (key) => ({
+    value: form[key],
+    onChange: (event) => setForm({ ...form, [key]: event.target.value }),
+  });
 
   const submit = async (event) => {
     event.preventDefault();
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true);
+    setError("");
+    setNotice("");
     try {
       const body = { ...form };
-      if (!body.websites) delete body.websites;
-      if (!body.whatsappNumbers) delete body.whatsappNumbers;
+      for (const key of ["websites", "whatsappNumbers", "employeeCount"]) {
+        if (body[key] === "" || body[key] == null) delete body[key];
+      }
       await api("/custom-requests", { method: "POST", body });
-      setNotice("Request submitted. Our team will review it and send an offer.");
+      setNotice("Request submitted. Our team reviews it and sends you a written offer — nothing is charged yet.");
       setForm({ ...empty, email: user?.email || "" });
       await load();
     } catch (err) {
@@ -51,13 +97,16 @@ export default function Requests({ user }) {
   };
 
   const respond = async (request, offer, action) => {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true);
+    setError("");
+    setNotice("");
     try {
       const result = await api(`/custom-requests/${request.id}/offers/${offer.id}/respond`, {
         method: "POST",
         body: { action, note: note[offer.id] || "" },
       });
       setNotice(result.message || "Saved.");
+      setNote({ ...note, [offer.id]: "" });
       await load();
     } catch (err) {
       setError(err.message);
@@ -68,108 +117,317 @@ export default function Requests({ user }) {
 
   return (
     <div className="dash-stack">
-      <section className="panel">
-        <h2>Request a custom plan</h2>
-        <p className="ticket-meta">
-          Need higher allowances, several websites or WhatsApp messaging beyond the standard plans? Describe it here.
-          We review every request and reply with a written offer. Nothing is charged until you accept an offer and pay
-          its invoice.
-        </p>
-        {error ? <div className="form-alert form-alert--error">{error}</div> : null}
-        {notice ? <div className="form-alert">{notice}</div> : null}
-        <form className="form-grid" onSubmit={submit}>
-          <label>Request type
-            <SelectField
-              id="request-kind"
-              value={form.kind}
-              onChange={(value) => setForm({ ...form, kind: value })}
-              options={KIND_OPTIONS}
-              ariaLabel="Request type"
-            />
-          </label>
-          <label>Product
-            <SelectField
-              id="request-product"
-              value={form.product}
-              onChange={(value) => setForm({ ...form, product: value })}
-              options={PRODUCT_OPTIONS}
-              ariaLabel="Product"
-            />
-          </label>
-          <label>Title
-            <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. 5 websites with 40k credits" />
-          </label>
-          <label>Contact email
-            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-          </label>
-          <label>Expected monthly usage
-            <input value={form.expectedUsage} onChange={(e) => setForm({ ...form, expectedUsage: e.target.value })} placeholder="Conversations, replies, credits…" />
-          </label>
-          <label>Budget (optional)
-            <input value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} placeholder="e.g. $100/month" />
-          </label>
-          <label>Billing preference (optional)
-            <input value={form.billingPreference} onChange={(e) => setForm({ ...form, billingPreference: e.target.value })} placeholder="Monthly, annual, one-off" />
-          </label>
-          <label>Websites
-            <input type="number" min="0" value={form.websites} onChange={(e) => setForm({ ...form, websites: e.target.value })} />
-          </label>
-          <label>WhatsApp numbers
-            <input type="number" min="0" value={form.whatsappNumbers} onChange={(e) => setForm({ ...form, whatsappNumbers: e.target.value })} />
-          </label>
-          <label className="form-grid__full">Requirements
-            <textarea required minLength={20} rows={5} value={form.requirements} onChange={(e) => setForm({ ...form, requirements: e.target.value })} placeholder="Tell us exactly what you need, what you have today and any deadlines." />
-          </label>
-          <div className="form-grid__full">
-            <button className="btn btn--primary" disabled={busy}>{busy ? "Submitting…" : "Submit request"}</button>
+      <section className="req-hero">
+        <div className="req-hero__body">
+          <span className="req-eyebrow">Custom requests</span>
+          <h2>Build the plan that fits your business</h2>
+          <p>
+            Need more employees, several websites, higher AI credits or WhatsApp messaging? Describe it once and our
+            team replies with a written offer. You are only charged after you accept an offer and its invoice is
+            verified.
+          </p>
+        </div>
+        <ol className="req-steps">
+          <li className="req-step">
+            <span>1</span>
+            <div>
+              <strong>Tell us what you need</strong>
+              <p>Products, team size and budget — all in one form.</p>
+            </div>
+          </li>
+          <li className="req-step">
+            <span>2</span>
+            <div>
+              <strong>Receive a written offer</strong>
+              <p>Fixed price, credits and seat allowance.</p>
+            </div>
+          </li>
+          <li className="req-step">
+            <span>3</span>
+            <div>
+              <strong>Accept and activate</strong>
+              <p>Your allowances apply once the payment is verified.</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      {error ? <div className="form-alert form-alert--error">{error}</div> : null}
+      {notice ? <div className="form-alert form-alert--ok">{notice}</div> : null}
+
+      <section className="panel req-panel">
+        <div className="panel-head">
+          <h2>New request</h2>
+          <p>Everything here is used to prepare an accurate offer. You can request a change before accepting.</p>
+        </div>
+
+        <form className="req-form" onSubmit={submit}>
+          <fieldset className="req-fieldset">
+            <legend>What you need</legend>
+            <div className="form-grid">
+              <label>
+                Request type
+                <SelectField
+                  id="request-kind"
+                  value={form.kind}
+                  onChange={(value) => setForm({ ...form, kind: value })}
+                  options={KIND_OPTIONS}
+                  ariaLabel="Request type"
+                />
+              </label>
+              <label>
+                Product
+                <SelectField
+                  id="request-product"
+                  value={form.product}
+                  onChange={(value) => setForm({ ...form, product: value })}
+                  options={PRODUCT_OPTIONS}
+                  ariaLabel="Product"
+                />
+              </label>
+              <label className="form-grid__full">
+                Title
+                <input
+                  required
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="e.g. Website chatbot for 12 support staff"
+                />
+                <span className="req-hint">A short summary our team sees first.</span>
+              </label>
+              <label className="form-grid__full">
+                Contact email
+                <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                <span className="req-hint">The offer and invoice notices go to this address.</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset className="req-fieldset">
+            <legend>Your team and setup</legend>
+            <div className="form-grid">
+              <label className={isChatbot(form.product) ? "req-field req-field--key" : "req-field"}>
+                Employees / support staff
+                {isChatbot(form.product) ? <span className="req-required">Required</span> : null}
+                <input
+                  type="number"
+                  min="1"
+                  max="10000"
+                  step="1"
+                  inputMode="numeric"
+                  required={isChatbot(form.product)}
+                  placeholder="e.g. 12"
+                  {...field("employeeCount")}
+                />
+                <span className="req-hint">
+                  How many of your employees will use the chatbot or take over conversations? This becomes the agreed
+                  support-staff seat allowance on your offer.
+                </span>
+              </label>
+              <label>
+                Websites
+                <input type="number" min="0" inputMode="numeric" placeholder="e.g. 2" {...field("websites")} />
+                <span className="req-hint">Leave empty if you are not sure yet.</span>
+              </label>
+              <label>
+                WhatsApp numbers
+                <input type="number" min="0" inputMode="numeric" placeholder="e.g. 1" {...field("whatsappNumbers")} />
+              </label>
+              <label>
+                Expected monthly usage
+                <input placeholder="Conversations, replies, credits…" {...field("expectedUsage")} />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset className="req-fieldset">
+            <legend>Budget and billing</legend>
+            <div className="form-grid">
+              <label>
+                Budget (optional)
+                <input placeholder="e.g. $100/month" {...field("budget")} />
+              </label>
+              <label>
+                Billing preference (optional)
+                <input placeholder="Monthly, annual, one-off" {...field("billingPreference")} />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset className="req-fieldset">
+            <legend>Requirements</legend>
+            <label className="form-grid__full">
+              What should the solution do?
+              <textarea
+                required
+                minLength={20}
+                rows={5}
+                placeholder="Tell us exactly what you need, what you have today and any deadlines."
+                {...field("requirements")}
+              />
+              <span className="req-hint">At least 20 characters. The more detail, the more accurate the offer.</span>
+            </label>
+          </fieldset>
+
+          <div className="req-form__actions">
+            <button className="btn btn--primary" disabled={busy}>
+              {busy ? "Submitting…" : "Submit request"}
+            </button>
+            <span className="req-hint">No payment is taken when you submit.</span>
           </div>
         </form>
       </section>
 
-      <section className="panel">
-        <h2>Your requests</h2>
-        {rows.length === 0 ? <p className="ticket-meta">No requests yet.</p> : (
-          <div className="dash-stack">
+      <section className="panel req-panel">
+        <div className="panel-head panel-head--row">
+          <div>
+            <h2>Your requests</h2>
+            <p>Offers, decisions and the allowances that are active on your account.</p>
+          </div>
+          <span className="req-count">{rows.length}</span>
+        </div>
+
+        {rows.length === 0 ? (
+          <div className="empty">No requests yet. Submit one above and our team will reply with an offer.</div>
+        ) : (
+          <div className="req-list">
             {rows.map((request) => (
-              <article key={request.id} className="panel panel--nested">
-                <div className="panel-head panel-head--row">
+              <article key={request.id} className="req-card">
+                <header className="req-card__head">
                   <div>
                     <h3>{request.title}</h3>
-                    <p className="ticket-meta">{request.kind === "subscription" ? "Custom subscription" : "Service"} · {request.product || "General"} · submitted {when(request.createdAt)}</p>
-                  </div>
-                  <span className="ticket-status">{request.status.replace(/_/g, " ")}</span>
-                </div>
-                <p>{request.requirements}</p>
-                {request.offers.length === 0 ? <p className="ticket-meta">No offer yet — we are reviewing your request.</p> : request.offers.map((offer) => (
-                  <div key={offer.id} className="dash-stack">
-                    <h4>{offer.name} — {offer.currency} {offer.price.toFixed(2)} {offer.billingPeriod !== "one-off" ? `/ ${offer.billingPeriod}` : "(one-off)"}</h4>
-                    <p>{offer.description}</p>
-                    {offer.includedFeatures ? <p className="ticket-meta">Includes: {offer.includedFeatures}</p> : null}
-                    {offer.conditions ? <p className="ticket-meta">Conditions: {offer.conditions}</p> : null}
-                    <p className="ticket-meta">
-                      {offer.credits ? `${offer.credits.toLocaleString()} credits · ` : ""}
-                      {offer.websiteLimit ? `${offer.websiteLimit} websites · ` : ""}
-                      {offer.customerLimit ? `${offer.customerLimit.toLocaleString()} customers · ` : ""}
-                      {offer.assistantLimit || offer.websiteLimit ? `${offer.assistantLimit || offer.websiteLimit} AI agents/websites · ` : ""}
-                      offer {offer.status} · expires {when(offer.expiresAt)}
+                    <p className="req-meta">
+                      <span>{request.kind === "subscription" ? "Custom subscription" : "Service"}</span>
+                      <span>{request.product || "General"}</span>
+                      <span>Submitted {when(request.createdAt)}</span>
                     </p>
-                    {offer.status === "sent" ? (
-                      <div className="dash-stack">
-                        <textarea rows={2} placeholder="Optional note for the team (required for a revision)" value={note[offer.id] || ""} onChange={(e) => setNote({ ...note, [offer.id]: e.target.value })} />
-                        <div className="panel-actions">
-                          <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => respond(request, offer, "accept")}>Accept offer</button>
-                          <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => respond(request, offer, "revision")}>Request changes</button>
-                          <button className="btn btn--ghost btn--sm btn--danger" disabled={busy} onClick={() => respond(request, offer, "decline")}>Decline</button>
-                        </div>
-                      </div>
-                    ) : null}
-                    {offer.zeroCost ? <p className="ticket-meta">Zero-cost offer — approved by SBD, no payment required.</p> : null}
-                    {offer.status === "accepted" ? (
-                      <p className="ticket-meta">Accepted — pay invoice SBD-CR-{offer.id.slice(0, 8).toUpperCase()} from your Subscription page. Approval follows verified payment.</p>
-                    ) : null}
-                    {offer.revisionNote ? <p className="ticket-meta">Your note: {offer.revisionNote}</p> : null}
                   </div>
-                ))}
+                  <span className={statusClass(request.status)}>{STATUS_LABELS[request.status] || request.status}</span>
+                </header>
+
+                <div className="req-chips">
+                  {request.employeeCount ? (
+                    <span className="req-chip req-chip--strong">
+                      {request.employeeCount} employee{request.employeeCount === 1 ? "" : "s"}
+                    </span>
+                  ) : null}
+                  {request.websites ? <span className="req-chip">{request.websites} website(s)</span> : null}
+                  {request.whatsappNumbers ? <span className="req-chip">{request.whatsappNumbers} WhatsApp number(s)</span> : null}
+                  {request.budget ? <span className="req-chip">Budget {request.budget}</span> : null}
+                  {request.billingPreference ? <span className="req-chip">{request.billingPreference}</span> : null}
+                </div>
+
+                <p className="req-requirements">{request.requirements}</p>
+
+                {request.offers.length === 0 ? (
+                  <p className="req-pending">No offer yet — our team is reviewing your request.</p>
+                ) : (
+                  request.offers.map((offer) => (
+                    <div key={offer.id} className={`req-offer req-offer--${offer.status}`}>
+                      <div className="req-offer__head">
+                        <div>
+                          <h4>{offer.name}</h4>
+                          <p className="req-meta">
+                            <span>
+                              {offer.billingPeriod === "one-off"
+                                ? "One-off engagement"
+                                : `Billed ${offer.billingPeriod === "annual" ? "yearly" : "monthly"}`}
+                            </span>
+                            <span>Offer valid until {when(offer.expiresAt)}</span>
+                          </p>
+                        </div>
+                        <div className="req-price">
+                          {money(offer.price, offer.currency)}
+                          <span>{offer.billingPeriod === "one-off" ? "one-off" : `per ${offer.billingPeriod}`}</span>
+                        </div>
+                        <span className={statusClass(offer.status)}>{OFFER_LABELS[offer.status] || offer.status}</span>
+                      </div>
+
+                      {offer.description ? <p className="req-offer__desc">{offer.description}</p> : null}
+
+                      <dl className="req-facts">
+                        <div>
+                          <dt>Employees / seats</dt>
+                          <dd>{offer.staffAllowance == null ? "By agreement" : offer.staffAllowance}</dd>
+                        </div>
+                        <div>
+                          <dt>SBD AI credits</dt>
+                          <dd>{offer.credits == null ? "—" : Number(offer.credits).toLocaleString("en-GB")}</dd>
+                        </div>
+                        <div>
+                          <dt>AI agents</dt>
+                          <dd>{offer.assistantLimit ?? offer.websiteLimit ?? "—"}</dd>
+                        </div>
+                        <div>
+                          <dt>Websites</dt>
+                          <dd>{offer.websiteLimit ?? "—"}</dd>
+                        </div>
+                        <div>
+                          <dt>Website visitors</dt>
+                          <dd>{offer.customerLimit == null ? "Unlimited" : Number(offer.customerLimit).toLocaleString("en-GB")}</dd>
+                        </div>
+                      </dl>
+
+                      {offer.includedFeatures ? (
+                        <div className="req-offer__block">
+                          <span>Included</span>
+                          <p>{offer.includedFeatures}</p>
+                        </div>
+                      ) : null}
+                      {offer.conditions ? (
+                        <div className="req-offer__block">
+                          <span>Conditions</span>
+                          <p>{offer.conditions}</p>
+                        </div>
+                      ) : null}
+
+                      {offer.zeroCost ? (
+                        <p className="req-offer__note">Zero-cost offer — approved by SBD, no payment required.</p>
+                      ) : null}
+                      {offer.status === "accepted" ? (
+                        <p className="req-offer__note">
+                          Accepted — pay invoice <strong>SBD-CR-{offer.id.slice(0, 8).toUpperCase()}</strong> from your
+                          Subscription page. Your allowances activate as soon as the payment is verified.
+                        </p>
+                      ) : null}
+                      {offer.revisionNote ? <p className="req-offer__note">Your note: {offer.revisionNote}</p> : null}
+
+                      {offer.status === "sent" ? (
+                        <div className="req-offer__actions">
+                          <textarea
+                            rows={2}
+                            placeholder="Optional note for the team (required if you request changes)"
+                            value={note[offer.id] || ""}
+                            onChange={(e) => setNote({ ...note, [offer.id]: e.target.value })}
+                          />
+                          <div className="panel-actions">
+                            <button
+                              className="btn btn--primary btn--sm"
+                              disabled={busy}
+                              onClick={() => respond(request, offer, "accept")}
+                            >
+                              Accept offer
+                            </button>
+                            <button
+                              className="btn btn--ghost btn--sm"
+                              disabled={busy}
+                              onClick={() => respond(request, offer, "revision")}
+                            >
+                              Request changes
+                            </button>
+                            <button
+                              className="btn btn--ghost btn--sm btn--danger"
+                              disabled={busy}
+                              onClick={() => respond(request, offer, "decline")}
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))
+                )}
               </article>
             ))}
           </div>

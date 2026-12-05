@@ -453,30 +453,75 @@ router.get("/payments", async (req, res, next) => {
 
 router.post("/payments/:id/verify", async (req, res, next) => {
   try {
-    const payment = await one("select * from payments where id = $1", [req.params.id]);
+    /* A bad id must be a clear 400, not a database cast error surfacing as a
+       generic 500 "Something went wrong". */
+    const { id } = z.object({ id: z.string().uuid("That payment reference is not valid.") }).parse(req.params);
+    const payment = await one("select * from payments where id = $1", [id]);
     if (!payment) return res.status(404).json({ error: "Payment not found." });
     if (payment.status === "rejected") {
       return res.status(400).json({ error: "This payment was rejected. Ask the customer to choose the plan again." });
     }
-    if (payment.status !== "pending") {
-      return res.status(409).json({ error: `This payment is already ${payment.status}. Nothing was activated again.` });
+    /* Verifying an already-paid invoice is a success, not an error: the money
+       is confirmed and the customer's account already shows it. A retry, a
+       double click or a provider webhook that got there first must leave the
+       operator with an accurate success message and must never re-apply the
+       entitlements. */
+    if (payment.status === "paid") {
+      return res.json({
+        ok: true,
+        alreadyVerified: true,
+        paymentId: payment.id,
+        verifiedAt: payment.verified_at,
+        message: payment.verified_at
+          ? `This payment was already verified on ${new Date(payment.verified_at).toLocaleDateString("en-GB", { dateStyle: "medium" })}. The customer's plan is active — nothing was activated again.`
+          : "This payment is already verified. The customer's plan is active — nothing was activated again.",
+      });
     }
 
-    await activatePayment(payment, { verifiedBy: req.user.id, method: payment.method || "transfer" });
+    const isCustom = (payment.kind || "plan") === "custom";
+    try {
+      await activatePayment(payment, { verifiedBy: req.user.id, method: payment.method || "transfer" });
+    } catch (error) {
+      /* Activation writes the invoice last. If the write succeeded and a later
+         side effect failed, the money is confirmed: report success instead of
+         telling the operator it went wrong while the customer sees it paid. */
+      const after = await one("select status, verified_at from payments where id = $1", [id]);
+      if (after?.status !== "paid") {
+        console.error(`[admin] payment ${payment.reference || id} activation failed: ${error.message}`);
+        return res.status(400).json({
+          error: error.message || "This payment could not be activated.",
+          code: "ACTIVATION_FAILED",
+          paymentId: id,
+        });
+      }
+      console.error(`[admin] payment ${payment.reference || id} activated, later step failed: ${error.message}`);
+    }
+
     await logAudit({
       actorId: req.user.id,
       action: "payment.verify",
-      target: payment.id,
+      target: id,
       meta: { reference: payment.reference, amount: Number(payment.amount), currency: payment.currency },
     });
-    const isCustom = (payment.kind || "plan") === "custom";
+    const confirmed = await one("select status, verified_at from payments where id = $1", [id]);
+    if (confirmed?.status !== "paid") {
+      return res.status(409).json({
+        error: "The payment was not marked paid, so nothing was activated. Check the invoice and try again.",
+        code: "NOT_ACTIVATED",
+      });
+    }
     res.json({
       ok: true,
+      paymentId: id,
+      verifiedAt: confirmed.verified_at,
       message: isCustom
-        ? "Payment verified. The custom request is approved."
+        ? "Payment verified. The custom offer is active and its allowances are applied."
         : "Payment verified. The customer is now on the plan.",
     });
   } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "That payment reference is not valid." });
+    }
     next(error);
   }
 });
@@ -1776,6 +1821,7 @@ router.get("/custom-requests", async (req, res, next) => {
         id: row.id, title: row.title, kind: row.kind, product: row.product, status: row.status,
         requirements: row.requirements, expectedUsage: row.expected_usage, budget: row.budget,
         billingPreference: row.billing_preference, websites: row.websites, whatsappNumbers: row.whatsapp_numbers,
+        employeeCount: row.employee_count,
         adminNotes: row.admin_notes, assignedTo: row.assigned_to, offerCount: row.offer_count,
         customer: { id: row.user_id, name: row.customer_name, email: row.customer_email },
         createdAt: row.created_at, updatedAt: row.updated_at,
@@ -1801,7 +1847,8 @@ router.get("/custom-requests/:id", async (req, res, next) => {
         id: request.id, title: request.title, kind: request.kind, product: request.product,
         status: request.status, requirements: request.requirements, expectedUsage: request.expected_usage,
         budget: request.budget, billingPreference: request.billing_preference, websites: request.websites,
-        whatsappNumbers: request.whatsapp_numbers, adminNotes: request.admin_notes, assignedTo: request.assigned_to,
+        whatsappNumbers: request.whatsapp_numbers, employeeCount: request.employee_count,
+        adminNotes: request.admin_notes, assignedTo: request.assigned_to,
         contactName: request.contact_name, businessName: request.business_name, email: request.email, phone: request.phone,
         customer: { id: request.user_id, name: request.customer_name, email: request.customer_email },
         createdAt: request.created_at, updatedAt: request.updated_at,
@@ -1810,6 +1857,7 @@ router.get("/custom-requests/:id", async (req, res, next) => {
         id: offer.id, name: offer.name, description: offer.description, price: Number(offer.price),
         currency: offer.currency, billingPeriod: offer.billing_period, credits: offer.credits,
         customerLimit: offer.customer_limit, websiteLimit: offer.website_limit,
+        staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
         includedFeatures: offer.included_features, conditions: offer.conditions, status: offer.status,
         revisionNote: offer.revision_note, paymentId: offer.payment_id, expiresAt: offer.expires_at,
         createdAt: offer.created_at,
@@ -1861,6 +1909,9 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
       customerLimit: z.coerce.number().int().min(0).max(1000000).optional(),
       websiteLimit: z.coerce.number().int().min(0).max(10000).optional(),
       assistantLimit: z.coerce.number().int().min(0).max(10000).optional(),
+      /* Employee / support-staff seat allowance agreed with the customer. Left
+         empty it defaults to the number stated on the request. */
+      staffAllowance: z.coerce.number().int().min(0).max(10000).optional(),
       zeroCost: z.boolean().default(false),
       includedFeatures: z.string().trim().max(2000).default(""),
       conditions: z.string().trim().max(2000).default(""),
@@ -1877,15 +1928,17 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
     if (!body.zeroCost && Number(body.price) <= 0) {
       return res.status(400).json({ error: "Set a price, or explicitly mark the offer zero-cost." });
     }
+    const staffAllowance = body.staffAllowance ?? (request.employee_count == null ? null : Number(request.employee_count));
     const offer = await one(
       `insert into custom_offers
          (request_id, name, description, price, currency, billing_period, credits, customer_limit,
-          website_limit, assistant_limit, zero_cost, included_features, conditions, expires_at, status)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now() + ($14 || ' days')::interval, $15)
+          website_limit, assistant_limit, staff_allowance, zero_cost, included_features, conditions,
+          expires_at, status)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now() + ($15 || ' days')::interval, $16)
        returning *`,
       [request.id, body.name, body.description, body.price, body.currency, body.billingPeriod,
        body.credits ?? null, body.customerLimit ?? null, body.websiteLimit ?? null,
-       body.assistantLimit ?? null, body.zeroCost,
+       body.assistantLimit ?? null, staffAllowance, body.zeroCost,
        body.includedFeatures, body.conditions, String(body.expiresInDays), body.send ? "sent" : "draft"]
     );
     if (body.send) {
@@ -1896,7 +1949,7 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
         link: "/dashboard?tab=requests", dedupeKey: `offer:${offer.id}`,
       }).catch(() => {});
     }
-    await logAudit({ actorId: req.user.id, action: "custom_request.offer", target: request.id, meta: { offerId: offer.id, price: body.price, currency: body.currency } });
+    await logAudit({ actorId: req.user.id, action: "custom_request.offer", target: request.id, meta: { offerId: offer.id, price: body.price, currency: body.currency, staffAllowance } });
     res.status(201).json({ ok: true, offer: { id: offer.id, status: offer.status }, message: body.send ? "Offer sent." : "Draft saved." });
   } catch (error) {
     if (error?.name === "ZodError") return res.status(400).json({ error: error.issues[0]?.message || "Check the offer." });

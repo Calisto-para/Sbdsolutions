@@ -850,6 +850,15 @@ create table if not exists data_repairs (
   applied_at timestamptz not null default now()
 );
 
+/* ---------- Custom request employee allowance ---------------------------- */
+/* How many employees / support staff will use the requested chatbot. It is
+   captured with the request, snapshotted onto the offer the operator agrees
+   with the customer, and applied to the subscription (as the support-staff
+   seat allowance) when the offer is paid or accepted at zero cost. Existing
+   rows stay NULL — "not stated" — never an invented zero. */
+alter table custom_requests add column if not exists employee_count integer;
+alter table custom_offers add column if not exists staff_allowance integer;
+
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was
    deleted. The conversation row itself stays so Previous Chats keeps the

@@ -50,11 +50,15 @@ export default function AdminPayments() {
     setError("");
     setNotice("");
     try {
+      /* The API answers 200 for a payment that was already verified (a retry, a
+         double click, or a provider webhook that got there first). That is a
+         success: the money is confirmed and the customer's plan is active. */
       const result = await api(`/admin/payments/${id}/verify`, { method: "POST" });
-      setNotice(result.message);
-      load();
+      setNotice(result.message || "Payment verified.");
+      await load(status, query);
     } catch (err) {
       setError(err.message);
+      await load(status, query);
     } finally {
       setBusy("");
     }

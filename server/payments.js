@@ -3,7 +3,7 @@ import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
 import { createNotification } from "./notify.js";
-import { recordCreditTransaction } from "./plans.js";
+import { DEFAULT_PLAN, recordCreditTransaction } from "./plans.js";
 import { unblockService } from "./cancellation.js";
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
@@ -440,6 +440,20 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
   return { activated: true, payment: activated, message: `Payment received — ${what}.` };
 }
 
+/* A verified payment must always land on a real subscription row. A brand-new
+   signup, an operator-created account, or an account whose row was removed may
+   not have one yet — and every activation branch below is an UPDATE. Without
+   this, the payment was marked paid while the plan, credits and allowances
+   silently never applied. Existing rows are never touched here. */
+async function ensureSubscriptionRow(userId, planId, { status = "active", aiEnabled = true } = {}) {
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, $2, $3, $4, now() + interval '30 days')
+     on conflict (user_id) do nothing`,
+    [userId, planId || DEFAULT_PLAN, status, aiEnabled]
+  );
+}
+
 /* Applies a verified invoice. Three kinds share this one entry point:
    - plan     : a new plan or a renewal — the period restarts and the plan's
                 monthly allowance is reset (purchased credits are kept)
@@ -453,6 +467,9 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
 
   if (kind === "credits") {
     const credits = Number(payment.credit_amount || 0);
+    /* A credit pack adds credits to a subscription; it never activates one, so
+       a row created here stays unpaid with AI switched off. */
+    await ensureSubscriptionRow(payment.user_id, payment.plan_id, { status: "unpaid", aiEnabled: false });
     if (!Number.isFinite(credits) || credits <= 0) {
       throw new Error("This credit purchase has no credit amount.");
     }
@@ -508,18 +525,24 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
         const credits = Math.max(0, Number(offer.credits || 0));
         const customers = Math.max(0, Number(offer.customer_limit || 0));
         const agents = Math.max(0, Number(offer.website_limit ?? offer.assistant_limit ?? 0));
+        /* The agreed employee / support-staff allowance travels with the offer
+           and becomes the custom plan's seat limit, which is what staff seat
+           checks read. NULL means the agreement stated no figure. */
+        const staffAllowance = offer.staff_allowance == null
+          ? null
+          : Math.max(0, Number(offer.staff_allowance));
         await query(
           `insert into plans
              (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
               features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
-              custom_request_id, unlimited_credits)
-           values ($1,$2,$3,$4,$5,$6,0,$7,$8::jsonb,100,true,$9,true,null,$10,false)
+              custom_request_id, unlimited_credits, staff_limit)
+           values ($1,$2,$3,$4,$5,$6,0,$7,$8::jsonb,100,true,$9,true,null,$10,false,$11)
            on conflict (id) do update
              set name = excluded.name, price = excluded.price, currency = excluded.currency,
                  assistant_limit = excluded.assistant_limit, message_limit = excluded.message_limit,
                  credit_limit = excluded.credit_limit, features = excluded.features,
                  billing_note = excluded.billing_note, custom_request_id = excluded.custom_request_id,
-                 unlimited_credits = false`,
+                 unlimited_credits = false, staff_limit = excluded.staff_limit`,
           [
             planId,
             offer.name,
@@ -531,6 +554,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
             JSON.stringify(features.length ? features : [`${credits.toLocaleString("en-US")} SBD AI credits`]),
             `${offer.currency || "USD"} ${Number(offer.price).toFixed(2)} per ${offer.billing_period === "annual" ? "year" : "month"} by agreement`,
             offer.request_id,
+            staffAllowance,
           ]
         );
 
@@ -554,9 +578,10 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
                   custom_activated_at = now(),
                   custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
                   current_period_end = greatest(current_period_end, now()) + interval '${interval}',
+                  staff_allowance = coalesce($3::integer, staff_allowance),
                   updated_at = now()
             where user_id = $1`,
-          [payment.user_id, planId]
+          [payment.user_id, planId, staffAllowance]
         );
       }
 
@@ -572,6 +597,7 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
     const planId = payment.target_plan_id || payment.plan_id;
     const plan = await one("select * from plans where id = $1", [planId]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
+    await ensureSubscriptionRow(payment.user_id, DEFAULT_PLAN);
 
     // Read the current subscription state to compute the carried-forward balance.
     const before = await one(
@@ -629,6 +655,9 @@ export async function activatePayment(payment, { verifiedBy = null, method = "" 
   } else {
     const plan = await one("select * from plans where id = $1", [payment.plan_id]);
     if (!plan) throw new Error("The plan on this payment no longer exists.");
+    /* Created with the paid plan, so the renewal below has a row to update and
+       the allowance bookkeeping starts from this plan's own allowance. */
+    await ensureSubscriptionRow(payment.user_id, plan.id);
 
     /* Read the current state before the renewal so we can record what expired. */
     const before = await one(

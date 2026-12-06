@@ -463,6 +463,20 @@ export function oneOffTermEnd(from = new Date(), days = ONE_OFF_TERM_DAYS) {
   return new Date(new Date(from).getTime() + length * 24 * 60 * 60 * 1000);
 }
 
+/* When an offer's "valid until" date stops an engagement. The date is a
+   calendar day, so an engagement ends at the start of that day (UTC), the way
+   the customer reads it. An offer whose validity day has already begun when it
+   is paid falls back to its exact timestamp, so paying on the last valid day
+   still gets the agreed term instead of expiring on the spot. */
+export function offerEndDeadline(expiresAt, from = new Date()) {
+  if (!expiresAt) return null;
+  const end = new Date(expiresAt);
+  if (Number.isNaN(end.getTime())) return null;
+  const dayStart = new Date(end);
+  dayStart.setUTCHours(0, 0, 0, 0);
+  return dayStart.getTime() > new Date(from).getTime() ? dayStart : end;
+}
+
 /* Put a paid engagement in force as the customer's current plan.
 
    Used when the recurring plan is expired (or was never paid): leaving the
@@ -539,11 +553,14 @@ async function applyOneOffOffer(payment, offer, terms) {
   const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
   const termEnd = oneOffTermEnd(new Date(grantedAt), termDays);
   /* The engagement can never outlive the offer the customer accepted: its
-     "Offer valid until" date is a hard end, whichever is sooner. */
-  const offerEnd = offer.expires_at ? new Date(offer.expires_at) : null;
+     "Offer valid until" date is a hard end, whichever is sooner. The date the
+     customer is shown is a whole day, so "valid until 6 Dec" ends when 6 Dec
+     begins — never partway through that day. A payment made on the validity
+     day itself keeps its agreed term. */
+  const offerDeadline = offerEndDeadline(offer.expires_at, new Date(grantedAt));
   const expiresAt =
-    offerEnd && offerEnd > new Date(grantedAt) && offerEnd < termEnd
-      ? offerEnd.toISOString()
+    offerDeadline && offerDeadline > new Date(grantedAt) && offerDeadline < termEnd
+      ? offerDeadline.toISOString()
       : termEnd.toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row

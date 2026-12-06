@@ -26,6 +26,7 @@ const OFFER_LABELS = {
   sent: "Awaiting your reply",
   accepted: "Accepted — payment due",
   paid: "Active",
+  expired: "Expired",
   declined: "Declined",
   revision_requested: "Changes requested",
   withdrawn: "Withdrawn",
@@ -462,6 +463,13 @@ export default function Requests({ user }) {
 
                       {offer.zeroCost ? (
                         <p className="req-offer__note">Zero-cost offer — approved by SBD, no payment required.</p>
+                      ) : null}
+                      {offer.status === "expired" ? (
+                        <p className="req-offer__note">
+                                                    This engagement ended{" "}
+                          {offer.endedAt || offer.expiresAt ? `on ${when(offer.endedAt || offer.expiresAt)}` : ""}
+                          — its employee seats, AI agents, websites and granted AI credits are no longer active.
+                        </p>
                       ) : null}
                       {offer.status === "accepted" ? (
                         <p className="req-offer__note">

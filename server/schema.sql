@@ -923,13 +923,27 @@ update plans p
 alter table custom_offers add column if not exists granted_credits_expired_at timestamptz;
 
 /* An engagement can never run past the offer's own validity date ("Offer
-   valid until"). Rows stamped with the 30-day default before this rule are
-   corrected here, so a lapsed engagement stops at once. */
+   valid until"). That date is a calendar day, so the engagement ends when
+   that day begins (UTC) — a row showing "valid until 6 Dec" is already over
+   on 6 Dec. Rows stamped with a later time-of-day or the 30-day default before
+   this rule are corrected here, so a lapsed engagement stops at once. An
+   engagement granted on the validity day itself keeps its exact timestamp. */
 update custom_offers
-   set term_ends_at = least(term_ends_at, expires_at)
+   set term_ends_at = least(
+         term_ends_at,
+         case
+           when date_trunc('day', expires_at) > coalesce(activated_at, responded_at, created_at)
+             then date_trunc('day', expires_at)
+           else expires_at
+         end
+       )
  where billing_period = 'one-off' and status = 'paid'
    and expires_at is not null and term_ends_at is not null
-   and term_ends_at > expires_at;
+   and term_ends_at > case
+         when date_trunc('day', expires_at) > coalesce(activated_at, responded_at, created_at)
+           then date_trunc('day', expires_at)
+         else expires_at
+       end;
 
 /* The dashboard snapshot follows the corrected engagement end. */
 update subscriptions s

@@ -194,7 +194,9 @@ const offerView = (row) => ({
   includedFeatures: row.included_features,
   conditions: row.conditions,
   expiresAt: row.expires_at,
-  status: row.status,
+  /* A paid one-off engagement is only "Active" while its term is running. */
+  status: row.ended ? "expired" : row.status,
+  endedAt: row.ended ? row.term_ends_at || row.expires_at || null : null,
   createdAt: row.created_at,
 });
 
@@ -206,7 +208,12 @@ router.get("/", async (req, res, next) => {
     );
     const offers = requests.length
       ? await query(
-          `select * from custom_offers where request_id = any($1::uuid[]) order by created_at desc`,
+          `select o.*,
+                  (o.status = 'paid' and o.billing_period = 'one-off'
+                   and ${ONE_OFF_END_SQL} <= now()) as ended
+             from custom_offers o
+            where o.request_id = any($1::uuid[])
+            order by o.created_at desc`,
           [requests.map((row) => row.id)]
         )
       : [];

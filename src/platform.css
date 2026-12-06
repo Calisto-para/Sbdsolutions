@@ -1828,6 +1828,20 @@
   box-shadow: 0 10px 24px rgba(11, 92, 255, 0.1);
 }
 
+/* A plan whose paid period has ended stays on its card, marked, until the
+   customer renews it or upgrades to another plan. */
+.plan-card.is-expired {
+  border-color: #f0b4b4;
+  background: #fffafa;
+}
+
+.plan-status--expired {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: #b42318;
+}
+
 .plan-head {
   display: flex;
   align-items: baseline;

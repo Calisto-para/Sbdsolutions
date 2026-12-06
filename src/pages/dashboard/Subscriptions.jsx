@@ -590,8 +590,14 @@ export default function Subscriptions() {
         <div className="plan-grid">
           {data.plans.map((plan) => {
             const current = plan.id === data.planId && data.active;
+            /* The plan the customer holds stays on its card after its due date,
+               marked Expired, instead of looking like a plan they never had. */
+            const lapsed = plan.id === data.planId && expired;
             return (
-              <article className={`plan-card${current ? " is-current" : ""}`} key={plan.id}>
+              <article
+                className={`plan-card${current ? " is-current" : ""}${lapsed ? " is-expired" : ""}`}
+                key={plan.id}
+              >
                 <div className="plan-head">
                   <h3>{plan.name}</h3>
                   <span className="plan-price">
@@ -599,6 +605,19 @@ export default function Subscriptions() {
                     <small>{plan.custom ? "" : "/month"}</small>
                   </span>
                 </div>
+                {lapsed ? (
+                  <p className="plan-status plan-status--expired">
+                    Expired
+                    {data.currentPeriodEnd
+                      ? ` on ${new Date(data.currentPeriodEnd).toLocaleDateString("en-GB", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric",
+                        })}`
+                      : ""}
+                    — its allowance and AI access are off until you renew it or upgrade.
+                  </p>
+                ) : null}
                 <p className="plan-billing">{plan.billingNote}</p>
                 <ul className="plan-features">
                   {plan.features.map((feature) => (
@@ -627,9 +646,11 @@ export default function Subscriptions() {
                         ? online
                           ? "Opening payment…"
                           : "Opening invoice…"
-                        : plan.price > (data.plan?.price || 0)
-                          ? "Upgrade"
-                          : "Choose plan"}
+                        : lapsed
+                          ? "Renew plan"
+                          : plan.price > (data.plan?.price || 0)
+                            ? "Upgrade"
+                            : "Choose plan"}
                   </button>
                 )}
               </article>

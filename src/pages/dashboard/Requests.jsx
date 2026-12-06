@@ -288,7 +288,13 @@ export default function Requests({ user }) {
               <h2>{activeOffer.name}</h2>
               <p>{activeOffer.description || "Custom plan by agreement"}</p>
             </div>
-            <span className="req-status req-status--approved">Active</span>
+            <span
+              className={`req-status ${
+                activeOffer.status === "expired" ? "req-status--expired" : "req-status--approved"
+              }`}
+            >
+              {activeOffer.status === "expired" ? "Expired" : "Active"}
+            </span>
           </div>
           <dl className="req-facts">
             <div>
@@ -342,6 +348,12 @@ export default function Requests({ user }) {
           ) : null}
           {activeOffer.conditions ? <p className="req-offer__note">Conditions: {activeOffer.conditions}</p> : null}
           {activeOffer.zeroCost ? <p className="req-offer__note">Zero-cost agreement — approved by SBD, no payment required.</p> : null}
+          {activeOffer.status === "expired" ? (
+            <p className="req-offer__note">
+              This engagement ended{activeOffer.expiresAt ? ` on ${when(activeOffer.expiresAt)}` : ""}. Its AI
+              agents, employee seats and granted credits are no longer active.
+            </p>
+          ) : null}
         </section>
       ) : null}
 

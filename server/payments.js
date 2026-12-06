@@ -537,7 +537,14 @@ async function applyOneOffOffer(payment, offer, terms) {
      ("for a day" is one day). The term is stamped on the offer itself so each
      engagement keeps its own end, independent of any later purchase. */
   const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
-  const expiresAt = oneOffTermEnd(new Date(grantedAt), termDays).toISOString();
+  const termEnd = oneOffTermEnd(new Date(grantedAt), termDays);
+  /* The engagement can never outlive the offer the customer accepted: its
+     "Offer valid until" date is a hard end, whichever is sooner. */
+  const offerEnd = offer.expires_at ? new Date(offer.expires_at) : null;
+  const expiresAt =
+    offerEnd && offerEnd > new Date(grantedAt) && offerEnd < termEnd
+      ? offerEnd.toISOString()
+      : termEnd.toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row
      has to exist before its terms can be recorded. */

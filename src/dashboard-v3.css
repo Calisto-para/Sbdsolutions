@@ -3715,7 +3715,8 @@
 
 .req-status--rejected,
 .req-status--declined,
-.req-status--revision-requested {
+.req-status--revision-requested,
+.req-status--expired {
   background: #fef3f2;
   color: #b42318;
 }

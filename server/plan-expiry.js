@@ -1,5 +1,6 @@
 import { one, query } from "./db.js";
 import { provisionOneOffEngagementPlan } from "./payments.js";
+import { creditBreakdown, recordCreditTransaction } from "./plans.js";
 
 /* Plan periods really end.
  *
@@ -130,12 +131,97 @@ export async function repairLapsedOneOffEngagements() {
   }
 }
 
+/* Engagement credits end with the engagement.
+ *
+ * A paid one-off offer grants its credits into the extra-credit bucket. Until
+ * now that grant stayed spendable forever, so an expired engagement kept
+ * paying for AI even though its seats and plan access had ended. This pass
+ * withdraws what is still unspent of the grant the moment the engagement's
+ * term ends. It never touches genuine purchased credits beyond the unspent
+ * part of the grant, and `granted_credits_expired_at` makes it run once.
+ */
+export async function expireOneOffEngagementCredits() {
+  try {
+    const ended = await query(
+      `select o.id as offer_id, o.name, o.credits, r.user_id
+         from custom_offers o join custom_requests r on r.id = o.request_id
+        where o.status = 'paid' and o.billing_period = 'one-off'
+          and o.granted_credits_expired_at is null
+          and coalesce(o.credits, 0) > 0
+          and ${ONE_OFF_END_SQL} <= now()`
+    );
+    let expired = 0;
+    for (const offer of ended) {
+      /* Claim the grant first: a concurrent pass cannot withdraw it twice. */
+      const claimed = await one(
+        `update custom_offers
+            set granted_credits_expired_at = now(), updated_at = now()
+          where id = $1 and granted_credits_expired_at is null
+          returning id`,
+        [offer.offer_id]
+      );
+      if (!claimed) continue;
+
+      const subscription = await one(
+        `select s.*, p.credit_limit, p.unlimited_credits
+           from subscriptions s left join plans p on p.id = s.plan_id
+          where s.user_id = $1`,
+        [offer.user_id]
+      );
+      if (!subscription) continue;
+
+      const breakdown = creditBreakdown(
+        {
+          credit_limit: subscription.credit_limit,
+          unlimited_credits: subscription.unlimited_credits,
+        },
+        subscription
+      );
+      const granted = Math.max(0, Number(offer.credits || 0));
+      /* Only what is still available of the grant leaves the balance, so a
+         grant the customer already spent is never charged twice. */
+      const withdraw = Math.min(granted, breakdown.purchasedRemaining);
+      if (!(withdraw > 0)) continue;
+
+      const after = await one(
+        `update subscriptions
+            set bonus_credits = greatest(0, coalesce(bonus_credits, 0) - $2::numeric),
+                updated_at = now()
+          where user_id = $1
+          returning credits_used, bonus_credits`,
+        [offer.user_id, withdraw]
+      );
+      await recordCreditTransaction(
+        offer.user_id,
+        "monthly_expiry",
+        -withdraw,
+        Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0),
+        {
+          planId: subscription.plan_id,
+          note: `One-off engagement "${offer.name}" ended: ${withdraw.toLocaleString(
+            "en-GB"
+          )} unused granted credits expired.`,
+        }
+      );
+      expired += 1;
+    }
+    if (expired > 0) {
+      console.log(`[plans] ${expired} ended one-off engagement(s) had their granted credits expire`);
+    }
+    return expired;
+  } catch (error) {
+    console.error(`[plans] one-off credit expiry failed: ${error.message}`);
+    return 0;
+  }
+}
+
 /* Run the sweep every minute while the server is up, so an unused account's
    status changes as soon as its period ends. The first pass runs at boot. */
 export function startPlanExpirySweeper(intervalMs = 60 * 1000) {
   const timer = setInterval(() => {
     expireLapsedSubscriptions();
     repairLapsedOneOffEngagements();
+    expireOneOffEngagementCredits();
   }, intervalMs);
   timer.unref?.();
   return timer;

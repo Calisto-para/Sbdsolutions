@@ -33,6 +33,7 @@ import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
 import {
   expireLapsedSubscriptions,
+  expireOneOffEngagementCredits,
   repairLapsedOneOffEngagements,
   startPlanExpirySweeper,
 } from "./plan-expiry.js";
@@ -552,6 +553,10 @@ async function connectDatabase(attempt = 1) {
        expired must not stay inert: put it in force as the current plan for
        the rest of its term. */
     await repairLapsedOneOffEngagements();
+
+    /* An engagement's granted credits end with its term, even if no one has
+       opened the dashboard since it lapsed. */
+    await expireOneOffEngagementCredits();
 
     dbState.ready = true;
     dbState.error = null;

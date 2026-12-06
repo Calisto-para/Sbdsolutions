@@ -917,6 +917,31 @@ update plans p
         and p.id = 'custom-' || substr(replace(o.id::text, '-', ''), 1, 12)
    );
 
+/* Granted engagement credits end with the engagement. A paid one-off offer's
+   credits are added to the extra-credit bucket; this records when that grant
+   was withdrawn so the expiry sweep never deducts the same grant twice. */
+alter table custom_offers add column if not exists granted_credits_expired_at timestamptz;
+
+/* An engagement can never run past the offer's own validity date ("Offer
+   valid until"). Rows stamped with the 30-day default before this rule are
+   corrected here, so a lapsed engagement stops at once. */
+update custom_offers
+   set term_ends_at = least(term_ends_at, expires_at)
+ where billing_period = 'one-off' and status = 'paid'
+   and expires_at is not null and term_ends_at is not null
+   and term_ends_at > expires_at;
+
+/* The dashboard snapshot follows the corrected engagement end. */
+update subscriptions s
+   set custom_offer_expires_at = o.term_ends_at,
+       custom_offer_terms = jsonb_set(coalesce(s.custom_offer_terms, '{}'::jsonb), '{expiresAt}', to_jsonb(o.term_ends_at)),
+       updated_at = now()
+  from custom_offers o
+ where s.custom_offer_id = o.id
+   and o.billing_period = 'one-off'
+   and o.term_ends_at is not null
+   and s.custom_offer_expires_at is distinct from o.term_ends_at;
+
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was
    deleted. The conversation row itself stays so Previous Chats keeps the

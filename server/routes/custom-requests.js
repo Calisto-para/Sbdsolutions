@@ -54,6 +54,10 @@ const featureList = (value) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
+/* When a one-off engagement ends: its own stamped term, or the 30-day default
+   for rows created before terms were recorded. */
+const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+
 /* The customer's active custom agreement, if one is in force. This is derived
    from the subscription that a verified custom-offer payment provisioned, so
    an offer that has only been sent or accepted (but not paid) never appears as
@@ -114,34 +118,36 @@ async function activeCustomOffer(userId) {
   /* A verified one-off offer pays for an engagement, not a subscription. The
      granted credits and allowances live on the subscription, so the dashboard
      shows the real activated agreement and the real remaining balance. */
-  /* Only an engagement with time left on its own term is active. An expired
-     engagement is not shown as active, even though it stays on the request as
-     a paid offer. */
+  /* The latest paid engagement is returned whether or not its term is still
+     running. An ended engagement must say "expired" on the page instead of
+     disappearing or reading as active, and none of its seats or credits count
+     once the term is over. */
   const oneOff = await one(
-    `select o.*, r.id as request_id
+    `select o.*, r.id as request_id, (${ONE_OFF_END_SQL} > now()) as live
        from custom_offers o
        join custom_requests r on r.id = o.request_id
       where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
-        and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()
       order by coalesce(o.term_ends_at, o.responded_at) desc nulls last, o.created_at desc
       limit 1`,
     [userId]
   );
   if (!oneOff) return null;
 
+  const live = Boolean(oneOff.live);
   const terms = subscription?.custom_offer_id === oneOff.id ? oneOffTerms(subscription) || {} : {};
   const breakdown = creditBreakdown(plan, subscription);
   const granted = Math.max(0, Number(terms.creditsGranted ?? oneOff.credits ?? 0));
   /* Granted credits sit in the extra-credits bucket, so what is left of that
-     bucket is what remains of the engagement credits (plus any purchased). */
-  const remainingExtra = breakdown.purchasedRemaining;
+     bucket is what remains of the engagement credits (plus any purchased).
+     Once the engagement has ended, its grant has expired with it. */
+  const remainingExtra = live ? breakdown.purchasedRemaining : 0;
   const usedFromGrant = granted > 0 ? Math.max(0, Math.min(granted, granted - remainingExtra)) : 0;
   return {
     id: oneOff.id,
     requestId: oneOff.request_id,
     name: oneOff.name,
     description: oneOff.description,
-    status: "active",
+    status: live ? "active" : "expired",
     price: Number(oneOff.price),
     currency: oneOff.currency || "USD",
     billingPeriod: "one-off",
@@ -151,17 +157,22 @@ async function activeCustomOffer(userId) {
     creditsRemaining: granted ? remainingExtra : null,
     purchasedCredits: breakdown.purchased,
     customerLimit: oneOff.customer_limit == null ? null : Number(oneOff.customer_limit),
-    websiteLimit: terms.websiteLimit ?? (oneOff.website_limit == null ? null : Number(oneOff.website_limit)),
-    assistantLimit:
-      terms.assistantLimit ?? (oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit)),
-    staffLimit:
-      terms.staffLimit ?? (oneOff.staff_allowance == null ? null : Number(oneOff.staff_allowance)),
+    websiteLimit: live
+      ? terms.websiteLimit ?? (oneOff.website_limit == null ? null : Number(oneOff.website_limit))
+      : 0,
+    assistantLimit: live
+      ? terms.assistantLimit ?? (oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit))
+      : 0,
+    staffLimit: live
+      ? terms.staffLimit ?? (oneOff.staff_allowance == null ? null : Number(oneOff.staff_allowance))
+      : 0,
     includedFeatures: oneOff.included_features || "",
     conditions: oneOff.conditions || "",
     benefits: featureList(oneOff.included_features),
     activatedAt: oneOff.activated_at || subscription?.custom_offer_activated_at || oneOff.responded_at,
     /* A one-off engagement does not renew; nothing is charged again. */
     expiresAt: oneOff.term_ends_at || subscription?.custom_offer_expires_at || null,
+    expiredAt: live ? null : oneOff.term_ends_at || null,
     renewsAt: null,
     zeroCost: Boolean(oneOff.zero_cost),
   };

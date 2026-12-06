@@ -31,7 +31,11 @@ import staffRoutes from "./routes/staff.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
-import { expireLapsedSubscriptions, startPlanExpirySweeper } from "./plan-expiry.js";
+import {
+  expireLapsedSubscriptions,
+  repairLapsedOneOffEngagements,
+  startPlanExpirySweeper,
+} from "./plan-expiry.js";
 import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
@@ -543,6 +547,11 @@ async function connectDatabase(attempt = 1) {
        left `active` by the old behaviour, and repeats hourly while the server
        runs, so a period end is applied the moment it passes. */
     await expireLapsedSubscriptions();
+
+    /* A paid custom engagement that was accepted while the recurring plan was
+       expired must not stay inert: put it in force as the current plan for
+       the rest of its term. */
+    await repairLapsedOneOffEngagements();
 
     dbState.ready = true;
     dbState.error = null;

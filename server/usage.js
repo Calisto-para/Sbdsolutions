@@ -145,7 +145,7 @@ function assistantLimitForSafe(plan, subscription) {
      number is already the plan's own allowance and must not be counted twice. */
   const terms = subscription?.custom_offer_terms || {};
   const agreed =
-    terms.billingPeriod === "one-off"
+    terms.billingPeriod === "one-off" && !terms.carriedByPlan
       ? Math.max(0, Number(terms.assistantLimit || 0))
       : 0;
   if (!plan) return agreed;

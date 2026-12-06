@@ -3,7 +3,13 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
-import { creditBreakdown, currentPlan, oneOffTerms, totalCreditAllowance } from "../plans.js";
+import {
+  assistantLimitFor,
+  creditBreakdown,
+  currentPlan,
+  oneOffTerms,
+  totalCreditAllowance,
+} from "../plans.js";
 
 const router = express.Router();
 router.use(requireOwnerAuth);
@@ -81,7 +87,14 @@ async function activeCustomOffer(userId) {
       price: Number(plan.price),
       currency: plan.currency || "USD",
       billingPeriod: offer?.billing_period || "monthly",
-      credits: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
+      /* A promoted one-off engagement is carried by a custom plan row whose
+         own figures are zero: its seats and credits come from the active
+         engagement terms. A monthly/annual agreement carries them on the plan. */
+      credits: plan.unlimited_credits
+        ? null
+        : terms.carriedByPlan && terms.creditsGranted != null
+          ? Number(terms.creditsGranted)
+          : Number(plan.credit_limit || 0),
       creditAllowance: totalCreditAllowance(plan, subscription),
       creditsUsed: Number(subscription.credits_used || 0),
       creditsRemaining: breakdown.remaining,
@@ -89,8 +102,8 @@ async function activeCustomOffer(userId) {
       customerLimit: plan.message_limit,
       /* The website count is an agreed term, not the AI agent allowance. */
       websiteLimit: terms.websiteLimit ?? (offer?.website_limit == null ? null : Number(offer.website_limit)),
-      assistantLimit: plan.assistant_limit,
-      staffLimit: plan.staff_limit ?? null,
+      assistantLimit: assistantLimitFor(plan, subscription),
+      staffLimit: plan.staff_limit ?? (terms.staffLimit == null ? null : Number(terms.staffLimit)),
       carriedForwardCredits: breakdown.carriedForward,
       includedFeatures: offer?.included_features || "",
       conditions: offer?.conditions || "",

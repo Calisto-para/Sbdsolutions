@@ -157,6 +157,8 @@ export function oneOffTerms(subscription) {
 export function oneOffAssistantLimit(subscription) {
   const terms = oneOffTerms(subscription);
   if (!terms || terms.billingPeriod !== "one-off") return 0;
+  /* A promoted engagement's seats are already on its custom plan row. */
+  if (terms.carriedByPlan) return 0;
   const own = Math.max(0, Number(terms?.assistantLimit || 0));
   return own;
 }
@@ -518,6 +520,24 @@ export async function currentPlan(userId) {
   );
   const subscription =
     row || (await one("select * from subscriptions where user_id = $1", [userId]));
+  /* Expiry is applied the moment the period passes: the first read after
+     `current_period_end` stores the expired state, instead of waiting for the
+     hourly sweep. Every plan-aware route goes through this function. */
+  if (
+    subscription &&
+    (subscription.status === "active" || subscription.status === "canceled") &&
+    subscription.current_period_end &&
+    new Date(subscription.current_period_end) <= new Date()
+  ) {
+    await query(
+      `update subscriptions
+          set status = 'expired', cancel_at_period_end = false, updated_at = now()
+        where user_id = $1`,
+      [userId]
+    );
+    subscription.status = "expired";
+    subscription.cancel_at_period_end = false;
+  }
   /* Backfill ai_enabled for existing subscriptions that are paid/active.
      Newly created subscriptions default to false; the first verified payment
      sets it to true. This keeps older accounts working without a separate

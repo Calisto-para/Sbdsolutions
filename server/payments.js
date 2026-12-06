@@ -453,22 +453,94 @@ async function ensureSubscriptionRow(userId, planId) {
   );
 }
 
-/* A verified one-off custom offer grants what was agreed without replacing
-   the customer's recurring plan: the credits are added to the existing
-   balance (bonus_credits is never reset by a renewal) and the agreed
-   allowances and activation date are stored on the subscription. Called only
-   once per paid offer, from the claim inside activatePayment.
+/* How long a paid one-off engagement stays in force. It is a single paid
+   term, not a subscription: when the term ends the engagement's extra seats
+   and plan access end too (granted credits stay in the purchased balance). */
+export const ONE_OFF_TERM_DAYS = 30;
 
-   A one-off engagement is not a subscription, so it never flips an unpaid
-   account to a paid plan: the customer keeps whatever plan they already pay
-   for, and the engagement terms sit alongside it. */
+export function oneOffTermEnd(from = new Date()) {
+  return new Date(new Date(from).getTime() + ONE_OFF_TERM_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/* Put a paid engagement in force as the customer's current plan.
+
+   Used when the recurring plan is expired (or was never paid): leaving the
+   old plan as "current" meant a customer who had just paid for a custom
+   engagement still saw an expired plan, zero seats and no AI. The custom plan
+   row carries the engagement's name, price and customer limit; the agreed
+   agent seats and granted credits are read from the engagement terms and the
+   purchased-credit balance, so they are never counted twice. */
+export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
+  const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
+  const features = String(offer.included_features || "")
+    .split(/[,\n]/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const customers = Math.max(0, Number(offer.customer_limit || 0));
+  const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
+  const staffAllowance =
+    offer.staff_allowance == null ? null : Math.max(0, Number(offer.staff_allowance));
+
+  await query(
+    `insert into plans
+       (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
+        features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
+        custom_request_id, unlimited_credits, staff_limit)
+     values ($1,$2,$3,$4,$5,$6,0,0,$7::jsonb,100,true,$8,true,null,$9,false,$10)
+     on conflict (id) do update
+       set name = excluded.name, price = excluded.price, currency = excluded.currency,
+           assistant_limit = excluded.assistant_limit, message_limit = excluded.message_limit,
+           credit_limit = 0, features = excluded.features,
+           billing_note = excluded.billing_note, custom_request_id = excluded.custom_request_id,
+           unlimited_credits = false, staff_limit = excluded.staff_limit`,
+    [
+      planId,
+      offer.name,
+      Number(offer.price),
+      offer.currency || "USD",
+      agents,
+      customers,
+      JSON.stringify(features.length ? features : [`${Number(offer.credits || 0).toLocaleString("en-US")} SBD AI credits`]),
+      `${offer.currency || "USD"} ${Number(offer.price).toFixed(2)} one-off engagement`,
+      offer.request_id,
+      staffAllowance,
+    ]
+  );
+
+  /* carriedByPlan marks that the plan row already carries the agreed seats,
+     so the engagement terms are not added to them a second time. */
+  await query(
+    `update subscriptions
+        set plan_id = $2,
+            status = 'active',
+            ai_enabled = true,
+            cancel_at_period_end = false,
+            custom_activated_at = coalesce(custom_activated_at, now()),
+            custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
+            current_period_end = $3::timestamptz,
+            custom_offer_expires_at = coalesce(custom_offer_expires_at, $3::timestamptz),
+            custom_offer_terms = custom_offer_terms || '{"carriedByPlan": true}'::jsonb,
+            updated_at = now()
+      where user_id = $1`,
+    [userId, planId, expiresAt]
+  );
+
+  return planId;
+}
+
+/* A verified one-off custom offer grants what was agreed. While the customer's
+   recurring plan is paid, the engagement sits on top of it (extra seats and
+   granted credits) without replacing it. When the recurring plan is expired
+   or unpaid, the paid engagement becomes the current plan for its term, so
+   accepting the custom plan fixes the expired plan instead of leaving it in
+   force. */
 async function applyOneOffOffer(payment, offer, terms) {
   const credits = Math.max(0, Number(offer.credits || 0));
   const grantedAt = new Date().toISOString();
+  const expiresAt = oneOffTermEnd().toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row
-     has to exist before its terms can be recorded. It is created unpaid: a
-     one-off engagement does not buy a plan. */
+     has to exist before its terms can be recorded. */
   await query(
     `insert into subscriptions (user_id, plan_id, status, ai_enabled)
      values ($1, 'starter', 'unpaid', false)
@@ -480,7 +552,7 @@ async function applyOneOffOffer(payment, offer, terms) {
     ...terms,
     creditsGranted: credits,
     activatedAt: grantedAt,
-    expiresAt: null,
+    expiresAt,
     paymentId: payment.id,
   };
 
@@ -493,11 +565,11 @@ async function applyOneOffOffer(payment, offer, terms) {
             custom_offer_id = $3,
             custom_offer_terms = $4::jsonb,
             custom_offer_activated_at = now(),
-            custom_offer_expires_at = null,
+            custom_offer_expires_at = $5::timestamptz,
             updated_at = now()
       where user_id = $1 and custom_offer_id is distinct from $3::uuid
       returning credits_used, bonus_credits`,
-    [payment.user_id, credits, offer.id, JSON.stringify(snapshot)]
+    [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
   );
 
   if (granted && credits > 0) {
@@ -517,6 +589,21 @@ async function applyOneOffOffer(payment, offer, terms) {
         ).toFixed(2)}). Existing plan credits were kept.`,
       }
     );
+  }
+
+  /* Keep the recurring plan when it is still paid. Otherwise the engagement
+     is the only current entitlement: put it in force now (an already-promoted
+     account is paid, so a retried verification does nothing). */
+  const current = await one(
+    "select status, current_period_end from subscriptions where user_id = $1",
+    [payment.user_id]
+  );
+  const basePaid =
+    current &&
+    (current.status === "active" || current.status === "canceled") &&
+    new Date(current.current_period_end) > new Date();
+  if (!basePaid) {
+    await provisionOneOffEngagementPlan(payment.user_id, offer, expiresAt);
   }
 }
 

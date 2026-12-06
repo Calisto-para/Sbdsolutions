@@ -1,5 +1,5 @@
 import { one, query } from "./db.js";
-import { ONE_OFF_TERM_DAYS, provisionOneOffEngagementPlan } from "./payments.js";
+import { provisionOneOffEngagementPlan } from "./payments.js";
 
 /* Plan periods really end.
  *
@@ -40,44 +40,86 @@ export async function expireLapsedSubscriptions() {
   }
 }
 
-/* Paid one-off engagements that were accepted while the recurring plan was
- * expired used to grant nothing: the account stayed expired, with no AI and no
- * seats, after the customer had paid. This pass puts those engagements in
- * force as the current plan for the rest of their term. Recent engagements are
- * activated for their remaining days; ones whose 30-day term is already over
- * are left expired. Idempotent: a promoted engagement is active and skipped.
+const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+
+/* Every paid one-off engagement has its own term on custom_offers. This pass
+ * makes the subscription follow those terms:
+ *
+ *  - a plan row created to carry engagements (one_off_carrier) runs until the
+ *    latest active engagement ends, and expires when none is left;
+ *  - a legacy engagement on a lapsed subscription (created before carrier plans
+ *    existed) is put in force for its remaining term.
+ *
+ * It is idempotent and never extends an engagement past its own end.
  */
 export async function repairLapsedOneOffEngagements() {
   try {
-    const rows = await query(
-      `select user_id, status, current_period_end, custom_offer_activated_at,
-              custom_offer_expires_at, custom_offer_terms, custom_offer_id
-         from subscriptions
-        where custom_offer_id is not null
-          and coalesce(custom_offer_terms->>'billingPeriod', '') = 'one-off'`
-    );
     let repaired = 0;
-    for (const row of rows) {
+
+    /* 1. Carrier plans: the period is exactly the latest engagement end. */
+    const carriers = await query(
+      `select s.user_id
+         from subscriptions s join plans p on p.id = s.plan_id
+        where p.one_off_carrier = true`
+    );
+    for (const row of carriers) {
+      const end = await one(
+        `select max(${ONE_OFF_END_SQL}) as ends_at
+           from custom_offers o join custom_requests r on r.id = o.request_id
+          where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'`,
+        [row.user_id]
+      );
+      const endsAt = end?.ends_at ? new Date(end.ends_at) : null;
+      const live = Boolean(endsAt && endsAt.getTime() > Date.now());
+      await query(
+        `update subscriptions
+            set current_period_end = $2::timestamptz,
+                status = case when $3::boolean then 'active' else 'expired' end,
+                ai_enabled = case when $3::boolean and status <> 'active' then true else ai_enabled end,
+                updated_at = now()
+          where user_id = $1
+            and (current_period_end is distinct from $2::timestamptz
+                 or status is distinct from case when $3::boolean then 'active' else 'expired' end)`,
+        [row.user_id, live ? endsAt.toISOString() : new Date().toISOString(), live]
+      );
+    }
+
+    /* 2. Legacy engagements: paid while the recurring plan was lapsed and not
+       yet carried by a plan row. Active engagements become the current plan
+       for the rest of their term; ended ones are left expired. */
+    const legacy = await query(
+      `select s.user_id, s.status, s.current_period_end, p.one_off_carrier
+         from subscriptions s left join plans p on p.id = s.plan_id
+        where s.custom_offer_id is not null
+          and coalesce(s.custom_offer_terms->>'billingPeriod', '') = 'one-off'
+          and coalesce(p.one_off_carrier, false) = false`
+    );
+    for (const row of legacy) {
       const basePaid =
         (row.status === "active" || row.status === "canceled") &&
         row.current_period_end &&
         new Date(row.current_period_end) > new Date();
       if (basePaid) continue;
+      /* The latest engagement that still has time on its term. */
       const offer = await one(
-        "select * from custom_offers where id = $1 and status = 'paid'",
-        [row.custom_offer_id]
+        `select o.* from custom_offers o join custom_requests r on r.id = o.request_id
+          where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+            and ${ONE_OFF_END_SQL} > now()
+          order by ${ONE_OFF_END_SQL} desc
+          limit 1`,
+        [row.user_id]
       );
       if (!offer) continue;
-      const terms = row.custom_offer_terms || {};
-      const activated =
-        row.custom_offer_activated_at || terms.activatedAt || offer.responded_at || offer.created_at;
-      const expires = row.custom_offer_expires_at
-        ? new Date(row.custom_offer_expires_at)
-        : new Date(new Date(activated).getTime() + ONE_OFF_TERM_DAYS * 24 * 60 * 60 * 1000);
+      const expires = new Date(
+        offer.term_ends_at ||
+          new Date(offer.activated_at || offer.responded_at || offer.created_at).getTime() +
+            30 * 24 * 60 * 60 * 1000
+      );
       if (!(expires.getTime() > Date.now())) continue;
       await provisionOneOffEngagementPlan(row.user_id, offer, expires.toISOString());
       repaired += 1;
     }
+
     if (repaired > 0) {
       console.log(`[plans] ${repaired} paid one-off engagement(s) applied as the current plan`);
     }
@@ -91,10 +133,10 @@ export async function repairLapsedOneOffEngagements() {
 /* Run the sweep every minute while the server is up, so an unused account's
    status changes as soon as its period ends. The first pass runs at boot. */
 export function startPlanExpirySweeper(intervalMs = 60 * 1000) {
-  const timer = setInterval(
-    () => expireLapsedSubscriptions(),
-    intervalMs
-  );
+  const timer = setInterval(() => {
+    expireLapsedSubscriptions();
+    repairLapsedOneOffEngagements();
+  }, intervalMs);
   timer.unref?.();
   return timer;
 }

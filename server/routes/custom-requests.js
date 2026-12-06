@@ -67,7 +67,9 @@ async function activeCustomOffer(userId) {
       new Date(subscription.current_period_end) > new Date()
   );
 
-  if (plan?.custom && plan.custom_request_id && periodOpen) {
+  /* A carrier row created for a one-off engagement has no terms of its own;
+     the active engagement card below is the accurate view for those accounts. */
+  if (plan?.custom && plan.custom_request_id && periodOpen && !plan.one_off_carrier) {
     const offer = await one(
       `select * from custom_offers
         where request_id = $1 and status in ('paid', 'accepted')
@@ -87,14 +89,7 @@ async function activeCustomOffer(userId) {
       price: Number(plan.price),
       currency: plan.currency || "USD",
       billingPeriod: offer?.billing_period || "monthly",
-      /* A promoted one-off engagement is carried by a custom plan row whose
-         own figures are zero: its seats and credits come from the active
-         engagement terms. A monthly/annual agreement carries them on the plan. */
-      credits: plan.unlimited_credits
-        ? null
-        : terms.carriedByPlan && terms.creditsGranted != null
-          ? Number(terms.creditsGranted)
-          : Number(plan.credit_limit || 0),
+      credits: plan.unlimited_credits ? null : Number(plan.credit_limit || 0),
       creditAllowance: totalCreditAllowance(plan, subscription),
       creditsUsed: Number(subscription.credits_used || 0),
       creditsRemaining: breakdown.remaining,
@@ -119,15 +114,18 @@ async function activeCustomOffer(userId) {
   /* A verified one-off offer pays for an engagement, not a subscription. The
      granted credits and allowances live on the subscription, so the dashboard
      shows the real activated agreement and the real remaining balance. */
+  /* Only an engagement with time left on its own term is active. An expired
+     engagement is not shown as active, even though it stays on the request as
+     a paid offer. */
   const oneOff = await one(
     `select o.*, r.id as request_id
        from custom_offers o
        join custom_requests r on r.id = o.request_id
       where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
-        and ($2::uuid is null or o.id = $2::uuid)
-      order by o.responded_at desc nulls last, o.created_at desc
+        and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()
+      order by coalesce(o.term_ends_at, o.responded_at) desc nulls last, o.created_at desc
       limit 1`,
-    [userId, subscription?.custom_offer_id || null]
+    [userId]
   );
   if (!oneOff) return null;
 
@@ -156,13 +154,14 @@ async function activeCustomOffer(userId) {
     websiteLimit: terms.websiteLimit ?? (oneOff.website_limit == null ? null : Number(oneOff.website_limit)),
     assistantLimit:
       terms.assistantLimit ?? (oneOff.assistant_limit == null ? null : Number(oneOff.assistant_limit)),
-    staffLimit: terms.staffLimit ?? null,
+    staffLimit:
+      terms.staffLimit ?? (oneOff.staff_allowance == null ? null : Number(oneOff.staff_allowance)),
     includedFeatures: oneOff.included_features || "",
     conditions: oneOff.conditions || "",
     benefits: featureList(oneOff.included_features),
-    activatedAt: subscription?.custom_offer_activated_at || oneOff.responded_at,
+    activatedAt: oneOff.activated_at || subscription?.custom_offer_activated_at || oneOff.responded_at,
     /* A one-off engagement does not renew; nothing is charged again. */
-    expiresAt: subscription?.custom_offer_expires_at || null,
+    expiresAt: oneOff.term_ends_at || subscription?.custom_offer_expires_at || null,
     renewsAt: null,
     zeroCost: Boolean(oneOff.zero_cost),
   };

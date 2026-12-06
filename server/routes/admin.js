@@ -1900,7 +1900,9 @@ router.get("/custom-requests/:id", async (req, res, next) => {
         id: offer.id, name: offer.name, description: offer.description, price: Number(offer.price),
         currency: offer.currency, billingPeriod: offer.billing_period, credits: offer.credits,
         customerLimit: offer.customer_limit, websiteLimit: offer.website_limit,
+        assistantLimit: offer.assistant_limit == null ? null : Number(offer.assistant_limit),
         staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
+        termDays: offer.term_days, termEndsAt: offer.term_ends_at, activatedAt: offer.activated_at,
         includedFeatures: offer.included_features, conditions: offer.conditions, status: offer.status,
         revisionNote: offer.revision_note, paymentId: offer.payment_id, expiresAt: offer.expires_at,
         createdAt: offer.created_at,
@@ -1960,6 +1962,9 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
       zeroCost: z.boolean().default(false),
       includedFeatures: z.string().trim().max(2000).default(""),
       conditions: z.string().trim().max(2000).default(""),
+      /* How long a paid one-off engagement runs. "For a day" is 1; left empty
+         the 30-day default applies when the offer is paid. */
+      termDays: z.coerce.number().int().min(1).max(3650).optional(),
       expiresInDays: z.coerce.number().int().min(1).max(120).default(14),
       send: z.boolean().default(true),
     }).parse(req.body || {});
@@ -1978,13 +1983,15 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
       `insert into custom_offers
          (request_id, name, description, price, currency, billing_period, credits, customer_limit,
           website_limit, assistant_limit, staff_allowance, zero_cost, included_features, conditions,
-          expires_at, status)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now() + ($15 || ' days')::interval, $16)
+          term_days, expires_at, status)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now() + ($16 || ' days')::interval, $17)
        returning *`,
       [request.id, body.name, body.description, body.price, body.currency, body.billingPeriod,
        body.credits ?? null, body.customerLimit ?? null, body.websiteLimit ?? null,
        body.assistantLimit ?? null, staffAllowance, body.zeroCost,
-       body.includedFeatures, body.conditions, String(body.expiresInDays), body.send ? "sent" : "draft"]
+       body.includedFeatures, body.conditions,
+       body.billingPeriod === "one-off" ? body.termDays ?? null : null,
+       String(body.expiresInDays), body.send ? "sent" : "draft"]
     );
     if (body.send) {
       await query("update custom_requests set status = 'offer_sent', updated_at = now() where id = $1", [request.id]);

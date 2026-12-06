@@ -871,6 +871,52 @@ create table if not exists data_repairs (
 alter table custom_requests add column if not exists employee_count integer;
 alter table custom_offers add column if not exists staff_allowance integer;
 
+/* ---------- One-off engagement terms ------------------------------------- */
+/* Every paid one-off engagement has its own term. Before this, engagements
+   shared one slot on the subscription: accepting a second one erased the
+   first one's seats, and nothing recorded when an engagement ended, so an
+   expired engagement was still reported as active forever.
+
+   term_days is the length the operator agrees (new offers); activated_at and
+   term_ends_at are stamped when the offer is paid. Offers accepted before
+   this change end at the date the customer was shown ("Offer valid until") or
+   30 days after acceptance, whichever is sooner. */
+alter table custom_offers add column if not exists term_days integer;
+alter table custom_offers add column if not exists activated_at timestamptz;
+alter table custom_offers add column if not exists term_ends_at timestamptz;
+
+update custom_offers o
+   set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at)
+ where o.billing_period = 'one-off' and o.status = 'paid' and o.activated_at is null;
+
+update custom_offers o
+   set term_ends_at = least(
+         coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days',
+         coalesce(o.expires_at, o.created_at + interval '30 days')
+       )
+ where o.billing_period = 'one-off' and o.status = 'paid' and o.term_ends_at is null;
+
+/* The dashboard snapshot follows the engagement's real end. */
+update subscriptions s
+   set custom_offer_expires_at = o.term_ends_at,
+       custom_offer_terms = jsonb_set(coalesce(s.custom_offer_terms, '{}'::jsonb), '{expiresAt}', to_jsonb(o.term_ends_at))
+  from custom_offers o
+ where s.custom_offer_id = o.id
+   and o.billing_period = 'one-off'
+   and o.term_ends_at is not null;
+
+/* A plan row created to carry a one-off engagement ("custom-" + offer id)
+   holds no seats or credits of its own; the active engagements supply both. */
+alter table plans add column if not exists one_off_carrier boolean not null default false;
+update plans p
+   set one_off_carrier = true
+ where p.id like 'custom-%'
+   and exists (
+     select 1 from custom_offers o
+      where o.billing_period = 'one-off'
+        and p.id = 'custom-' || substr(replace(o.id::text, '-', ''), 1, 12)
+   );
+
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was
    deleted. The conversation row itself stays so Previous Chats keeps the

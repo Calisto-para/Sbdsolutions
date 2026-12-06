@@ -1,6 +1,6 @@
 import { query, one } from "./db.js";
 import { env } from "./env.js";
-import { currentPlan } from "./plans.js";
+import { activeOneOffTotals, currentPlan } from "./plans.js";
 import { randomToken, hashToken, hashPassword, checkPassword } from "./auth.js";
 import { sendNotificationEmail } from "./mail.js";
 import { createNotification } from "./notify.js";
@@ -103,7 +103,9 @@ export async function staffSeatInfo(ownerId) {
   const paid =
     (subscription.status === "active" || subscription.status === "canceled") &&
     new Date(subscription.current_period_end) > new Date();
-  const limit = paid ? staffLimitFor(plan, subscription) : 0;
+  /* Active one-off engagements add their agreed support seats to the plan. */
+  const extras = paid ? await activeOneOffTotals(ownerId) : { agents: 0, staff: 0, count: 0 };
+  const limit = paid ? staffLimitFor(plan, subscription) + extras.staff : 0;
   const used = await seatCount(ownerId);
   return {
     used,

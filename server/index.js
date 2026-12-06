@@ -544,8 +544,8 @@ async function connectDatabase(attempt = 1) {
 
     /* Every account whose paid period has already ended is marked expired
        before it can be read as active again. This also corrects existing rows
-       left `active` by the old behaviour, and repeats hourly while the server
-       runs, so a period end is applied the moment it passes. */
+       left `active` by the old behaviour, and repeats every minute while the
+       server runs, so a period end is applied the moment it passes. */
     await expireLapsedSubscriptions();
 
     /* A paid custom engagement that was accepted while the recurring plan was

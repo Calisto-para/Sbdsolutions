@@ -40,6 +40,7 @@ const blankOffer = {
   includedFeatures: "",
   conditions: "",
   expiresInDays: 14,
+  termDays: 30,
   zeroCost: false,
 };
 
@@ -516,6 +517,21 @@ export default function AdminCustomRequests() {
                   onChange={(e) => setOffer({ ...offer, expiresInDays: e.target.value })}
                 />
               </label>
+              {offer.billingPeriod === "one-off" ? (
+                <label>
+                  Engagement length (days)
+                  <input
+                    type="number"
+                    min="1"
+                    max="3650"
+                    value={offer.termDays}
+                    onChange={(e) => setOffer({ ...offer, termDays: e.target.value })}
+                  />
+                  <span className="req-hint">
+                    How long the paid engagement runs after payment. Use 1 for a one-day engagement.
+                  </span>
+                </label>
+              ) : null}
               <label className="form-grid__full">
                 Description
                 <textarea rows={2} value={offer.description} onChange={(e) => setOffer({ ...offer, description: e.target.value })} />

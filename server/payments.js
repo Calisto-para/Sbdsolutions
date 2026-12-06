@@ -458,8 +458,9 @@ async function ensureSubscriptionRow(userId, planId) {
    and plan access end too (granted credits stay in the purchased balance). */
 export const ONE_OFF_TERM_DAYS = 30;
 
-export function oneOffTermEnd(from = new Date()) {
-  return new Date(new Date(from).getTime() + ONE_OFF_TERM_DAYS * 24 * 60 * 60 * 1000);
+export function oneOffTermEnd(from = new Date(), days = ONE_OFF_TERM_DAYS) {
+  const length = Math.max(1, Number(days) || ONE_OFF_TERM_DAYS);
+  return new Date(new Date(from).getTime() + length * 24 * 60 * 60 * 1000);
 }
 
 /* Put a paid engagement in force as the customer's current plan.
@@ -467,9 +468,10 @@ export function oneOffTermEnd(from = new Date()) {
    Used when the recurring plan is expired (or was never paid): leaving the
    old plan as "current" meant a customer who had just paid for a custom
    engagement still saw an expired plan, zero seats and no AI. The custom plan
-   row carries the engagement's name, price and customer limit; the agreed
-   agent seats and granted credits are read from the engagement terms and the
-   purchased-credit balance, so they are never counted twice. */
+   row carries the engagement's name, price and customer limit only. It has
+   no seats or credits of its own: plans.activeOneOffTotals() sums those from
+   every engagement that still has time on its term, so a second purchase adds
+   to the first and an ended engagement stops counting immediately. */
 export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
   const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
   const features = String(offer.included_features || "")
@@ -477,38 +479,33 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
     .map((line) => line.trim())
     .filter(Boolean);
   const customers = Math.max(0, Number(offer.customer_limit || 0));
-  const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
-  const staffAllowance =
-    offer.staff_allowance == null ? null : Math.max(0, Number(offer.staff_allowance));
 
   await query(
     `insert into plans
        (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
         features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
-        custom_request_id, unlimited_credits, staff_limit)
-     values ($1,$2,$3,$4,$5,$6,0,0,$7::jsonb,100,true,$8,true,null,$9,false,$10)
+        custom_request_id, unlimited_credits, staff_limit, one_off_carrier)
+     values ($1,$2,$3,$4,0,$5,0,0,$6::jsonb,100,true,$7,true,null,$8,false,0,true)
      on conflict (id) do update
        set name = excluded.name, price = excluded.price, currency = excluded.currency,
-           assistant_limit = excluded.assistant_limit, message_limit = excluded.message_limit,
+           assistant_limit = 0, message_limit = excluded.message_limit,
            credit_limit = 0, features = excluded.features,
            billing_note = excluded.billing_note, custom_request_id = excluded.custom_request_id,
-           unlimited_credits = false, staff_limit = excluded.staff_limit`,
+           unlimited_credits = false, staff_limit = 0, one_off_carrier = true`,
     [
       planId,
       offer.name,
       Number(offer.price),
       offer.currency || "USD",
-      agents,
       customers,
       JSON.stringify(features.length ? features : [`${Number(offer.credits || 0).toLocaleString("en-US")} SBD AI credits`]),
       `${offer.currency || "USD"} ${Number(offer.price).toFixed(2)} one-off engagement`,
       offer.request_id,
-      staffAllowance,
     ]
   );
 
-  /* carriedByPlan marks that the plan row already carries the agreed seats,
-     so the engagement terms are not added to them a second time. */
+  /* The paid period runs to the latest engagement end. greatest() keeps a
+     longer term already recorded; it never shortens an active period. */
   await query(
     `update subscriptions
         set plan_id = $2,
@@ -517,9 +514,8 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
             cancel_at_period_end = false,
             custom_activated_at = coalesce(custom_activated_at, now()),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
-            current_period_end = $3::timestamptz,
-            custom_offer_expires_at = coalesce(custom_offer_expires_at, $3::timestamptz),
-            custom_offer_terms = custom_offer_terms || '{"carriedByPlan": true}'::jsonb,
+            current_period_end = greatest(coalesce(current_period_end, now()), $3::timestamptz),
+            custom_offer_expires_at = greatest(coalesce(custom_offer_expires_at, now()), $3::timestamptz),
             updated_at = now()
       where user_id = $1`,
     [userId, planId, expiresAt]
@@ -537,7 +533,11 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
 async function applyOneOffOffer(payment, offer, terms) {
   const credits = Math.max(0, Number(offer.credits || 0));
   const grantedAt = new Date().toISOString();
-  const expiresAt = oneOffTermEnd().toISOString();
+  /* The operator may agree a shorter or longer run than the 30-day default
+     ("for a day" is one day). The term is stamped on the offer itself so each
+     engagement keeps its own end, independent of any later purchase. */
+  const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
+  const expiresAt = oneOffTermEnd(new Date(grantedAt), termDays).toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row
      has to exist before its terms can be recorded. */
@@ -572,6 +572,15 @@ async function applyOneOffOffer(payment, offer, terms) {
     [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
   );
 
+  await query(
+    `update custom_offers
+        set activated_at = coalesce(activated_at, $2::timestamptz),
+            term_days = coalesce(term_days, $3),
+            term_ends_at = coalesce(term_ends_at, $4::timestamptz)
+      where id = $1`,
+    [offer.id, grantedAt, termDays, expiresAt]
+  );
+
   if (granted && credits > 0) {
     const after = granted;
     /* Granted credits join the same purchased/extra credit bucket, so the
@@ -595,13 +604,17 @@ async function applyOneOffOffer(payment, offer, terms) {
      is the only current entitlement: put it in force now (an already-promoted
      account is paid, so a retried verification does nothing). */
   const current = await one(
-    "select status, current_period_end from subscriptions where user_id = $1",
+    `select s.status, s.current_period_end, p.one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
     [payment.user_id]
   );
   const basePaid =
     current &&
     (current.status === "active" || current.status === "canceled") &&
-    new Date(current.current_period_end) > new Date();
+    new Date(current.current_period_end) > new Date() &&
+    !current.one_off_carrier;
+  /* An active carrier is refreshed so its period covers the new engagement. */
   if (!basePaid) {
     await provisionOneOffEngagementPlan(payment.user_id, offer, expiresAt);
   }

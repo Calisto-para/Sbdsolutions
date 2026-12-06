@@ -149,18 +149,31 @@ export function oneOffTerms(subscription) {
   return terms;
 }
 
-/* Extra AI agents agreed on a one-off engagement, on top of the plan. The
-   agreed number is additional seats, not a replacement cap: a Professional
-   customer (3 agents) who buys 15 more ends up with 18. A monthly/annual
-   custom offer is different — its agreed figure is the plan's own allowance,
-   already stored on the plan row, so it must never be added a second time. */
-export function oneOffAssistantLimit(subscription) {
-  const terms = oneOffTerms(subscription);
-  if (!terms || terms.billingPeriod !== "one-off") return 0;
-  /* A promoted engagement's seats are already on its custom plan row. */
-  if (terms.carriedByPlan) return 0;
-  const own = Math.max(0, Number(terms?.assistantLimit || 0));
-  return own;
+/* Every paid one-off engagement that still has time on its term, with the
+   agent and support seats it agreed. Engagements are summed rather than
+   replaced: a customer who agreed 15 agents and later adds 2 more has 17,
+   and each engagement stops counting the moment its own term ends. */
+export async function activeOneOffTotals(userId) {
+  if (!userId) return { agents: 0, staff: 0, count: 0, endsAt: null };
+  const row = await one(
+    `select count(*)::int as count,
+            coalesce(sum(greatest(0, coalesce(o.assistant_limit, o.website_limit, 0))), 0)::int as agents,
+            coalesce(sum(greatest(0, coalesce(o.staff_allowance, 0))), 0)::int as staff,
+            max(coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')) as ends_at
+       from custom_offers o
+       join custom_requests r on r.id = o.request_id
+      where r.user_id = $1
+        and o.status = 'paid'
+        and o.billing_period = 'one-off'
+        and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()`,
+    [userId]
+  );
+  return {
+    agents: Number(row?.agents || 0),
+    staff: Number(row?.staff || 0),
+    count: Number(row?.count || 0),
+    endsAt: row?.ends_at || null,
+  };
 }
 
 /* The effective monthly allowance is the plan's credits plus any extra credits
@@ -630,21 +643,22 @@ export async function recordCreditTransaction(userId, type, credits, balanceAfte
   );
 }
 
-/* Effective AI agent allowance. Standard plans use the plan's own limit;
-   Enterprise must be given an explicit allowance by an operator. */
+/* Effective AI agent allowance from the plan row itself. Standard plans use
+   their own limit; Enterprise must be given an explicit allowance by an
+   operator. One-off engagement seats are not here: they are summed from every
+   active engagement by activeOneOffTotals() so buying a second engagement
+   adds to the first instead of replacing or double-counting it. A carrier
+   plan row created for an engagement deliberately contributes zero. */
 export function assistantLimitFor(plan, subscription) {
-  /* Seats agreed on a one-off engagement are extra seats on top of the plan. */
-  const agreed = oneOffAssistantLimit(subscription);
-  if (!plan) return agreed;
+  if (!plan) return 0;
+  if (plan.one_off_carrier) return 0;
   if (plan.custom) {
-    /* A custom plan carries its own allowance; Enterprise (no plan limit) uses
-       the allowance an operator assigned to the account. */
     const own = Math.max(0, Number(plan.assistant_limit || 0));
-    if (own > 0) return own + agreed;
+    if (own > 0) return own;
     const assigned = subscription?.agent_allowance;
-    return (assigned == null ? 0 : Math.max(0, Number(assigned))) + agreed;
+    return assigned == null ? 0 : Math.max(0, Number(assigned));
   }
-  return Math.max(0, Number(plan.assistant_limit || 0)) + agreed;
+  return Math.max(0, Number(plan.assistant_limit || 0));
 }
 
 export async function agentUsage(userId) {
@@ -655,7 +669,10 @@ export async function agentUsage(userId) {
      zero seats, whatever plan id its pending row carries. Existing agents are
      still counted and listed; nothing is deleted. */
   const planActive = subscriptionIsPaid(subscription);
-  const limit = planActive ? assistantLimitFor(plan, subscription) : 0;
+  const extras = planActive
+    ? await activeOneOffTotals(userId)
+    : { agents: 0, staff: 0, count: 0, endsAt: null };
+  const limit = planActive ? assistantLimitFor(plan, subscription) + extras.agents : 0;
   const custom = Boolean(plan?.custom);
   return {
     used,
@@ -705,25 +722,29 @@ export async function subscriptionSummary(userId) {
      plan instead of keeping its allowances. */
   const active = subscriptionIsPaid(subscription);
   /* Seats are only available on a paid period. The dashboard shows 0 until the
-     first verified payment activates the plan. */
-  const agentLimit = active ? assistantLimitFor(plan, subscription) : 0;
+     first verified payment activates the plan. Active one-off engagements add
+     their agreed agents on top of the plan (or supply them alone when the
+     engagement itself is the current entitlement). */
+  const extras = active
+    ? await activeOneOffTotals(userId)
+    : { agents: 0, staff: 0, count: 0, endsAt: null };
+  const agentLimit = active ? assistantLimitFor(plan, subscription) + extras.agents : 0;
   /* Monthly plan credits live only inside the paid period. An expired period
      therefore reports no unused monthly allowance; purchased credits are a
      separate balance and are kept. */
   const breakdown = creditBreakdown(plan, subscription);
   const purchasedCredits = Math.max(0, Number(subscription.bonus_credits || 0));
   const agreed = oneOffTerms(subscription);
-  const planStaffLimit = plan?.custom
-    ? plan.staff_limit ?? subscription.staff_allowance ?? null
-    : plan?.staff_limit ?? null;
-  /* A one-off engagement can raise the support-seat allowance for its term. */
-  const agreedStaffLimit = agreed?.staffLimit == null ? null : Math.max(0, Number(agreed.staffLimit));
+  const planStaffLimit = plan?.one_off_carrier
+    ? null
+    : plan?.custom
+      ? plan.staff_limit ?? subscription.staff_allowance ?? null
+      : plan?.staff_limit ?? null;
+  /* Active one-off engagements add their agreed support seats for their term. */
   const staffLimit = active
-    ? agreedStaffLimit == null
-      ? planStaffLimit
-      : planStaffLimit == null
-        ? agreedStaffLimit
-        : Math.max(Number(planStaffLimit || 0), agreedStaffLimit)
+    ? planStaffLimit == null && extras.staff === 0
+      ? null
+      : Number(planStaffLimit || 0) + extras.staff
     : 0;
   return {
     planId: plan?.id || subscription.plan_id,

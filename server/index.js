@@ -31,6 +31,7 @@ import staffRoutes from "./routes/staff.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
+import { expireLapsedSubscriptions, startPlanExpirySweeper } from "./plan-expiry.js";
 import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
@@ -470,6 +471,7 @@ server.on("error", (error) => {
 let websiteSyncStarted = false;
 let supportSweeperStarted = false;
 let autoRenewStarted = false;
+let planExpiryStarted = false;
 
 async function runMigration() {
   const here = path.dirname(new URL(import.meta.url).pathname);
@@ -536,6 +538,12 @@ async function connectDatabase(attempt = 1) {
     const { repairPaidInvoiceEntitlements, repairUnpaidStarterAccess } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
 
+    /* Every account whose paid period has already ended is marked expired
+       before it can be read as active again. This also corrects existing rows
+       left `active` by the old behaviour, and repeats hourly while the server
+       runs, so a period end is applied the moment it passes. */
+    await expireLapsedSubscriptions();
+
     dbState.ready = true;
     dbState.error = null;
     console.log(`[db] connection attempt ${attempt}: ready (${statements.length} statements)`);
@@ -575,6 +583,12 @@ async function connectDatabase(attempt = 1) {
     if (!autoRenewStarted) {
       autoRenewStarted = true;
       startAutoRenewSweeper();
+    }
+
+    /* Marks lapsed periods expired between restarts. */
+    if (!planExpiryStarted) {
+      planExpiryStarted = true;
+      startPlanExpirySweeper();
     }
 
     /* Resolved conversations keep their message history for 90 days. */

@@ -117,8 +117,9 @@ try {
   const lapsed = await customer("/api/usage");
   check("lapsed custom period falls back", lapsed.body.plan?.id === "starter", lapsed.body.plan?.id);
   check("lapsed plan is not shown as active", lapsed.body.active === false, String(lapsed.body.active));
-  check("fallback credit allowance is finite", lapsed.body.credits?.allowance === 3000, lapsed.body.credits?.allowance);
-  check("fallback agent allowance restored", lapsed.body.agents?.limit === 1, lapsed.body.agents?.limit);
+  check("the lapsed period is stored as expired", lapsed.body.status === "expired", lapsed.body.status);
+  check("an expired plan reports no monthly credit allowance", lapsed.body.credits?.allowance === 0, lapsed.body.credits?.allowance);
+  check("an expired plan grants no agent seats", lapsed.body.agents?.limit === 0, lapsed.body.agents?.limit);
   check("usage totals preserved", lapsed.body.credits?.used === active.body.credits?.used);
 
   const agents = await customer("/api/live/conversations?filter=all");

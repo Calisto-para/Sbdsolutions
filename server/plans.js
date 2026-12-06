@@ -149,9 +149,14 @@ export function oneOffTerms(subscription) {
   return terms;
 }
 
-/* Extra AI agents agreed on a one-off engagement, on top of the plan. */
+/* Extra AI agents agreed on a one-off engagement, on top of the plan. The
+   agreed number is additional seats, not a replacement cap: a Professional
+   customer (3 agents) who buys 15 more ends up with 18. A monthly/annual
+   custom offer is different — its agreed figure is the plan's own allowance,
+   already stored on the plan row, so it must never be added a second time. */
 export function oneOffAssistantLimit(subscription) {
   const terms = oneOffTerms(subscription);
+  if (!terms || terms.billingPeriod !== "one-off") return 0;
   const own = Math.max(0, Number(terms?.assistantLimit || 0));
   return own;
 }
@@ -608,17 +613,18 @@ export async function recordCreditTransaction(userId, type, credits, balanceAfte
 /* Effective AI agent allowance. Standard plans use the plan's own limit;
    Enterprise must be given an explicit allowance by an operator. */
 export function assistantLimitFor(plan, subscription) {
+  /* Seats agreed on a one-off engagement are extra seats on top of the plan. */
   const agreed = oneOffAssistantLimit(subscription);
   if (!plan) return agreed;
   if (plan.custom) {
     /* A custom plan carries its own allowance; Enterprise (no plan limit) uses
        the allowance an operator assigned to the account. */
     const own = Math.max(0, Number(plan.assistant_limit || 0));
-    if (own > 0) return Math.max(own, agreed);
+    if (own > 0) return own + agreed;
     const assigned = subscription?.agent_allowance;
-    return Math.max(assigned == null ? 0 : Number(assigned), agreed);
+    return (assigned == null ? 0 : Math.max(0, Number(assigned))) + agreed;
   }
-  return Math.max(Math.max(0, Number(plan.assistant_limit || 0)), agreed);
+  return Math.max(0, Number(plan.assistant_limit || 0)) + agreed;
 }
 
 export async function agentUsage(userId) {
@@ -681,6 +687,11 @@ export async function subscriptionSummary(userId) {
   /* Seats are only available on a paid period. The dashboard shows 0 until the
      first verified payment activates the plan. */
   const agentLimit = active ? assistantLimitFor(plan, subscription) : 0;
+  /* Monthly plan credits live only inside the paid period. An expired period
+     therefore reports no unused monthly allowance; purchased credits are a
+     separate balance and are kept. */
+  const breakdown = creditBreakdown(plan, subscription);
+  const purchasedCredits = Math.max(0, Number(subscription.bonus_credits || 0));
   const agreed = oneOffTerms(subscription);
   const planStaffLimit = plan?.custom
     ? plan.staff_limit ?? subscription.staff_allowance ?? null
@@ -704,6 +715,13 @@ export async function subscriptionSummary(userId) {
     status: subscription.status,
     active,
     planActive: active,
+    /* True when the paid period ended without a renewal. The plan id is kept
+       so the customer can renew the same plan at the same price. */
+    expired: Boolean(
+      !active &&
+        subscription.current_period_end &&
+        new Date(subscription.current_period_end) <= new Date()
+    ),
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
     /* Sent with every summary so the dashboard can show a cancelled service,
        offer reactivation and pause AI controls. It used to be returned only by
@@ -734,18 +752,18 @@ export async function subscriptionSummary(userId) {
       creditsUsed: Number(subscription.credits_used || 0),
       /* extra credits bought on top of the plan, kept separate on purpose */
       bonusCredits: Number(subscription.bonus_credits || 0),
-      planCredits: creditBreakdown(plan, subscription).planAllowance,
-      creditLimit: totalCreditAllowance(plan, subscription),
-      creditsRemaining: creditBreakdown(plan, subscription).remaining,
-      monthlyCreditsRemaining: creditBreakdown(plan, subscription).monthlyRemaining,
-      purchasedCreditsRemaining: creditBreakdown(plan, subscription).purchasedRemaining,
+      planCredits: active ? breakdown.planAllowance : 0,
+      creditLimit: active ? totalCreditAllowance(plan, subscription) : purchasedCredits,
+      creditsRemaining: active ? breakdown.remaining : breakdown.purchasedRemaining,
+      monthlyCreditsRemaining: active ? breakdown.monthlyRemaining : 0,
+      purchasedCreditsRemaining: breakdown.purchasedRemaining,
       spendingUsed: subscription.spending_used ?? 0,
       spendingLimit: (!plan?.custom && Number(plan.underlying_cost || 0)) || null,
       customRequestId: plan?.custom_request_id || null,
       /* The active one-off agreement (if any), so the dashboard can show the
          agreed allowances alongside the recurring plan. */
       customOffer: agreed,
-      carriedForwardCredits: creditBreakdown(plan, subscription).carriedForward,
+      carriedForwardCredits: breakdown.carriedForward,
     },
   };
 }

@@ -3,7 +3,13 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireAuth, requireOwnerAuth } from "../auth.js";
 import { env } from "../env.js";
-import { creditBreakdown, currentPlan, subscriptionEntitlement, subscriptionSummary } from "../plans.js";
+import {
+  creditBreakdown,
+  currentPlan,
+  subscriptionEntitlement,
+  subscriptionIsPaid,
+  subscriptionSummary,
+} from "../plans.js";
 import {
   activatePayment,
   checkProviderPayment,
@@ -174,7 +180,15 @@ router.post("/", requireOwnerAuth, async (req, res, next) => {
     }
 
     const { subscription } = await currentPlan(req.user.id);
-    if (subscription.plan_id === plan.id && subscription.status === "active" && !subscription.cancel_at_period_end) {
+    /* "Already on this plan" is only true while the paid period is running.
+       Once it has ended the same plan must be purchasable again — otherwise an
+       expired customer cannot renew the plan they are on, which is exactly
+       when they need to. */
+    if (
+      subscription.plan_id === plan.id &&
+      subscriptionIsPaid(subscription) &&
+      !subscription.cancel_at_period_end
+    ) {
       return res.status(400).json({ error: `You are already on the ${plan.name} plan.` });
     }
 

@@ -190,7 +190,7 @@ export default function Usage({ onNavigate }) {
               {plan.custom
                 ? plan.billingNote || "Custom billing"
                 : `${formatMoney(plan.price, plan.currency || "USD")} per month`}
-              {data.active ? "" : " · not active"}
+              {data.active ? "" : data.status === "expired" ? " · expired" : " · not active"}
               {data.cancelAtPeriodEnd ? " · cancels at renewal" : ""}
               {plan.custom && data.renewalDate
                 ? ` · renews ${new Date(data.renewalDate).toLocaleDateString("en-GB", { dateStyle: "medium" })}`
@@ -202,7 +202,7 @@ export default function Usage({ onNavigate }) {
               Notification centre{data.unreadNotifications ? ` (${data.unreadNotifications})` : ""}
             </button>
             <span className={`admin-pill${data.active ? "" : " admin-pill--muted"}`}>
-              Plan {data.active ? "active" : "inactive"}
+              Plan {data.active ? "active" : data.status === "expired" ? "expired" : "inactive"}
             </span>
           </div>
         </div>

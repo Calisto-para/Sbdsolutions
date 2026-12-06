@@ -78,7 +78,9 @@ export async function claimDueRenewals(limit = 10) {
        from subscriptions s
        join plans p on p.id = s.plan_id
       where s.auto_renew = true
-        and s.status = 'active'
+        /* An ended period is marked expired by the expiry sweep; auto-renew is
+           still the way back in, because the customer explicitly opted in. */
+        and s.status in ('active', 'expired')
         and s.renewal_authorization <> ''
         and p.custom = false
         and p.price > 0
@@ -100,7 +102,7 @@ export async function claimDueRenewals(limit = 10) {
         where p.id = s.plan_id
           and s.user_id = $1
           and s.auto_renew = true
-          and s.status = 'active'
+          and s.status in ('active', 'expired')
           and s.renewal_authorization <> ''
           and p.custom = false
           and p.price > 0

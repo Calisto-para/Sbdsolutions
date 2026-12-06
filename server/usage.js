@@ -1,5 +1,11 @@
 import { one, query } from "./db.js";
-import { creditBreakdown, currentPlan, totalCreditAllowance, usageFor } from "./plans.js";
+import {
+  creditBreakdown,
+  currentPlan,
+  subscriptionIsPaid,
+  totalCreditAllowance,
+  usageFor,
+} from "./plans.js";
 import { createNotification } from "./notify.js";
 import { env } from "./env.js";
 
@@ -58,7 +64,13 @@ const periodKey = (date) => new Date(date || Date.now()).toISOString().slice(0, 
 export async function usageOverview(userId) {
   const { subscription, plan } = await currentPlan(userId);
   const counts = await usageFor(userId);
-  const creditAllowance = totalCreditAllowance(plan, subscription);
+  /* Only a paid period grants the plan's monthly credits and its agent seats.
+     An expired period keeps the plan on record for renewal but reports none
+     of its allowance as available. Purchased credits are a separate balance
+     and are still shown. */
+  const paid = subscriptionIsPaid(subscription);
+  const purchasedCredits = Math.max(0, Number(subscription?.bonus_credits || 0));
+  const creditAllowance = paid ? totalCreditAllowance(plan, subscription) : purchasedCredits;
   const breakdown = creditBreakdown(plan, subscription);
   /* `credits_used` can be negative when an upgrade carried unused monthly
      credits forward. That is available balance, never negative consumption,
@@ -72,17 +84,22 @@ export async function usageOverview(userId) {
   const credits = {
     used: creditsUsed,
     allowance: displayAllowance,
-    planAllowance: breakdown.planAllowance,
+    planAllowance: paid ? breakdown.planAllowance : 0,
     /* Credits bought on top of the plan or granted by a custom offer. They
        never expire and are never reset by a renewal; shown separately. */
     purchased: breakdown.purchased,
     /* Unused monthly credits carried into this period by an upgrade. */
     carriedForward,
-    monthlyRemaining: breakdown.monthlyRemaining,
+    monthlyRemaining: paid ? breakdown.monthlyRemaining : 0,
     purchasedRemaining: breakdown.purchasedRemaining,
-    remaining: creditAllowance == null ? null : breakdown.remaining,
+    remaining:
+      creditAllowance == null
+        ? null
+        : paid
+          ? breakdown.remaining
+          : breakdown.purchasedRemaining,
     percent: creditsPercent,
-    unlimited: creditAllowance == null,
+    unlimited: paid && creditAllowance == null,
     exhausted: creditAllowance != null && Number(subscription.credits_used || 0) >= creditAllowance,
   };
 
@@ -95,14 +112,12 @@ export async function usageOverview(userId) {
           currency: plan.currency || "USD",
           custom: Boolean(plan.custom && plan.custom_request_id),
           customExpiresAt: plan.custom_request_id ? subscription.current_period_end : null,
-          assistantLimit: assistantLimitForSafe(plan, subscription),
+          assistantLimit: paid ? assistantLimitForSafe(plan, subscription) : 0,
           billingNote: plan.billing_note || "",
         }
       : null,
     status: subscription.status,
-    active:
-      (subscription.status === "active" || subscription.status === "canceled") &&
-      new Date(subscription.current_period_end) > new Date(),
+    active: paid,
     periodStart: subscription.period_start_at || subscription.started_at,
     renewalDate: subscription.current_period_end,
     cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
@@ -112,7 +127,7 @@ export async function usageOverview(userId) {
     credits,
     agents: {
       used: Number(counts.assistants || 0),
-      limit: assistantLimitForSafe(plan, subscription),
+      limit: paid ? assistantLimitForSafe(plan, subscription) : 0,
     },
     /* Informational only — never an allowance or a gate. */
     visitorsServed: Number(counts.customers || 0),
@@ -126,15 +141,21 @@ export async function usageOverview(userId) {
    follows the same rule as plans.assistantLimitFor, including the AI agent
    allowance agreed on an active one-off custom engagement. */
 function assistantLimitForSafe(plan, subscription) {
-  const agreed = Math.max(0, Number(subscription?.custom_offer_terms?.assistantLimit || 0));
+  /* Only a one-off engagement adds seats; a monthly/annual custom offer's
+     number is already the plan's own allowance and must not be counted twice. */
+  const terms = subscription?.custom_offer_terms || {};
+  const agreed =
+    terms.billingPeriod === "one-off"
+      ? Math.max(0, Number(terms.assistantLimit || 0))
+      : 0;
   if (!plan) return agreed;
   if (plan.custom) {
     const own = Math.max(0, Number(plan.assistant_limit || 0));
-    if (own > 0) return Math.max(own, agreed);
+    if (own > 0) return own + agreed;
     const assigned = subscription?.agent_allowance;
-    return Math.max(assigned == null ? 0 : Number(assigned), agreed);
+    return (assigned == null ? 0 : Math.max(0, Number(assigned))) + agreed;
   }
-  return Math.max(Math.max(0, Number(plan.assistant_limit || 0)), agreed);
+  return Math.max(0, Number(plan.assistant_limit || 0)) + agreed;
 }
 
 /* Administrators hear about every usage threshold exactly once per account,

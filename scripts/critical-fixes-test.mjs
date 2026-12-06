@@ -463,8 +463,8 @@ try {
     JSON.stringify({ used: usageAfter.body.credits?.used, remaining: usageAfter.body.credits?.remaining })
   );
   check(
-    "the agreed AI agent allowance is applied",
-    usageAfter.body.agents?.limit === 15,
+    "the agreed AI agent allowance is added to the plan's agents",
+    usageAfter.body.agents?.limit === 18,
     `${usageAfter.body.agents?.limit}`
   );
 

@@ -196,6 +196,12 @@ export default function Subscriptions() {
   const serviceCancelled = cancelledServices.length > 0;
   /* A scheduled cancellation still has access; an immediate one does not. */
   const scheduled = Boolean(data.active && data.cancelAtPeriodEnd && !serviceCancelled);
+  /* The paid period has ended and no renewal has been paid for. The server
+     reports the same state as `status: "expired"`. */
+  const periodEnded = data.currentPeriodEnd
+    ? new Date(data.currentPeriodEnd).getTime() <= Date.now()
+    : false;
+  const expired = !data.active && (data.status === "expired" || periodEnded);
 
   return (
     <div className="dash-stack">
@@ -204,8 +210,23 @@ export default function Subscriptions() {
 
       {!data.active ? (
         <div className="form-alert form-alert--error">
-          Your plan is not active yet. Choose a plan below, pay the invoice, and it activates as soon as the payment is
-          verified.
+          {expired ? (
+            <>
+              Your plan expired on{" "}
+              {new Date(data.currentPeriodEnd).toLocaleDateString("en-GB", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+              })}
+              . Your AI agents, conversations and knowledge base are kept, but no plan allowance or AI access is
+              active. Choose a plan below and complete payment to renew.
+            </>
+          ) : (
+            <>
+              Your plan is not active yet. Choose a plan below, pay the invoice, and it activates as soon as the payment
+              is verified.
+            </>
+          )}
         </div>
       ) : null}
 
@@ -222,13 +243,23 @@ export default function Subscriptions() {
                 ? " · cancelled"
                 : scheduled
                   ? " · cancellation scheduled"
-                  : data.status === "canceled"
-                    ? " · cancelled"
-                    : ""}
+                  : expired
+                    ? " · expired"
+                    : data.status === "canceled"
+                      ? " · cancelled"
+                      : ""}
             </p>
           </div>
           <span className={`admin-pill${data.active ? "" : " admin-pill--muted"}`}>
-            {serviceCancelled ? "Cancelled" : data.active ? (scheduled ? "Cancel scheduled" : "Active") : "Not active"}
+            {serviceCancelled
+              ? "Cancelled"
+              : data.active
+                ? scheduled
+                  ? "Cancel scheduled"
+                  : "Active"
+                : expired
+                  ? "Expired"
+                  : "Not active"}
           </span>
         </div>
 

@@ -73,6 +73,7 @@ router.get("/upgrades", async (req, res, next) => {
         quote: upgradeQuote({
           currentPlan: current,
           newPlan: plan,
+          periodStart: overview.periodStart,
           periodEnd: overview.renewalDate,
         }),
       }));

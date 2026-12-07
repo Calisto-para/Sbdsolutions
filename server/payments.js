@@ -463,18 +463,19 @@ export function oneOffTermEnd(from = new Date(), days = ONE_OFF_TERM_DAYS) {
   return new Date(new Date(from).getTime() + length * 24 * 60 * 60 * 1000);
 }
 
-/* When an offer's "valid until" date stops an engagement. The date is a
-   calendar day, so an engagement ends at the start of that day (UTC), the way
-   the customer reads it. An offer whose validity day has already begun when it
-   is paid falls back to its exact timestamp, so paying on the last valid day
-   still gets the agreed term instead of expiring on the spot. */
-export function offerEndDeadline(expiresAt, from = new Date()) {
+/* When an offer's "valid until" date stops an engagement. The date the
+   customer is shown is a whole day, so the offer runs until that day ends
+   (UTC) — "valid until 6 Dec" ends when 7 Dec begins. It must never cut the
+   agreed term back to midnight: a plan granted at 09:00 for one day ends at
+   09:00 the next day, and that term end is used because it comes first. */
+export function offerEndDeadline(expiresAt) {
   if (!expiresAt) return null;
   const end = new Date(expiresAt);
   if (Number.isNaN(end.getTime())) return null;
-  const dayStart = new Date(end);
-  dayStart.setUTCHours(0, 0, 0, 0);
-  return dayStart.getTime() > new Date(from).getTime() ? dayStart : end;
+  const dayEnd = new Date(end);
+  dayEnd.setUTCHours(0, 0, 0, 0);
+  dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+  return dayEnd;
 }
 
 /* Put a paid engagement in force as the customer's current plan.
@@ -553,11 +554,10 @@ async function applyOneOffOffer(payment, offer, terms) {
   const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
   const termEnd = oneOffTermEnd(new Date(grantedAt), termDays);
   /* The engagement can never outlive the offer the customer accepted: its
-     "Offer valid until" date is a hard end, whichever is sooner. The date the
-     customer is shown is a whole day, so "valid until 6 Dec" ends when 6 Dec
-     begins — never partway through that day. A payment made on the validity
-     day itself keeps its agreed term. */
-  const offerDeadline = offerEndDeadline(offer.expires_at, new Date(grantedAt));
+     "Offer valid until" day is a hard end, whichever is sooner. The term keeps
+     the clock time it was granted at, so a plan bought at 09:00 for one day
+     ends at 09:00 the next day rather than at midnight. */
+  const offerDeadline = offerEndDeadline(offer.expires_at);
   const expiresAt =
     offerDeadline && offerDeadline > new Date(grantedAt) && offerDeadline < termEnd
       ? offerDeadline.toISOString()
@@ -879,12 +879,24 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
     /* Only the invoice that actually moves the account performs the upgrade.
        Repairing an upgrade that was already applied finds the plan in place
        and adds nothing, so its credits are never granted twice. */
+    /* An upgrade inside a running period keeps that period's end. When the
+       period has already ended, the customer is paying the full new plan price
+       for a new period, so a fresh 30 days starts now instead of gaining a
+       single day for a month's money. */
     const moved = await one(
       `update subscriptions
           set plan_id = $2,
               status = 'active',
               cancel_at_period_end = false,
-              current_period_end = greatest(current_period_end, now() + interval '1 day'),
+              period_start_at = case
+                when current_period_end is null or current_period_end <= now() then now()
+                else period_start_at
+              end,
+              current_period_end = case
+                when current_period_end is null or current_period_end <= now()
+                  then now() + interval '30 days'
+                else greatest(current_period_end, now() + interval '1 day')
+              end,
               credits_used = $3::numeric,
               monthly_credits_used = 0,
               updated_at = now()

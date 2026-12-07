@@ -405,8 +405,14 @@ export default function Usage({ onNavigate }) {
                   <div>
                     <dt>Unused value today</dt>
                     <dd>
-                      ${option.quote.unusedValue.toFixed(2)} ({option.quote.remainingDays} day
-                      {option.quote.remainingDays === 1 ? "" : "s"} left)
+                      {option.quote.remainingDays > 0 ? (
+                        <>
+                          ${option.quote.unusedValue.toFixed(2)} ({option.quote.remainingDays} day
+                          {option.quote.remainingDays === 1 ? "" : "s"} left)
+                        </>
+                      ) : (
+                        <>Nothing left — your paid period has ended, so this is the full plan price</>
+                      )}
                     </dd>
                   </div>
                   <div className="upgrade-due">
@@ -418,9 +424,12 @@ export default function Usage({ onNavigate }) {
                   </div>
                 </dl>
                 <p className="panel-note">
-                  Activated only after the payment is verified. Your renewal date stays{" "}
-                  {data.renewalDate ? dateFormat.format(new Date(data.renewalDate)) : "the same"}; used and
-                  purchased credits are kept.
+                  Activated only after the payment is verified.{" "}
+                  {option.quote.remainingDays > 0
+                    ? `Your renewal date stays ${
+                        data.renewalDate ? dateFormat.format(new Date(data.renewalDate)) : "the same"
+                      }; used and purchased credits are kept.`
+                    : "A new 30-day period starts when the payment is verified; used and purchased credits are kept."}
                 </p>
                 <button
                   type="button"

@@ -79,9 +79,16 @@ async function activeCreditPackages() {
    - the difference to the higher plan is charged once
    - the billing date does not move
    - consumed usage and purchased credits are never reset */
-export function upgradeQuote({ currentPlan, newPlan, periodEnd, now = new Date() }) {
-  const periodMs = 30 * 24 * 60 * 60 * 1000;
-  const end = new Date(periodEnd || now.getTime() + periodMs);
+export function upgradeQuote({ currentPlan, newPlan, periodStart, periodEnd, now = new Date() }) {
+  const monthMs = 30 * 24 * 60 * 60 * 1000;
+  const end = new Date(periodEnd || now.getTime() + monthMs);
+  /* The unused part is measured against the period the customer actually
+     bought, not a fixed 30 days, so a short engagement is not credited as if a
+     whole month were left. A period that has already ended has nothing unused
+     left and pays the full new price. */
+  const rawStart = periodStart ? new Date(periodStart) : null;
+  let periodMs = rawStart ? end.getTime() - rawStart.getTime() : monthMs;
+  if (!(periodMs > 0) || periodMs > monthMs) periodMs = monthMs;
   const remainingMs = Math.max(0, Math.min(periodMs, end.getTime() - now.getTime()));
   const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
   const fraction = remainingMs / periodMs;
@@ -782,7 +789,12 @@ router.get("/upgrade-quote", requireOwnerAuth, async (req, res, next) => {
       return res.status(400).json({ error: "Choose a higher plan to upgrade. Downgrades take effect at renewal.", code: "NOT_AN_UPGRADE" });
     }
 
-    const quote = upgradeQuote({ currentPlan: plan, newPlan: target, periodEnd: subscription.current_period_end });
+    const quote = upgradeQuote({
+      currentPlan: plan,
+      newPlan: target,
+      periodStart: subscription.period_start_at,
+      periodEnd: subscription.current_period_end,
+    });
     const fx = await quoteInCurrency(quote.amountDue, currency);
     res.json({
       current: { id: plan?.id, name: plan?.name, price: Number(plan?.price || 0) },
@@ -846,13 +858,21 @@ router.post("/upgrade", requireOwnerAuth, async (req, res, next) => {
       });
     }
 
-    const quote = upgradeQuote({ currentPlan: plan, newPlan: target, periodEnd: subscription.current_period_end });
+    const quote = upgradeQuote({
+      currentPlan: plan,
+      newPlan: target,
+      periodStart: subscription.period_start_at,
+      periodEnd: subscription.current_period_end,
+    });
     if (!(quote.amountDue > 0)) {
       return res.status(400).json({ error: "There is nothing to charge for this upgrade. Contact support and we will apply it.", code: "NOTHING_DUE" });
     }
     const fx = await quoteInCurrency(quote.amountDue, currency);
 
-    const description = `Upgrade from ${plan?.name || "your plan"} to ${target.name} — prorated for ${quote.remainingDays} day(s) remaining`;
+    const description =
+      quote.remainingDays > 0
+        ? `Upgrade from ${plan?.name || "your plan"} to ${target.name} — prorated for ${quote.remainingDays} day(s) remaining`
+        : `${target.name} plan — USD ${Number(target.price).toFixed(2)} for a new 30-day period (the previous period had ended)`;
     const reference = newReference();
 
     /* One open upgrade invoice per target plan: a double click cannot create

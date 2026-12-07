@@ -922,28 +922,23 @@ update plans p
    was withdrawn so the expiry sweep never deducts the same grant twice. */
 alter table custom_offers add column if not exists granted_credits_expired_at timestamptz;
 
-/* An engagement can never run past the offer's own validity date ("Offer
-   valid until"). That date is a calendar day, so the engagement ends when
-   that day begins (UTC) — a row showing "valid until 6 Dec" is already over
-   on 6 Dec. Rows stamped with a later time-of-day or the 30-day default before
-   this rule are corrected here, so a lapsed engagement stops at once. An
-   engagement granted on the validity day itself keeps its exact timestamp. */
+/* An engagement runs its agreed term from the moment it was granted, keeping
+   the clock time: a plan granted at 09:00 for one day ends at 09:00 the next
+   day, not at midnight. The offer's "valid until" date is a whole day, so it
+   can only stop an engagement when that day ends (UTC). Rows stamped by the
+   earlier rule, which cut them back to the start of the validity day, are
+   recomputed here from the term the customer accepted. */
 update custom_offers
    set term_ends_at = least(
-         term_ends_at,
+         coalesce(activated_at, responded_at, created_at)
+           + (coalesce(term_days, 30)::text || ' days')::interval,
          case
-           when date_trunc('day', expires_at) > coalesce(activated_at, responded_at, created_at)
-             then date_trunc('day', expires_at)
-           else expires_at
+           when expires_at is not null
+             then date_trunc('day', expires_at) + interval '1 day'
+           else coalesce(activated_at, responded_at, created_at) + interval '30 days'
          end
        )
- where billing_period = 'one-off' and status = 'paid'
-   and expires_at is not null and term_ends_at is not null
-   and term_ends_at > case
-         when date_trunc('day', expires_at) > coalesce(activated_at, responded_at, created_at)
-           then date_trunc('day', expires_at)
-         else expires_at
-       end;
+ where billing_period = 'one-off' and status = 'paid';
 
 /* The dashboard snapshot follows the corrected engagement end. */
 update subscriptions s

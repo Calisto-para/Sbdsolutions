@@ -596,13 +596,20 @@ async function applyOneOffOffer(payment, offer, terms) {
     [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
   );
 
+  /* The consumption figure is kept with the grant, so when the term ends the
+     expiry sweep knows exactly what was spent after the credits arrived and
+     withdraws only what is left of them. */
   await query(
     `update custom_offers
         set activated_at = coalesce(activated_at, $2::timestamptz),
             term_days = coalesce(term_days, $3),
-            term_ends_at = coalesce(term_ends_at, $4::timestamptz)
+            term_ends_at = coalesce(term_ends_at, $4::timestamptz),
+            credits_used_at_grant = coalesce(
+              credits_used_at_grant,
+              (select credits_used from subscriptions where user_id = $5)
+            )
       where id = $1`,
-    [offer.id, grantedAt, termDays, expiresAt]
+    [offer.id, grantedAt, termDays, expiresAt, payment.user_id]
   );
 
   if (granted && credits > 0) {

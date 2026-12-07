@@ -919,8 +919,14 @@ update plans p
 
 /* Granted engagement credits end with the engagement. A paid one-off offer's
    credits are added to the extra-credit bucket; this records when that grant
-   was withdrawn so the expiry sweep never deducts the same grant twice. */
+   was withdrawn so the expiry sweep never deducts the same grant twice.
+   `credits_used_at_grant` is the consumption figure when the grant was made,
+   so the sweep can tell what was spent after it; `granted_credits_expired_amount`
+   records the amount actually withdrawn, because a row stamped by an earlier
+   sweep that withdrew nothing still has credits to remove. */
 alter table custom_offers add column if not exists granted_credits_expired_at timestamptz;
+alter table custom_offers add column if not exists credits_used_at_grant numeric;
+alter table custom_offers add column if not exists granted_credits_expired_amount numeric;
 
 /* An engagement runs its agreed term from the moment it was granted, keeping
    the clock time: a plan granted at 09:00 for one day ends at 09:00 the next

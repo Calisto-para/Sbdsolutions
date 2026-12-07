@@ -1,6 +1,6 @@
 import { one, query } from "./db.js";
 import { provisionOneOffEngagementPlan } from "./payments.js";
-import { creditBreakdown, recordCreditTransaction } from "./plans.js";
+import { recordCreditTransaction } from "./plans.js";
 
 /* Plan periods really end.
  *
@@ -142,45 +142,63 @@ export async function repairLapsedOneOffEngagements() {
  */
 export async function expireOneOffEngagementCredits() {
   try {
+    /* Every ended grant is handled on its own due time, whichever plan the
+       account is on now. `granted_credits_expired_amount` is the record that
+       the grant was actually withdrawn: a row stamped by an earlier sweep that
+       withdrew nothing still has credits to remove, so those rows are picked
+       up too instead of being treated as done. */
     const ended = await query(
-      `select o.id as offer_id, o.name, o.credits, r.user_id
+      `select o.id as offer_id, o.name, o.credits, o.credits_used_at_grant,
+              o.activated_at, r.user_id
          from custom_offers o join custom_requests r on r.id = o.request_id
         where o.status = 'paid' and o.billing_period = 'one-off'
-          and o.granted_credits_expired_at is null
+          and o.granted_credits_expired_amount is null
           and coalesce(o.credits, 0) > 0
           and ${ONE_OFF_END_SQL} <= now()`
     );
     let expired = 0;
     for (const offer of ended) {
-      /* Claim the grant first: a concurrent pass cannot withdraw it twice. */
-      const claimed = await one(
-        `update custom_offers
-            set granted_credits_expired_at = now(), updated_at = now()
-          where id = $1 and granted_credits_expired_at is null
-          returning id`,
-        [offer.offer_id]
-      );
-      if (!claimed) continue;
-
       const subscription = await one(
-        `select s.*, p.credit_limit, p.unlimited_credits
-           from subscriptions s left join plans p on p.id = s.plan_id
-          where s.user_id = $1`,
+        `select * from subscriptions where user_id = $1`,
         [offer.user_id]
       );
-      if (!subscription) continue;
-
-      const breakdown = creditBreakdown(
-        {
-          credit_limit: subscription.credit_limit,
-          unlimited_credits: subscription.unlimited_credits,
-        },
-        subscription
-      );
       const granted = Math.max(0, Number(offer.credits || 0));
-      /* Only what is still available of the grant leaves the balance, so a
-         grant the customer already spent is never charged twice. */
-      const withdraw = Math.min(granted, breakdown.purchasedRemaining);
+      /* Never take more than the extra-credit bucket actually holds: the same
+         bucket also carries genuine purchased packs. */
+      const balance = Math.max(0, Number(subscription?.bonus_credits || 0));
+      /* What was spent after the grant arrived. A grant stamped since this fix
+         carries the consumption figure from that moment; an older grant falls
+         back to the usage ledger since it was activated. */
+      let consumed = 0;
+      if (offer.credits_used_at_grant != null && subscription) {
+        consumed = Math.max(
+          0,
+          Number(subscription.credits_used || 0) - Number(offer.credits_used_at_grant)
+        );
+      } else {
+        const used = await one(
+          `select coalesce(-sum(credits), 0) as used
+             from credit_transactions
+            where user_id = $1 and type = 'usage_deduction'
+              and created_at >= coalesce($2::timestamptz, now() - interval '30 days')`,
+          [offer.user_id, offer.activated_at]
+        );
+        consumed = Math.max(0, Number(used?.used || 0));
+      }
+      const withdraw = Math.max(0, Math.min(granted - consumed, balance));
+
+      /* Claim the grant in one conditional write: a concurrent pass cannot
+         withdraw it twice, and the recorded amount makes it final. */
+      const claimed = await one(
+        `update custom_offers
+            set granted_credits_expired_at = coalesce(granted_credits_expired_at, now()),
+                granted_credits_expired_amount = $2::numeric,
+                updated_at = now()
+          where id = $1 and granted_credits_expired_amount is null
+          returning id`,
+        [offer.offer_id, withdraw]
+      );
+      if (!claimed) continue;
       if (!(withdraw > 0)) continue;
 
       const after = await one(
@@ -197,7 +215,7 @@ export async function expireOneOffEngagementCredits() {
         -withdraw,
         Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0),
         {
-          planId: subscription.plan_id,
+          planId: subscription?.plan_id || null,
           note: `One-off engagement "${offer.name}" ended: ${withdraw.toLocaleString(
             "en-GB"
           )} unused granted credits expired.`,

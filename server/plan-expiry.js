@@ -64,11 +64,22 @@ export async function repairLapsedOneOffEngagements() {
 
     /* 1. Carrier plans: the period is exactly the latest engagement end. */
     const carriers = await query(
-      `select s.user_id
+      `select s.user_id, s.status, s.current_period_end
          from subscriptions s join plans p on p.id = s.plan_id
         where p.one_off_carrier = true`
     );
     for (const row of carriers) {
+      /* A status an operator set stays set. Without this, a still-running
+         engagement term promoted an expired or past-due row back to active a
+         minute later, so the decision never stuck. */
+      const setByOperator = row.status === "expired" || row.status === "past_due";
+      if (
+        setByOperator &&
+        row.current_period_end &&
+        new Date(row.current_period_end) > new Date()
+      ) {
+        continue;
+      }
       const end = await one(
         `select max(${ONE_OFF_END_SQL}) as ends_at
            from custom_offers o join custom_requests r on r.id = o.request_id
@@ -101,11 +112,17 @@ export async function repairLapsedOneOffEngagements() {
           and coalesce(p.one_off_carrier, false) = false`
     );
     for (const row of legacy) {
+      const periodOpen = Boolean(
+        row.current_period_end && new Date(row.current_period_end) > new Date()
+      );
       const basePaid =
-        (row.status === "active" || row.status === "canceled") &&
-        row.current_period_end &&
-        new Date(row.current_period_end) > new Date();
+        (row.status === "active" || row.status === "canceled") && periodOpen;
+      /* A period that is still open is either paid or deliberately ended by an
+         operator. Either way this repair must not grant it again; a live
+         engagement only re-opens an account whose paid period has truly
+         lapsed. */
       if (basePaid) continue;
+      if ((row.status === "expired" || row.status === "past_due") && periodOpen) continue;
       /* The latest engagement that still has time on its term. */
       const offer = await one(
         `select o.* from custom_offers o join custom_requests r on r.id = o.request_id
@@ -228,6 +245,61 @@ export async function expireOneOffEngagementCredits() {
   } catch (error) {
     console.error(`[plans] one-off credit expiry failed: ${error.message}`);
     return 0;
+  }
+}
+
+/* End an account's plan now.
+ *
+ * Marking a subscription expired used to change only the status column. A
+ * paid one-off engagement kept its own, still-running term, so the
+ * engagement repair promoted the row back to active on the next sweep and the
+ * customer kept the plan, the seats and the granted credits. An explicit
+ * expiry must end everything that is still running with it:
+ *
+ *  - every live engagement term is closed at this moment;
+ *  - the paid period is closed, so the shared entitlement check refuses
+ *    access at once;
+ *  - the unspent part of each grant is withdrawn straight away.
+ *
+ * A later verified payment re-opens the plan as usual; this only ends what
+ * the operator ended.
+ */
+export async function endSubscriptionNow(userId) {
+  if (!userId) return { ended: 0, withdrawn: 0 };
+  try {
+    const ended = await query(
+      `update custom_offers o
+          set term_ends_at = now(), updated_at = now()
+         from custom_requests r
+        where r.id = o.request_id
+          and r.user_id = $1
+          and o.status = 'paid'
+          and o.billing_period = 'one-off'
+          and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()
+        returning o.id`,
+      [userId]
+    );
+
+    await query(
+      `update subscriptions
+          set status = 'expired',
+              cancel_at_period_end = false,
+              current_period_end = least(current_period_end, now()),
+              updated_at = now()
+        where user_id = $1`,
+      [userId]
+    );
+
+    /* The terms are closed, so the ordinary grant expiry withdraws what is
+       left of them immediately instead of waiting for the next minute. */
+    const withdrawn = await expireOneOffEngagementCredits();
+    console.log(
+      `[plans] access ended for ${userId}: ${ended.length} live engagement(s) closed, ${withdrawn} grant(s) withdrawn`
+    );
+    return { ended: ended.length, withdrawn };
+  } catch (error) {
+    console.error(`[plans] ending access failed: ${error.message}`);
+    return { ended: 0, withdrawn: 0 };
   }
 }
 

@@ -1699,6 +1699,14 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       }
     }
 
+    /* Expiring an account is final: close the paid period and every live
+       engagement term with it, otherwise the engagement would be promoted
+       back to active on the next sweep and the plan would never stay expired. */
+    if (body.status === "expired") {
+      const { endSubscriptionNow } = await import("../plan-expiry.js");
+      await endSubscriptionNow(userId);
+    }
+
     const updated = await one(
       `update subscriptions
           set status = coalesce($2, status),
@@ -1741,6 +1749,8 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       message = periodExtended
         ? `Activated — status active, new 30-day period ending ${until} (${activationBasis}). ${accessState}`
         : `Status active — the existing paid period ending ${until} is unchanged (${activationBasis}). ${accessState}`;
+    } else if (body.status === "expired") {
+      message = `Status changed from ${existing.status} to expired. ${accessState} The paid period and any running engagement were closed, and unspent granted credits were withdrawn. The record and payments are unchanged; a new verified payment re-opens the plan.`;
     } else if (body.status) {
       message = `Status changed from ${existing.status} to ${updated.status}. ${accessState} The record, payments and credits are unchanged.`;
     } else if (body.planId) {

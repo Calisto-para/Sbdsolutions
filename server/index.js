@@ -540,8 +540,16 @@ async function connectDatabase(attempt = 1) {
 
     /* One-time correction for accounts auto-assigned a Starter plan or agent
        seats without a verified payment. Paid subscriptions are untouched. */
-    const { repairPaidInvoiceEntitlements, repairUnpaidStarterAccess } = await import("./plan-repair.js");
+    const {
+      repairEndedEngagementCredits,
+      repairPaidInvoiceEntitlements,
+      repairUnpaidStarterAccess,
+    } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
+
+    /* Correct the grants an earlier expiry rule settled without withdrawing
+       anything, before the credit sweep below runs over them. */
+    await repairEndedEngagementCredits();
 
     /* Every account whose paid period has already ended is marked expired
        before it can be read as active again. This also corrects existing rows

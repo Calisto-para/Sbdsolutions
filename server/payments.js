@@ -529,6 +529,10 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
             cancel_at_period_end = false,
             custom_activated_at = coalesce(custom_activated_at, now()),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
+            period_start_at = case
+              when current_period_end is null or current_period_end <= now() then now()
+              else period_start_at
+            end,
             current_period_end = greatest(coalesce(current_period_end, now()), $3::timestamptz),
             custom_offer_expires_at = greatest(coalesce(custom_offer_expires_at, now()), $3::timestamptz),
             updated_at = now()
@@ -823,6 +827,10 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
                   cancel_at_period_end = false,
                   custom_activated_at = now(),
                   custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
+                  period_start_at = case
+                    when current_period_end is null or current_period_end <= now() then now()
+                    else current_period_end
+                  end,
                   current_period_end = greatest(current_period_end, now()) + interval '${interval}',
                   custom_offer_id = $3,
                   custom_offer_terms = $4::jsonb,

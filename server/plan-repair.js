@@ -77,6 +77,54 @@ export async function repairUnpaidStarterAccess() {
   }
 }
 
+/* Ended engagement credits that the first expiry rule mis-settled.
+ *
+ * That first rule summed every usage deduction since an offer was activated,
+ * which also counted the plan's own monthly usage, so a 1,000-credit grant
+ * could look fully spent while its credits were still in the balance. It then
+ * recorded "0 withdrawn" and the grant became final, so the credits kept
+ * working after the engagement's due time.
+ *
+ * This repair reopens those settled-at-zero grants once so the corrected
+ * expiry withdraws what is left. A grant that really was fully used settles
+ * at zero again in that same pass and is not touched a second time.
+ */
+const ENDED_ENGAGEMENT_CREDITS_KEY = "ended-engagement-credits:v2";
+
+export async function repairEndedEngagementCredits() {
+  try {
+    const done = await one("select key from data_repairs where key = $1", [ENDED_ENGAGEMENT_CREDITS_KEY]);
+    if (done) return { skipped: true, reopened: 0 };
+
+    /* Reopen ended grants that were settled without withdrawing anything. */
+    const reopened = await query(
+      `update custom_offers
+          set granted_credits_expired_at = null,
+              granted_credits_expired_amount = null
+        where status = 'paid' and billing_period = 'one-off'
+          and coalesce(credits, 0) > 0
+          and granted_credits_expired_amount = 0
+          and granted_credits_expired_at > now() - interval '120 days'
+        returning id`
+    );
+
+    await query(
+      "insert into data_repairs (key, repaired) values ($1, $2) on conflict (key) do nothing",
+      [ENDED_ENGAGEMENT_CREDITS_KEY, reopened.length]
+    ).catch((error) => {
+      console.error(`[repair] could not record ${ENDED_ENGAGEMENT_CREDITS_KEY}: ${error.message}`);
+    });
+
+    if (reopened.length > 0) {
+      console.log(`[repair] ended engagement credits: ${reopened.length} grant(s) reopened for expiry`);
+    }
+    return { skipped: false, reopened: reopened.length };
+  } catch (error) {
+    console.error(`[repair] ended engagement credit repair failed: ${error.message}`);
+    return { skipped: true, reopened: 0, error: error.message };
+  }
+}
+
 /* One-time correction for invoices that were marked paid before their
  * entitlements were applied: a custom offer that stayed "accepted" while the
  * customer's plan never changed, or a new account whose paid invoice never

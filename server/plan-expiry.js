@@ -20,12 +20,17 @@ import { recordCreditTransaction } from "./plans.js";
 
 export async function expireLapsedSubscriptions() {
   try {
+    /* Every stored status that can still carry access is covered, not only
+       'active' and 'canceled'. Rows written as 'paid', 'past_due' or any other
+       legacy label kept their plan id, its credit limit and its seats after
+       the due time because the sweep never looked at them. An already lapsed
+       row is left untouched, so the pass stays idempotent. */
     const lapsed = await query(
       `update subscriptions
           set status = 'expired',
               cancel_at_period_end = false,
               updated_at = now()
-        where status in ('active', 'canceled')
+        where status not in ('expired', 'unpaid', 'pending')
           and current_period_end is not null
           and current_period_end <= now()
         returning user_id`
@@ -41,7 +46,7 @@ export async function expireLapsedSubscriptions() {
   }
 }
 
-const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+export const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
 
 /* Every paid one-off engagement has its own term on custom_offers. This pass
  * makes the subscription follow those terms:
@@ -133,23 +138,19 @@ export async function repairLapsedOneOffEngagements() {
 
 /* Engagement credits end with the engagement.
  *
- * A paid one-off offer grants its credits into the extra-credit bucket. Until
- * now that grant stayed spendable forever, so an expired engagement kept
- * paying for AI even though its seats and plan access had ended. This pass
- * withdraws what is still unspent of the grant the moment the engagement's
- * term ends. It never touches genuine purchased credits beyond the unspent
- * part of the grant, and `granted_credits_expired_at` makes it run once.
+ * A paid one-off offer grants its credits into the extra-credit bucket. That
+ * grant stayed spendable forever, so an expired engagement kept paying for AI
+ * even though its seats and plan access had ended. This pass withdraws what is
+ * still unspent of the grant the moment the engagement's term ends, whichever
+ * plan the account is on now. It never takes more than the extra-credit bucket
+ * holds, because genuine purchased packs live there too, and
+ * `granted_credits_expired_at` makes it run once.
  */
 export async function expireOneOffEngagementCredits() {
   try {
-    /* Every ended grant is handled on its own due time, whichever plan the
-       account is on now. `granted_credits_expired_amount` is the record that
-       the grant was actually withdrawn: a row stamped by an earlier sweep that
-       withdrew nothing still has credits to remove, so those rows are picked
-       up too instead of being treated as done. */
     const ended = await query(
       `select o.id as offer_id, o.name, o.credits, o.credits_used_at_grant,
-              o.activated_at, r.user_id
+              o.activated_at, o.responded_at, o.created_at, r.user_id
          from custom_offers o join custom_requests r on r.id = o.request_id
         where o.status = 'paid' and o.billing_period = 'one-off'
           and o.granted_credits_expired_amount is null
@@ -166,25 +167,22 @@ export async function expireOneOffEngagementCredits() {
       /* Never take more than the extra-credit bucket actually holds: the same
          bucket also carries genuine purchased packs. */
       const balance = Math.max(0, Number(subscription?.bonus_credits || 0));
-      /* What was spent after the grant arrived. A grant stamped since this fix
-         carries the consumption figure from that moment; an older grant falls
-         back to the usage ledger since it was activated. */
-      let consumed = 0;
-      if (offer.credits_used_at_grant != null && subscription) {
-        consumed = Math.max(
-          0,
-          Number(subscription.credits_used || 0) - Number(offer.credits_used_at_grant)
-        );
-      } else {
-        const used = await one(
-          `select coalesce(-sum(credits), 0) as used
-             from credit_transactions
-            where user_id = $1 and type = 'usage_deduction'
-              and created_at >= coalesce($2::timestamptz, now() - interval '30 days')`,
-          [offer.user_id, offer.activated_at]
-        );
-        consumed = Math.max(0, Number(used?.used || 0));
-      }
+      /* What the grant itself paid for. The ledger records purchased-credit
+         consumption separately from the plan's monthly usage, so a busy month
+         on the plan can no longer make a grant look spent and let its credits
+         survive the due time. Spending before the grant arrived is not counted,
+         and an older ledger with no split is treated as nothing spent: the
+         credits belong to the engagement and end with it. */
+      const used = await one(
+        `select coalesce(-sum(credits), 0) as used
+           from credit_transactions
+          where user_id = $1
+            and type = 'usage_deduction'
+            and note like '%purchased credits%'
+            and created_at >= coalesce($2::timestamptz, now() - interval '30 days')`,
+        [offer.user_id, offer.activated_at || offer.responded_at || offer.created_at]
+      );
+      const consumed = Math.max(0, Number(used?.used || 0));
       const withdraw = Math.max(0, Math.min(granted - consumed, balance));
 
       /* Claim the grant in one conditional write: a concurrent pass cannot

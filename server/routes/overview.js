@@ -60,9 +60,20 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
        exposed — never the internal dollar spending cap. A custom plan states
        its own allowance, so it must report that allowance and the real
        remaining balance rather than appearing unlimited. */
-    const creditLimit = totalCreditAllowance(planInfo.plan, planInfo.subscription);
+    /* The plan's credit limit only applies inside its paid period. An expired
+       plan kept reporting its full allowance here, so the dashboard showed the
+       old limit as if the plan still ran. A lapsed account reports only the
+       credits it actually owns (bought packs), never the plan's allowance. */
+    const planActive = subscriptionIsPaid(planInfo.subscription);
+    const purchasedCredits = Math.max(0, Number(planInfo.subscription?.bonus_credits || 0));
+    const creditLimit = planActive
+      ? totalCreditAllowance(planInfo.plan, planInfo.subscription)
+      : purchasedCredits;
     const breakdown = creditBreakdown(planInfo.plan, planInfo.subscription);
     const creditsUsed = Number(planInfo.subscription?.credits_used || 0);
+    const creditsRemaining = planActive
+      ? breakdown.remaining
+      : breakdown.purchasedRemaining;
 
     res.json({
       limits: {
@@ -73,16 +84,16 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
         creditsUsed,
         creditLimit,
         creditsRemaining:
-          creditLimit == null ? null : Math.max(0, breakdown.remaining),
+          creditLimit == null ? null : Math.max(0, creditsRemaining),
         creditRemaining:
-          creditLimit == null ? null : Math.max(0, breakdown.remaining),
+          creditLimit == null ? null : Math.max(0, creditsRemaining),
         creditPercent:
           creditLimit == null || creditLimit <= 0
             ? null
             : Math.min(100, Math.max(0, Math.round((creditsUsed / creditLimit) * 100))),
         creditsExhausted: creditLimit != null && creditsUsed >= creditLimit,
-        planActive: subscriptionIsPaid(planInfo.subscription),
-        requiresPlan: !subscriptionIsPaid(planInfo.subscription),
+        planActive,
+        requiresPlan: !planActive,
         renewalDate: planInfo.subscription?.current_period_end || null,
       },
       stats: {

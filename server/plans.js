@@ -195,6 +195,13 @@ export function totalCreditAllowance(plan, subscription) {
 export async function checkCreditLimit(userId) {
   const { subscription, plan } = await currentPlan(userId);
   if (!plan || !subscription) return "";
+  /* A lapsed period grants no credits and may not spend the stored balance:
+     the plan's due time is the end of its credit allowance too. This gate is
+     inside the credit check itself, so no AI route can keep charging a card
+     that has expired by skipping the subscription check. */
+  if (!subscriptionIsPaid(subscription)) {
+    return "Your plan's paid period has ended, so AI features and credits are paused. Renew or choose a plan in Subscription to continue. Your purchased credits are kept.";
+  }
   const allowance = totalCreditAllowance(plan, subscription);
   if (allowance == null) return ""; /* enterprise: no limit */
   // credits_used can be negative after an upgrade that carried forward unused

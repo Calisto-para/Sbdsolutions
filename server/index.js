@@ -32,10 +32,7 @@ import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
 import {
-  expireEndedCustomPlans,
   expireLapsedSubscriptions,
-  expireOneOffEngagementCredits,
-  repairLapsedOneOffEngagements,
   startPlanExpirySweeper,
 } from "./plan-expiry.js";
 import { startRetentionSweeper } from "./retention.js";
@@ -548,35 +545,16 @@ async function connectDatabase(attempt = 1) {
     /* One-time correction for accounts auto-assigned a Starter plan or agent
        seats without a verified payment. Paid subscriptions are untouched. */
     const {
-      repairEndedEngagementCredits,
       repairPaidInvoiceEntitlements,
       repairUnpaidStarterAccess,
     } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
-
-    /* Correct the grants an earlier expiry rule settled without withdrawing
-       anything, before the credit sweep below runs over them. */
-    await repairEndedEngagementCredits();
 
     /* Every account whose paid period has already ended is marked expired
        before it can be read as active again. This also corrects existing rows
        left `active` by the old behaviour, and repeats every minute while the
        server runs, so a period end is applied the moment it passes. */
     await expireLapsedSubscriptions();
-
-    /* A custom plan ends at the term the customer agreed, even when the
-       stored due time was later. This runs right after the standard sweep so
-       an already-ended custom agreement is never read as active on boot. */
-    await expireEndedCustomPlans();
-
-    /* A paid custom engagement that was accepted while the recurring plan was
-       expired must not stay inert: put it in force as the current plan for
-       the rest of its term. */
-    await repairLapsedOneOffEngagements();
-
-    /* An engagement's granted credits end with its term, even if no one has
-       opened the dashboard since it lapsed. */
-    await expireOneOffEngagementCredits();
 
     dbState.ready = true;
     dbState.error = null;

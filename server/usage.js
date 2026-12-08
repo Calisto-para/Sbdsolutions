@@ -69,7 +69,7 @@ export async function usageOverview(userId) {
      An expired period keeps the plan on record for renewal but reports none
      of its allowance as available. Purchased credits are a separate balance
      and are still shown. */
-  const paid = subscriptionIsPaid(subscription);
+  const paid = await subscriptionIsPaid(subscription);
   /* Active one-off engagements add their agreed agents to the plan. */
   const extras = paid
     ? await activeOneOffTotals(userId)

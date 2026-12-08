@@ -141,18 +141,24 @@ export function creditBreakdown(plan, subscription) {
    One-off offers are paid engagements: they grant credits once and can raise
    the agent/staff allowance for the agreed period, without replacing the
    customer's recurring plan or resetting their credits. */
-export function oneOffTerms(subscription) {
+export async function oneOffTerms(subscription) {
   const terms = subscription?.custom_offer_terms;
   if (!terms || typeof terms !== "object" || !terms.offerId) return null;
-  const expiresAt = subscription?.custom_offer_expires_at;
-  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) return null;
+  /* An agreement the operator manually ended has no live terms. */
+  const offer = await one(
+    `select ended_at from custom_offers where id = $1`,
+    [terms.offerId]
+  );
+  if (offer?.ended_at) return null;
   return terms;
 }
 
-/* Every paid one-off engagement that still has time on its term, with the
-   agent and support seats it agreed. Engagements are summed rather than
-   replaced: a customer who agreed 15 agents and later adds 2 more has 17,
-   and each engagement stops counting the moment its own term ends. */
+/* Every paid one-off engagement that has not been closed by an operator,
+   with the agent and support seats it agreed. Engagements are summed rather
+   than replaced: a customer who agreed 15 agents and later adds 2 more has
+   17. Custom plans stay active until an administrator manually expires
+   them, so an agreement's term dates are metadata only and never end the
+   seats. */
 export async function activeOneOffTotals(userId) {
   if (!userId) return { agents: 0, staff: 0, count: 0, endsAt: null };
   const row = await one(
@@ -165,7 +171,7 @@ export async function activeOneOffTotals(userId) {
       where r.user_id = $1
         and o.status = 'paid'
         and o.billing_period = 'one-off'
-        and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()`,
+        and o.ended_at is null`,
     [userId]
   );
   return {
@@ -199,7 +205,7 @@ export async function checkCreditLimit(userId) {
      the plan's due time is the end of its credit allowance too. This gate is
      inside the credit check itself, so no AI route can keep charging a card
      that has expired by skipping the subscription check. */
-  if (!subscriptionIsPaid(subscription)) {
+  if (!(await subscriptionIsPaid(subscription))) {
     return "Your plan's paid period has ended, so AI features and credits are paused. Renew or choose a plan in Subscription to continue. Your purchased credits are kept.";
   }
   const allowance = totalCreditAllowance(plan, subscription);
@@ -400,30 +406,6 @@ export function creditsFor(dollars) {
   return dollars * CREDITS_PER_DOLLAR;
 }
 
-/* The end of the monthly/annual custom plan agreement an account is on, or
-   null when the account carries no such plan (one-off engagements keep
-   their own terms). This is the same due time the expiry sweep and the
-   operator list read, so a read path can judge an account by its
-   agreement even before the sweep writes the subscription row. */
-export async function customPlanDueTime(userId) {
-  if (!userId) return null;
-  const row = await one(
-    `select coalesce(
-       (select coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')
-          from custom_offers o
-         where o.id = s.custom_offer_id),
-       s.current_period_end
-     ) as due
-       from subscriptions s
-       join plans p on p.id = s.plan_id
-      where s.user_id = $1
-        and p.custom = true
-        and coalesce(p.one_off_carrier, false) = false`,
-    [userId]
-  );
-  return row && row.due ? new Date(row.due) : null;
-}
-
 /* One server-side decision about whether an account's *subscription* currently
    entitles it to an AI service. Every AI route and the public widget call this,
    so an unpaid, expired, cancelled, admin-deactivated or inactive subscription
@@ -466,14 +448,7 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
         "Website AI is not available yet. Your subscription payment needs to be verified before AI features can be used. Complete a payment in Subscription to activate your AI assistant, website chatbot and other AI tools.",
     };
   }
-  const paidStatus = sub.status === "active" || sub.status === "canceled";
-  const periodOpen = new Date(sub.current_period_end) > new Date();
-  /* A custom plan is judged by its agreement, not by whatever period the
-     subscription row happens to hold: once the agreement has ended, the
-     account has no access even if the row still says the period is open. */
-  const customDue = await customPlanDueTime(userId);
-  const agreementEnded = Boolean(customDue && customDue.getTime() <= Date.now());
-  if (!paidStatus || !periodOpen || agreementEnded) {
+  if (!(await subscriptionIsPaid(sub))) {
     return {
       ok: false,
       code: "SUBSCRIPTION_INACTIVE",
@@ -548,12 +523,28 @@ export async function suspendForTokenExhaustion(userId, planName) {
 /* A subscription only grants paid allowances while its status is active (or
    scheduled to cancel) AND its paid period has not ended. Registration, a
    pending invoice and an expired period are all unpaid: they must never lend
-   agent seats, staff seats or AI access. */
-export function subscriptionIsPaid(subscription) {
+   agent seats, staff seats or AI access.
+
+   A custom plan is the exception: its entitlement is the agreement itself,
+   so its subscription period end is not a due time for it. A custom plan
+   stays active until an administrator manually expires it. */
+export async function subscriptionIsPaid(subscription) {
   if (!subscription) return false;
   const paidStatus =
     subscription.status === "active" || subscription.status === "canceled";
-  return paidStatus && new Date(subscription.current_period_end) > new Date();
+  if (!paidStatus) return false;
+  if (subscription.current_period_end) {
+    if (new Date(subscription.current_period_end) > new Date()) return true;
+  }
+  return subscriptionPlanIsCustom(subscription);
+}
+
+/* Whether the subscription row sits on a custom plan. Term dates on a custom
+   plan are metadata only and never end its entitlements. */
+export async function subscriptionPlanIsCustom(subscription) {
+  if (!subscription?.plan_id) return false;
+  const row = await one("select custom from plans where id = $1", [subscription.plan_id]);
+  return Boolean(row?.custom);
 }
 
 export async function currentPlan(userId) {
@@ -571,29 +562,28 @@ export async function currentPlan(userId) {
     row || (await one("select * from subscriptions where user_id = $1", [userId]));
   /* Expiry is applied the moment the period passes: the first read after
      `current_period_end` stores the expired state, instead of waiting for the
-     hourly sweep. Every plan-aware route goes through this function. A
-     custom plan is judged by its agreement too: once that term has ended,
-     the row expires the same way. */
-  const customDue = await customPlanDueTime(userId);
-  const customAgreementEnded = Boolean(customDue && customDue.getTime() <= new Date());
+     hourly sweep. Every plan-aware route goes through this function.
+     Custom plans are not judged by their agreement dates: they stay
+     active until an administrator manually expires them. */
   const periodEnded =
     Boolean(subscription?.current_period_end) &&
     new Date(subscription.current_period_end) <= new Date();
+  /* A custom plan is not judged by its period end: it stays active until an
+     administrator manually expires it, so the lazy row collapse does not
+     apply to it. */
+  const planIsCustom = subscription
+    ? await subscriptionPlanIsCustom(subscription)
+    : false;
   if (
     subscription &&
     (subscription.status === "active" || subscription.status === "canceled") &&
-    (customAgreementEnded || periodEnded)
+    periodEnded &&
+    !planIsCustom
   ) {
-    /* The stored period collapses to the earlier of the agreement end and
-       the subscription period end, so the row tells the same truth as the
-       sweep writes. */
+    /* The stored period collapses to the subscription period end. */
     let endMs = null;
     if (periodEnded && subscription.current_period_end) {
       endMs = new Date(subscription.current_period_end).getTime();
-    }
-    if (customAgreementEnded && customDue) {
-      const dueMs = new Date(customDue).getTime();
-      endMs = endMs == null ? dueMs : Math.min(endMs, dueMs);
     }
     await query(
       `update subscriptions
@@ -612,9 +602,9 @@ export async function currentPlan(userId) {
      migration pass. */
   if (subscription && !subscription.ai_enabled) {
     const paid =
-      subscription.status === "active" || subscription.status === "canceled"
-        ? new Date(subscription.current_period_end) > new Date()
-        : subscription.status === "paid";
+      subscription.status === "paid"
+        ? true
+        : await subscriptionIsPaid(subscription);
     if (paid) {
       await query(
         `update subscriptions set ai_enabled = true, updated_at = now() where user_id = $1`,
@@ -634,8 +624,7 @@ export async function currentPlan(userId) {
   const customActive = Boolean(
     storedPlan?.custom &&
       storedPlan.custom_request_id &&
-      (subscription.status === "active" || subscription.status === "canceled") &&
-      new Date(subscription.current_period_end) > new Date()
+      (await subscriptionIsPaid(subscription))
   );
   const plan = storedPlan?.custom && storedPlan.custom_request_id && !customActive
     ? fallback
@@ -723,7 +712,7 @@ export async function agentUsage(userId) {
   /* Agent seats are part of a paid plan. An unpaid or lapsed subscription has
      zero seats, whatever plan id its pending row carries. Existing agents are
      still counted and listed; nothing is deleted. */
-  const planActive = subscriptionIsPaid(subscription);
+  const planActive = await subscriptionIsPaid(subscription);
   const extras = planActive
     ? await activeOneOffTotals(userId)
     : { agents: 0, staff: 0, count: 0, endsAt: null };
@@ -775,7 +764,7 @@ export async function subscriptionSummary(userId) {
   /* An unpaid period is not active, whatever the status column still says.
      This is what makes a lapsed custom agreement fall back to the standard
      plan instead of keeping its allowances. */
-  const active = subscriptionIsPaid(subscription);
+  const active = await subscriptionIsPaid(subscription);
   /* Seats are only available on a paid period. The dashboard shows 0 until the
      first verified payment activates the plan. Active one-off engagements add
      their agreed agents on top of the plan (or supply them alone when the
@@ -789,7 +778,7 @@ export async function subscriptionSummary(userId) {
      separate balance and are kept. */
   const breakdown = creditBreakdown(plan, subscription);
   const purchasedCredits = Math.max(0, Number(subscription.bonus_credits || 0));
-  const agreed = oneOffTerms(subscription);
+  const agreed = await oneOffTerms(subscription);
   const planStaffLimit = plan?.one_off_carrier
     ? null
     : plan?.custom

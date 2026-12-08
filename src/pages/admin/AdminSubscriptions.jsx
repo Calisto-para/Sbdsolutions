@@ -304,7 +304,7 @@ function StatusChangeModal({ row, nextStatus, onApply, onCancel }) {
         <div className="modal-body">
           <p className="modal-customer">{row.customer.name} — {row.customer.email}</p>
           <p>
-            Current status: <strong>{STATUS_LABEL[(row.effective_status || row.status)] || (row.effective_status || row.status)}</strong>
+            Current status: <strong>{STATUS_LABEL[row.status] || row.status}</strong>
           </p>
           <p>
             New status: <strong>{STATUS_LABEL[nextStatus] || nextStatus}</strong>
@@ -460,10 +460,7 @@ export default function AdminSubscriptions() {
               {rows.length === 0 ? (
                 <tr><td colSpan={8}>No subscriptions match this filter.</td></tr>
               ) : rows.map((row) => {
-                /* A custom plan can be stored active while its agreed term
-                   has already ended; the effective status is what the
-                   list, the entitlements and the sweep all agree on. */
-                const status = row.effective_status || row.status;
+                const status = row.status;
                 return (
                 <tr key={row.userId}>
                   <td>

@@ -193,7 +193,7 @@ router.post("/", requireOwnerAuth, async (req, res, next) => {
        when they need to. */
     if (
       subscription.plan_id === plan.id &&
-      subscriptionIsPaid(subscription) &&
+      (await subscriptionIsPaid(subscription)) &&
       !subscription.cancel_at_period_end
     ) {
       return res.status(400).json({ error: `You are already on the ${plan.name} plan.` });
@@ -707,7 +707,7 @@ router.post("/reactivate", requireOwnerAuth, async (req, res, next) => {
        administrative suspension, and it must never invent a new paid period:
        once the paid period has ended, access comes back through payment.
        Either way the hired configuration, knowledge and history are kept. */
-    const periodOpen = new Date(subscription.current_period_end) > new Date();
+    const periodOpen = await subscriptionIsPaid(subscription);
     if (subscription.status !== "canceled") {
       return res.status(409).json({
         error:

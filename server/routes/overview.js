@@ -64,7 +64,7 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
        plan kept reporting its full allowance here, so the dashboard showed the
        old limit as if the plan still ran. A lapsed account reports only the
        credits it actually owns (bought packs), never the plan's allowance. */
-    const planActive = subscriptionIsPaid(planInfo.subscription);
+    const planActive = await subscriptionIsPaid(planInfo.subscription);
     const purchasedCredits = Math.max(0, Number(planInfo.subscription?.bonus_credits || 0));
     const creditLimit = planActive
       ? totalCreditAllowance(planInfo.plan, planInfo.subscription)

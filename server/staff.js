@@ -1,6 +1,6 @@
 import { query, one } from "./db.js";
 import { env } from "./env.js";
-import { activeOneOffTotals, currentPlan, customPlanDueTime } from "./plans.js";
+import { activeOneOffTotals, currentPlan, subscriptionIsPaid } from "./plans.js";
 import { randomToken, hashToken, hashPassword, checkPassword } from "./auth.js";
 import { sendNotificationEmail } from "./mail.js";
 import { createNotification } from "./notify.js";
@@ -100,9 +100,7 @@ export async function staffSeatInfo(ownerId) {
   const { subscription, plan, customActive } = await currentPlan(ownerId);
   /* A lapsed or unpaid subscription has no seat allowance: staff features are
      part of a paid plan. Existing staff records are still listed and kept. */
-  const paid =
-    (subscription.status === "active" || subscription.status === "canceled") &&
-    new Date(subscription.current_period_end) > new Date();
+  const paid = await subscriptionIsPaid(subscription);
   /* Active one-off engagements add their agreed support seats to the plan. */
   const extras = paid ? await activeOneOffTotals(ownerId) : { agents: 0, staff: 0, count: 0 };
   const limit = paid ? staffLimitFor(plan, subscription) + extras.staff : 0;
@@ -506,19 +504,10 @@ export async function resolveSupportActor(req, res, next) {
        of continuing to work. Nothing is deleted or deactivated, so renewing
        the plan brings every seat back exactly as it was. */
     const owner = await one(
-      "select status, current_period_end from subscriptions where user_id = $1",
+      "select status, current_period_end, plan_id from subscriptions where user_id = $1",
       [staff.owner_id]
     );
-    /* A custom plan is judged by its agreement too: once the agreement has
-       ended, its seats pause even if the subscription row still holds an
-       open period. */
-    const ownerDue = await customPlanDueTime(staff.owner_id);
-    const ownerAgreementEnded = Boolean(ownerDue && ownerDue.getTime() <= new Date());
-    const ownerPlanActive =
-      Boolean(owner) &&
-      (owner.status === "active" || owner.status === "canceled") &&
-      new Date(owner.current_period_end) > new Date() &&
-      !ownerAgreementEnded;
+    const ownerPlanActive = Boolean(owner) && (await subscriptionIsPaid(owner));
     if (!ownerPlanActive) {
       return res.status(403).json({
         error:

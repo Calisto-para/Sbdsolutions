@@ -115,11 +115,13 @@ try {
   await start();
 
   const lapsed = await customer("/api/usage");
-  check("lapsed custom period falls back", lapsed.body.plan?.id === "starter", lapsed.body.plan?.id);
-  check("lapsed plan is not shown as active", lapsed.body.active === false, String(lapsed.body.active));
-  check("the lapsed period is stored as expired", lapsed.body.status === "expired", lapsed.body.status);
-  check("an expired plan reports no monthly credit allowance", lapsed.body.credits?.allowance === 0, lapsed.body.credits?.allowance);
-  check("an expired plan grants no agent seats", lapsed.body.agents?.limit === 0, lapsed.body.agents?.limit);
+  /* A custom plan is not judged by its billing period: the agreement stays
+     in force until an administrator manually expires it. */
+  check("lapsed custom period keeps the custom plan", Boolean(lapsed.body.plan?.id?.startsWith("custom-")), lapsed.body.plan?.id);
+  check("lapsed custom period is still shown as active", lapsed.body.active === true, String(lapsed.body.active));
+  check("the lapsed period is not stored as expired", lapsed.body.status === "active", lapsed.body.status);
+  check("a lapsed custom period still reports its monthly credit allowance", Number(lapsed.body.credits?.allowance) > 0, String(lapsed.body.credits?.allowance));
+  check("a lapsed custom period still grants agent seats", Number(lapsed.body.agents?.limit) > 0, String(lapsed.body.agents?.limit));
   check("usage totals preserved", lapsed.body.credits?.used === active.body.credits?.used);
 
   const agents = await customer("/api/live/conversations?filter=all");

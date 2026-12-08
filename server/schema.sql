@@ -875,12 +875,12 @@ alter table custom_offers add column if not exists staff_allowance integer;
 /* Every paid one-off engagement has its own term. Before this, engagements
    shared one slot on the subscription: accepting a second one erased the
    first one's seats, and nothing recorded when an engagement ended, so an
-   expired engagement was still reported as active forever.
+   ended engagement was still reported as active forever.
 
    term_days is the length the operator agrees (new offers); activated_at and
-   term_ends_at are stamped when the offer is paid. Offers accepted before
-   this change end at the date the customer was shown ("Offer valid until") or
-   30 days after acceptance, whichever is sooner. */
+   term_ends_at are stamped when the offer is paid. Term dates are metadata
+   only: an engagement's live state is its `ended_at` mark, set only by an
+   administrator closing the agreement. */
 alter table custom_offers add column if not exists term_days integer;
 alter table custom_offers add column if not exists activated_at timestamptz;
 alter table custom_offers add column if not exists term_ends_at timestamptz;
@@ -889,21 +889,6 @@ update custom_offers o
    set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at)
  where o.billing_period = 'one-off' and o.status = 'paid' and o.activated_at is null;
 
-update custom_offers o
-   set term_ends_at = least(
-         coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days',
-         coalesce(o.expires_at, o.created_at + interval '30 days')
-       )
- where o.billing_period = 'one-off' and o.status = 'paid' and o.term_ends_at is null;
-
-/* The dashboard snapshot follows the engagement's real end. */
-update subscriptions s
-   set custom_offer_expires_at = o.term_ends_at,
-       custom_offer_terms = jsonb_set(coalesce(s.custom_offer_terms, '{}'::jsonb), '{expiresAt}', to_jsonb(o.term_ends_at))
-  from custom_offers o
- where s.custom_offer_id = o.id
-   and o.billing_period = 'one-off'
-   and o.term_ends_at is not null;
 
 /* A plan row created to carry a one-off engagement ("custom-" + offer id)
    holds no seats or credits of its own; the active engagements supply both. */
@@ -932,66 +917,6 @@ alter table custom_offers add column if not exists granted_credits_expired_amoun
    It is the durable mark that no later boot-time correction may undo. */
 alter table custom_offers add column if not exists ended_at timestamptz;
 
-/* An engagement runs its agreed term from the moment it was granted, keeping
-   the clock time: a plan granted at 09:00 for one day ends at 09:00 the next
-   day, not at midnight. The offer's "valid until" date is a whole day, so it
-   can only stop an engagement when that day ends (UTC).
-
-   This only corrects a term that is still running and still carries the old
-   midnight cut. It must never touch a term that has ended: doing that on every
-   boot reset `term_ends_at` back to the original term, so an expired plan (or
-   one closed early by an operator) came back as an active engagement after
-   the next restart, with its seats and credits. New engagements are stamped
-   with their real end when they are paid. */
-update custom_offers
-   set term_ends_at = least(
-         coalesce(activated_at, responded_at, created_at)
-           + (coalesce(term_days, 30)::text || ' days')::interval,
-         case
-           when expires_at is not null
-             then date_trunc('day', expires_at) + interval '1 day'
-           else coalesce(activated_at, responded_at, created_at) + interval '30 days'
-         end
-       )
- where billing_period = 'one-off' and status = 'paid'
-   and ended_at is null
-   and term_ends_at is not null
-   and term_ends_at > now()
-   and term_ends_at = date_trunc('day', term_ends_at);
-
-/* The dashboard snapshot follows the corrected engagement end. */
-update subscriptions s
-   set custom_offer_expires_at = o.term_ends_at,
-       custom_offer_terms = jsonb_set(coalesce(s.custom_offer_terms, '{}'::jsonb), '{expiresAt}', to_jsonb(o.term_ends_at)),
-       updated_at = now()
-  from custom_offers o
- where s.custom_offer_id = o.id
-   and o.billing_period = 'one-off'
-   and o.term_ends_at is not null
-   and s.custom_offer_expires_at is distinct from o.term_ends_at;
-
-/* ---------- Custom plan terms -------------------------------------------- */
-/* A monthly or annual custom plan is an agreement with its own end. That end
-   used to live only on subscriptions.current_period_end, so any later change
-   to the period made the plan read active past the agreement the customer
-   actually bought, and the operator could not see it as expired at all.
-
-   This stamps the applied offer with the period it was paid for. Only a
-   missing term is filled, from the due time already stored, so a reboot can
-   never extend or re-open an agreement that has ended. */
-update custom_offers o
-   set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at),
-       term_days = coalesce(
-         o.term_days,
-         case when o.billing_period = 'annual' then 365 else 30 end
-       ),
-       term_ends_at = s.current_period_end
-  from subscriptions s
- where s.custom_offer_id = o.id
-   and o.status = 'paid'
-   and o.billing_period in ('monthly', 'annual')
-   and o.term_ends_at is null
-   and s.current_period_end is not null;
 
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was

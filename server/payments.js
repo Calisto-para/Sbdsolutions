@@ -646,8 +646,7 @@ async function applyOneOffOffer(payment, offer, terms) {
   );
   const basePaid =
     current &&
-    (current.status === "active" || current.status === "canceled") &&
-    new Date(current.current_period_end) > new Date() &&
+    (await subscriptionIsPaid(current)) &&
     !current.one_off_carrier;
   /* An active carrier is refreshed so its period covers the new engagement. */
   if (!basePaid) {
@@ -1219,7 +1218,7 @@ export async function paymentEntitlementMissing(payment) {
 
   /* A paid period that is still running was bought by an invoice that was
      applied. Repair is for accounts that never got what they paid for. */
-  if (subscriptionIsPaid(subscription)) return false;
+  if (await subscriptionIsPaid(subscription)) return false;
 
   /* A lapsed account is never re-granted a paid period by an old invoice.
      Re-applying one opens a fresh 30 days from today, so expired plans came

@@ -8,6 +8,7 @@ import {
   creditBreakdown,
   currentPlan,
   oneOffTerms,
+  subscriptionIsPaid,
   totalCreditAllowance,
 } from "../plans.js";
 
@@ -54,10 +55,6 @@ const featureList = (value) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-/* When a one-off engagement ends: its own stamped term, or the 30-day default
-   for rows created before terms were recorded. */
-const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
-
 /* The customer's active custom agreement, if one is in force. This is derived
    from the subscription that a verified custom-offer payment provisioned, so
    an offer that has only been sent or accepted (but not paid) never appears as
@@ -65,11 +62,7 @@ const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.res
    subscription. */
 async function activeCustomOffer(userId) {
   const { subscription, plan } = await currentPlan(userId);
-  const periodOpen = Boolean(
-    subscription &&
-      (subscription.status === "active" || subscription.status === "canceled") &&
-      new Date(subscription.current_period_end) > new Date()
-  );
+  const periodOpen = Boolean(subscription) && (await subscriptionIsPaid(subscription));
 
   /* A carrier row created for a one-off engagement has no terms of its own;
      the active engagement card below is the accurate view for those accounts. */
@@ -83,7 +76,7 @@ async function activeCustomOffer(userId) {
     );
     const breakdown = creditBreakdown(plan, subscription);
     const benefits = Array.isArray(plan.features) ? plan.features : [];
-    const terms = oneOffTerms(subscription) || {};
+    const terms = (await oneOffTerms(subscription)) || {};
     return {
       id: offer?.id || null,
       requestId: plan.custom_request_id,
@@ -123,18 +116,18 @@ async function activeCustomOffer(userId) {
      disappearing or reading as active, and none of its seats or credits count
      once the term is over. */
   const oneOff = await one(
-    `select o.*, r.id as request_id, (${ONE_OFF_END_SQL} > now()) as live
+    `select o.*, r.id as request_id, (o.ended_at is null) as live
        from custom_offers o
        join custom_requests r on r.id = o.request_id
       where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
-      order by coalesce(o.term_ends_at, o.responded_at) desc nulls last, o.created_at desc
+      order by o.created_at desc
       limit 1`,
     [userId]
   );
   if (!oneOff) return null;
 
   const live = Boolean(oneOff.live);
-  const terms = subscription?.custom_offer_id === oneOff.id ? oneOffTerms(subscription) || {} : {};
+  const terms = subscription?.custom_offer_id === oneOff.id ? (await oneOffTerms(subscription)) || {} : {};
   const breakdown = creditBreakdown(plan, subscription);
   const granted = Math.max(0, Number(terms.creditsGranted ?? oneOff.credits ?? 0));
   /* Granted credits sit in the extra-credits bucket, so what is left of that
@@ -210,7 +203,7 @@ router.get("/", async (req, res, next) => {
       ? await query(
           `select o.*,
                   (o.status = 'paid' and o.billing_period = 'one-off'
-                   and ${ONE_OFF_END_SQL} <= now()) as ended
+                   and o.ended_at is not null) as ended
              from custom_offers o
             where o.request_id = any($1::uuid[])
             order by o.created_at desc`,

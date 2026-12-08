@@ -289,6 +289,50 @@ function ActivationModal({ row, onDone, onClose }) {
   );
 }
 
+/* Changing a status is a real subscription change, so the operator confirms
+   first: an Expired change ends the paid period and any running agreement
+   immediately; an Active change restores the paid period and the plan's
+   allowances. */
+function StatusChangeModal({ row, nextStatus, onApply, onCancel }) {
+  return (
+    <div className="modal-overlay" onClick={onCancel}>
+      <div className="modal" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Change status</h3>
+          <button type="button" className="modal-close" onClick={onCancel}>×</button>
+        </div>
+        <div className="modal-body">
+          <p className="modal-customer">{row.customer.name} — {row.customer.email}</p>
+          <p>
+            Current status: <strong>{STATUS_LABEL[(row.effective_status || row.status)] || (row.effective_status || row.status)}</strong>
+          </p>
+          <p>
+            New status: <strong>{STATUS_LABEL[nextStatus] || nextStatus}</strong>
+          </p>
+          {nextStatus === "expired" ? (
+            <p className="form-alert form-alert--warning">
+              Ending the account now closes the paid period and any running
+              agreement with it: AI access stops and unspent granted credits
+              are withdrawn. The record and payments are kept.
+            </p>
+          ) : null}
+          {nextStatus === "active" ? (
+            <p className="form-alert form-alert--warning">
+              Activating restores the paid period and the plan's agent,
+              customer and credit allowances. A repeated activation of an
+              account inside its period does not add a new period.
+            </p>
+          ) : null}
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn--outline" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn btn--primary" onClick={onApply}>Apply</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminSubscriptions() {
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
@@ -298,6 +342,7 @@ export default function AdminSubscriptions() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   const [cancelModal, setCancelModal] = useState(null);
+  const [statusConfirm, setStatusConfirm] = useState(null);
   const [activationModal, setActivationModal] = useState(null);
   const [expiryModal, setExpiryModal] = useState(null);
 
@@ -340,10 +385,15 @@ export default function AdminSubscriptions() {
       setActivationModal(row);
       return;
     }
-    change(row, {
+    setStatusConfirm({ row, nextStatus });
+  };
+
+  const applyStatusChange = async (row, nextStatus) => {
+    const ok = await change(row, {
       status: nextStatus,
       reason: nextStatus === "active" ? "Verified payment on file" : "",
     });
+    if (ok) setStatusConfirm(null);
   };
 
   const openCancelModal = (row) => {
@@ -409,7 +459,12 @@ export default function AdminSubscriptions() {
             <tbody>
               {rows.length === 0 ? (
                 <tr><td colSpan={8}>No subscriptions match this filter.</td></tr>
-              ) : rows.map((row) => (
+              ) : rows.map((row) => {
+                /* A custom plan can be stored active while its agreed term
+                   has already ended; the effective status is what the
+                   list, the entitlements and the sweep all agree on. */
+                const status = row.effective_status || row.status;
+                return (
                 <tr key={row.userId}>
                   <td>
                     {row.customer.name}
@@ -419,7 +474,7 @@ export default function AdminSubscriptions() {
                     {row.planName}
                     {row.customPlan ? (
                       <small className="ticket-meta">
-                        Custom agreement{row.customOffer?.name ? ` · ${row.customOffer.name}` : ""}
+                        Custom agreement{row.customOffer?.name ? ` · ${row.customOffer.name}` : ""}{row.customOffer?.billingPeriod ? ` · ${row.customOffer.billingPeriod}` : ""}
                       </small>
                     ) : null}
                   </td>
@@ -427,7 +482,7 @@ export default function AdminSubscriptions() {
                   <td>
                     <select
                       className="admin-status-select"
-                      value={row.status}
+                      value={status}
                       disabled={busy === row.userId}
                       onChange={(event) => changeStatus(row, event.target.value)}
                       aria-label={`Status for ${row.customer.name}`}
@@ -435,7 +490,7 @@ export default function AdminSubscriptions() {
                       {["active", "past_due", "expired"].map((value) => (
                         <option key={value} value={value}>{STATUS_LABEL[value]}</option>
                       ))}
-                      {row.status === "canceled" ? <option value="canceled">Cancelled</option> : null}
+                      {status === "canceled" ? <option value="canceled">Cancelled</option> : null}
                     </select>
                   </td>
                   <td>
@@ -444,11 +499,11 @@ export default function AdminSubscriptions() {
                     </span>
                     {row.aiAccess ? null : (
                       <small className="ticket-meta">
-                        {row.status === "canceled"
+                        {status === "canceled"
                           ? "Cancelled — no current paid period"
-                          : row.status === "past_due"
+                          : status === "past_due"
                             ? "Past due"
-                            : row.status === "expired"
+                            : status === "expired"
                               ? "Expired"
                               : "No active paid period"}
                       </small>
@@ -458,6 +513,7 @@ export default function AdminSubscriptions() {
                     {when(row.dueTime || row.currentPeriodEnd)}
                     {row.customPlan && row.customOffer ? (
                       <small className="ticket-meta">
+                        {row.customOffer.activatedAt ? `agreement from ${when(row.customOffer.activatedAt)}` : ""}{row.customOffer.activatedAt ? " · " : ""}
                         {row.customOffer.live
                           ? "agreement term"
                           : row.customOffer.endedAt
@@ -486,7 +542,7 @@ export default function AdminSubscriptions() {
                   </td>
                   <td>
                     <div className="admin-filters">
-                      {row.status === "canceled" ? (
+                      {status === "canceled" ? (
                         <span className="ticket-meta">Cancelled — see customer records</span>
                       ) : (
                         <button
@@ -519,7 +575,8 @@ export default function AdminSubscriptions() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -529,6 +586,14 @@ export default function AdminSubscriptions() {
           plan does not reset the customer's used or purchased credits.
         </p>
 
+      {statusConfirm ? (
+        <StatusChangeModal
+          row={statusConfirm.row}
+          nextStatus={statusConfirm.nextStatus}
+          onApply={() => applyStatusChange(statusConfirm.row, statusConfirm.nextStatus)}
+          onCancel={() => setStatusConfirm(null)}
+        />
+      ) : null}
       {cancelModal && (
         <CancelModal
           row={cancelModal}

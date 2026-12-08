@@ -10,7 +10,7 @@ import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
 import { activatePayment, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
-import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
+import { creditBreakdown, customPlanDueTime, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 
@@ -1914,8 +1914,13 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
 
       /* Reactivating a lapsed period opens a fresh paid period. An account
          that is already inside its period keeps the same end date, so a
-         repeated activation cannot add free time or duplicate credits. */
-      if (new Date(existing.current_period_end) <= new Date()) {
+         repeated activation cannot add free time or duplicate credits.
+         A custom plan is also judged by its agreement: if the agreed term
+         has ended, activation opens a fresh agreement term too. */
+      const customDue = plan.custom ? await customPlanDueTime(userId) : null;
+      const customAgreementEnded =
+        Boolean(customDue && new Date(customDue).getTime() <= new Date());
+      if (new Date(existing.current_period_end) <= new Date() || (customAgreementEnded && plan.custom)) {
         nextPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
         periodExtended = true;
       }

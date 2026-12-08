@@ -400,6 +400,30 @@ export function creditsFor(dollars) {
   return dollars * CREDITS_PER_DOLLAR;
 }
 
+/* The end of the monthly/annual custom plan agreement an account is on, or
+   null when the account carries no such plan (one-off engagements keep
+   their own terms). This is the same due time the expiry sweep and the
+   operator list read, so a read path can judge an account by its
+   agreement even before the sweep writes the subscription row. */
+export async function customPlanDueTime(userId) {
+  if (!userId) return null;
+  const row = await one(
+    `select coalesce(
+       (select coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')
+          from custom_offers o
+         where o.id = s.custom_offer_id),
+       s.current_period_end
+     ) as due
+       from subscriptions s
+       join plans p on p.id = s.plan_id
+      where s.user_id = $1
+        and p.custom = true
+        and coalesce(p.one_off_carrier, false) = false`,
+    [userId]
+  );
+  return row && row.due ? new Date(row.due) : null;
+}
+
 /* One server-side decision about whether an account's *subscription* currently
    entitles it to an AI service. Every AI route and the public widget call this,
    so an unpaid, expired, cancelled, admin-deactivated or inactive subscription
@@ -444,7 +468,12 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
   }
   const paidStatus = sub.status === "active" || sub.status === "canceled";
   const periodOpen = new Date(sub.current_period_end) > new Date();
-  if (!paidStatus || !periodOpen) {
+  /* A custom plan is judged by its agreement, not by whatever period the
+     subscription row happens to hold: once the agreement has ended, the
+     account has no access even if the row still says the period is open. */
+  const customDue = await customPlanDueTime(userId);
+  const agreementEnded = Boolean(customDue && customDue.getTime() <= Date.now());
+  if (!paidStatus || !periodOpen || agreementEnded) {
     return {
       ok: false,
       code: "SUBSCRIPTION_INACTIVE",
@@ -542,21 +571,40 @@ export async function currentPlan(userId) {
     row || (await one("select * from subscriptions where user_id = $1", [userId]));
   /* Expiry is applied the moment the period passes: the first read after
      `current_period_end` stores the expired state, instead of waiting for the
-     hourly sweep. Every plan-aware route goes through this function. */
+     hourly sweep. Every plan-aware route goes through this function. A
+     custom plan is judged by its agreement too: once that term has ended,
+     the row expires the same way. */
+  const customDue = await customPlanDueTime(userId);
+  const customAgreementEnded = Boolean(customDue && customDue.getTime() <= new Date());
+  const periodEnded =
+    Boolean(subscription?.current_period_end) &&
+    new Date(subscription.current_period_end) <= new Date();
   if (
     subscription &&
     (subscription.status === "active" || subscription.status === "canceled") &&
-    subscription.current_period_end &&
-    new Date(subscription.current_period_end) <= new Date()
+    (customAgreementEnded || periodEnded)
   ) {
+    /* The stored period collapses to the earlier of the agreement end and
+       the subscription period end, so the row tells the same truth as the
+       sweep writes. */
+    let endMs = null;
+    if (periodEnded && subscription.current_period_end) {
+      endMs = new Date(subscription.current_period_end).getTime();
+    }
+    if (customAgreementEnded && customDue) {
+      const dueMs = new Date(customDue).getTime();
+      endMs = endMs == null ? dueMs : Math.min(endMs, dueMs);
+    }
     await query(
       `update subscriptions
-          set status = 'expired', cancel_at_period_end = false, updated_at = now()
+          set status = 'expired', cancel_at_period_end = false,
+              current_period_end = $2::timestamptz, updated_at = now()
         where user_id = $1`,
-      [userId]
+      [userId, endMs != null ? new Date(endMs).toISOString() : null]
     );
     subscription.status = "expired";
     subscription.cancel_at_period_end = false;
+    if (endMs != null) subscription.current_period_end = new Date(endMs);
   }
   /* Backfill ai_enabled for existing subscriptions that are paid/active.
      Newly created subscriptions default to false; the first verified payment

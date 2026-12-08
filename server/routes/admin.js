@@ -1576,6 +1576,156 @@ router.get("/subscriptions", async (req, res, next) => {
   }
 });
 
+/* One account's real expiry data, so an operator can see why an account still
+   answers as active instead of guessing. Everything that decides access is
+   shown as stored, next to the server time it is being judged against:
+
+     - the subscription row's stored label and exact due time;
+     - whether that due time is still open, and the state it produces;
+     - every custom offer on the account with its own term end, whether that
+       term is still live, and what happened to the credits it granted;
+     - the seats, staff limit and entitlement the account actually gets now.
+
+   Read-only: it never changes a row. Operator-only, like the rest of the area. */
+const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+
+router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
+  try {
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(req.params);
+    const user = await one("select id, full_name, email from users where id = $1", [userId]);
+    if (!user) return res.status(404).json({ error: "Customer not found." });
+
+    const now = new Date();
+    const sub = await one(
+      `select s.*, p.name as plan_name, p.one_off_carrier, p.credit_limit, p.staff_limit\n         from subscriptions s left join plans p on p.id = s.plan_id\n        where s.user_id = $1`,
+      [userId]
+    );
+    const offers = await query(
+      `select o.id, o.name, o.billing_period, o.status, o.term_days, o.expires_at,\n              o.activated_at, o.responded_at, o.created_at, o.ended_at, o.term_ends_at,\n              o.credits, o.credits_used_at_grant, o.granted_credits_expired_at,\n              o.granted_credits_expired_amount, o.price, o.currency,\n              (${OFFER_END_SQL}) as computed_end\n         from custom_offers o join custom_requests r on r.id = o.request_id\n        where r.user_id = $1\n        order by o.created_at desc`,
+      [userId]
+    );
+
+    const entitlement = await subscriptionEntitlement(userId, "website_ai");
+    const paidStatus = Boolean(sub && (sub.status === "active" || sub.status === "canceled"));
+    const periodOpen = Boolean(sub?.current_period_end && new Date(sub.current_period_end) > now);
+    const effectiveStatus = paidStatus && !periodOpen ? "expired" : sub?.status || "none";
+
+    const explain = [];
+    if (!sub) {
+      explain.push("There is no subscription row for this account, so every paid feature is refused.");
+    } else {
+      if (paidStatus && periodOpen) {
+        explain.push(
+          `Stored status is "${sub.status}" and the paid period ends after now, so the account is active.`
+        );
+      } else if (paidStatus && !periodOpen) {
+        explain.push(
+          !sub.current_period_end
+            ? `Stored status is "${sub.status}" but there is no due time, so the period is treated as closed.`
+            : `Stored status is "${sub.status}" but the due time has already passed, so the account is expired (the minute sweep writes that back to the row).`
+        );
+      } else {
+        explain.push(`Stored status is "${sub.status}", which carries no paid access.`);
+      }
+      if (sub.ai_enabled === false) explain.push("Website AI is switched off on the row (ai_enabled = false).");
+      if (sub.one_off_carrier) {
+        explain.push(
+          "The current plan row is a one-off carrier: its period is the latest paid engagement's term end, and it expires when no engagement has time left."
+        );
+      }
+    }
+
+    const offerViews = offers.map((offer) => {
+      const endsAt = offer.computed_end ? new Date(offer.computed_end) : null;
+      const live = Boolean(
+        offer.status === "paid" &&
+          offer.billing_period === "one-off" &&
+          endsAt &&
+          endsAt.getTime() > now.getTime()
+      );
+      let grantState;
+      if (!offer.granted_credits_expired_at) {
+        grantState =
+          Number(offer.credits || 0) > 0
+            ? "granted — credits are still in the account's balance and have not been expired yet"
+            : "no credits granted with this offer";
+      } else if (Number(offer.granted_credits_expired_amount || 0) > 0) {
+        grantState = `expired — ${Number(offer.granted_credits_expired_amount).toLocaleString("en-GB")} unused granted credits were withdrawn at that moment`;
+      } else {
+        grantState = "expired — nothing left to withdraw (the grant was fully spent)";
+      }
+      return {
+        id: offer.id,
+        name: offer.name,
+        price: Number(offer.price || 0),
+        currency: offer.currency || "USD",
+        billingPeriod: offer.billing_period,
+        status: offer.status,
+        termDays: offer.term_days == null ? null : Number(offer.term_days),
+        activatedAt: offer.activated_at || null,
+        termEndsAt: offer.term_ends_at || null,
+        computedEnd: offer.computed_end || null,
+        endedAt: offer.ended_at || null,
+        offerValidUntil: offer.expires_at || null,
+        credits: Number(offer.credits || 0),
+        creditsUsedAtGrant: offer.credits_used_at_grant == null ? null : Number(offer.credits_used_at_grant),
+        grantedCreditsExpiredAt: offer.granted_credits_expired_at || null,
+        grantedCreditsExpiredAmount:
+          offer.granted_credits_expired_amount == null
+            ? null
+            : Number(offer.granted_credits_expired_amount),
+        live,
+        grantState,
+      };
+    });
+
+    for (const offer of offerViews.filter((item) => item.live)) {
+      explain.push(
+        `Paid engagement "${offer.name}" still has time on its term (ends ${new Date(offer.computedEnd).toISOString()}), so it keeps — or re-opens — the plan as active.`
+      );
+    }
+    for (const offer of offerViews.filter((item) => item.endedAt)) {
+      explain.push(`Engagement "${offer.name}" was closed by an operator (ended_at is set), so it can never re-open the plan.`);
+    }
+
+    res.json({
+      customer: { userId: user.id, name: user.full_name, email: user.email },
+      serverNow: now.toISOString(),
+      subscription: sub
+        ? {
+            storedStatus: sub.status,
+            effectiveStatus,
+            paidStatus,
+            periodOpen,
+            currentPeriodEnd: sub.current_period_end || null,
+            startedAt: sub.started_at || null,
+            periodStartAt: sub.period_start_at || null,
+            updatedAt: sub.updated_at || null,
+            cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+            aiEnabled: Boolean(sub.ai_enabled),
+            planId: sub.plan_id,
+            planName: sub.plan_name || sub.plan_id,
+            oneOffCarrier: Boolean(sub.one_off_carrier),
+            creditLimit: sub.credit_limit == null ? null : Number(sub.credit_limit),
+            creditsUsed: Number(sub.credits_used || 0),
+            bonusCredits: Number(sub.bonus_credits || 0),
+            customOfferId: sub.custom_offer_id || null,
+            customOfferExpiresAt: sub.custom_offer_expires_at || null,
+          }
+        : null,
+      aiAccess: entitlement.ok === true,
+      accessReason: entitlement.ok === true ? "" : entitlement.code || "SUBSCRIPTION_INACTIVE",
+      explain,
+      offers: offerViews,
+    });
+  } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "Check the customer id." });
+    }
+    next(error);
+  }
+});
+
 router.post("/subscriptions/:userId/cancel", async (req, res, next) => {
   try {
     const { userId } = z.object({ userId: z.string().uuid() }).parse(req.params);

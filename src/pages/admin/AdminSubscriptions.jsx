@@ -102,6 +102,130 @@ function CancelModal({ row, onCancel, onClose }) {
   );
 }
 
+/* The real expiry data behind one account, so "why does this still show
+   active?" is answered from the row itself instead of a guess. Everything is
+   the operator's server time, because expiry is judged against it. */
+function ExpiryModal({ row, onClose }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    api(`/admin/subscriptions/${row.userId}/expiry`)
+      .then((payload) => { if (alive) setData(payload); })
+      .catch((err) => { if (alive) setError(err.message); });
+    return () => { alive = false; };
+  }, [row.userId]);
+
+  const sub = data?.subscription;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal modal--wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3>Expiry data</h3>
+          <button type="button" className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <p className="modal-customer">{row.customer.name} — {row.customer.email}</p>
+          {error ? <div className="form-alert form-alert--error">{error}</div> : null}
+          {!data && !error ? <p className="ticket-meta">Reading the account…</p> : null}
+
+          {data ? (
+            <>
+              <p className="ticket-meta">Server time now: <strong>{when(data.serverNow)}</strong></p>
+
+              <h4>Subscription</h4>
+              {sub ? (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <tbody>
+                      <tr><td>Stored status</td><td>{sub.storedStatus}</td></tr>
+                      <tr><td>State from the due time</td><td><strong>{sub.effectiveStatus}</strong></td></tr>
+                      <tr><td>Exact due time</td><td>{when(sub.currentPeriodEnd)}</td></tr>
+                      <tr><td>Due time passed?</td><td>{sub.periodOpen ? "No — still inside the paid period" : "Yes — the period has ended"}</td></tr>
+                      <tr><td>Plan</td><td>{sub.planName}{sub.oneOffCarrier ? " (one-off carrier)" : ""}</td></tr>
+                      <tr><td>AI switched on</td><td>{sub.aiEnabled ? "Yes" : "No"}</td></tr>
+                      <tr><td>AI access right now</td><td>{data.aiAccess ? "Enabled" : `Blocked (${data.accessReason})`}</td></tr>
+                      <tr><td>Credits used / limit</td><td>{sub.creditsUsed.toLocaleString()} / {sub.creditLimit == null ? "no plan allowance" : sub.creditLimit.toLocaleString()}</td></tr>
+                      <tr><td>Purchased / granted balance</td><td>{sub.bonusCredits.toLocaleString()}</td></tr>
+                      <tr><td>Cancel at period end</td><td>{sub.cancelAtPeriodEnd ? "Yes" : "No"}</td></tr>
+                      <tr><td>Row last updated</td><td>{when(sub.updatedAt)}</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="ticket-meta">This account has no subscription row, so it has no paid access at all.</p>
+              )}
+
+              <h4>Why it reads this way</h4>
+              <ul>
+                {(data.explain || []).map((line, index) => <li key={index}>{line}</li>)}
+              </ul>
+
+              <h4>Custom offers ({(data.offers || []).length})</h4>
+              {(data.offers || []).length === 0 ? (
+                <p className="ticket-meta">No custom offers on this account.</p>
+              ) : (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Offer</th>
+                        <th>Payment</th>
+                        <th>Term</th>
+                        <th>Term end</th>
+                        <th>Live now</th>
+                        <th>Grant state</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.offers || []).map((offer) => (
+                        <tr key={offer.id}>
+                          <td>
+                            {offer.name}
+                            <small>{offer.currency} {offer.price.toFixed(2)} · {offer.billingPeriod}</small>
+                          </td>
+                          <td>{offer.status}</td>
+                          <td>
+                            {offer.termDays == null ? "not set" : `${offer.termDays} day(s)`}
+                            <small>activated {when(offer.activatedAt)}</small>
+                            {offer.offerValidUntil ? <small>offer valid until {when(offer.offerValidUntil)}</small> : null}
+                          </td>
+                          <td>
+                            {when(offer.computedEnd)}
+                            <small>{offer.termEndsAt ? "stored term end" : "computed from activation"}</small>
+                            {offer.endedAt ? <small>closed by operator {when(offer.endedAt)}</small> : null}
+                          </td>
+                          <td>
+                            <span className={`admin-pill${offer.live ? "" : " admin-pill--muted"}`}>
+                              {offer.live ? "Yes" : "No"}
+                            </span>
+                          </td>
+                          <td>
+                            {offer.grantState}
+                            <small>
+                              {offer.credits.toLocaleString()} granted
+                              {offer.grantedCreditsExpiredAt ? ` · settled ${when(offer.grantedCreditsExpiredAt)}` : ""}
+                            </small>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn--outline" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* Activating an account with no verified payment is an explicit grant, so the
    administrator records why. The server refuses the change without it. */
 function ActivationModal({ row, onDone, onClose }) {
@@ -175,6 +299,7 @@ export default function AdminSubscriptions() {
   const [busy, setBusy] = useState("");
   const [cancelModal, setCancelModal] = useState(null);
   const [activationModal, setActivationModal] = useState(null);
+  const [expiryModal, setExpiryModal] = useState(null);
 
   const load = async () => {
     try {
@@ -355,6 +480,14 @@ export default function AdminSubscriptions() {
                           Cancel
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn btn--outline btn--sm"
+                        onClick={() => setExpiryModal(row)}
+                        title="Stored status, exact due time and every custom offer term"
+                      >
+                        Expiry data
+                      </button>
                       <select
                         value={row.planId}
                         disabled={busy === row.userId}
@@ -384,6 +517,9 @@ export default function AdminSubscriptions() {
           onCancel={handleCancelComplete}
           onClose={closeCancelModal}
         />
+      )}
+      {expiryModal && (
+        <ExpiryModal row={expiryModal} onClose={() => setExpiryModal(null)} />
       )}
       {activationModal && (
         <ActivationModal

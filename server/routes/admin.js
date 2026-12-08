@@ -1504,11 +1504,24 @@ router.get("/subscriptions", async (req, res, next) => {
                   and pay.kind <> 'credits') as verified_payments,
               (select max(pay.verified_at) from payments pay
                 where pay.user_id = s.user_id and pay.status = 'paid'
-                  and pay.kind <> 'credits') as last_verified_payment_at
+                  and pay.kind <> 'credits') as last_verified_payment_at,
+              /* The effective state is read from the due time, not from the
+                 stored label: a row whose paid period has passed is Expired
+                 here the moment it passes, even before the minute sweep or if
+                 the sweep write ever fails. */
+              case when s.status in ('active', 'canceled')
+                     and s.current_period_end is not null
+                     and s.current_period_end <= now()
+                   then 'expired'
+                   else s.status end as effective_status
          from subscriptions s
          join users u on u.id = s.user_id
          left join plans p on p.id = s.plan_id
-        where ($1 = '' or s.status = $1)
+        where ($1 = '' or (case when s.status in ('active', 'canceled')
+                                  and s.current_period_end is not null
+                                  and s.current_period_end <= now()
+                                then 'expired'
+                                else s.status end) = $1)
           and ($2 = '' or u.email ilike '%' || $2 || '%' or u.full_name ilike '%' || $2 || '%')
         order by s.updated_at desc
         limit 200`,
@@ -1532,7 +1545,8 @@ router.get("/subscriptions", async (req, res, next) => {
         planName: row.plan_name || row.plan_id,
         price: Number(row.price || 0),
         currency: row.currency || "USD",
-        status: row.status,
+        status: row.effective_status || row.status,
+        storedStatus: row.status,
         startedAt: row.started_at,
         currentPeriodEnd: row.current_period_end,
         cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),

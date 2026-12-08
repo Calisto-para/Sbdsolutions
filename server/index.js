@@ -176,6 +176,12 @@ app.get("/api/health", (req, res) => {
       queueSweeper: supportSweeperStarted,
       countdown: "server-deadline",
     },
+    /* Plan expiry: whether the minute sweep is running and which expiry rules
+       the running server carries. Lets a deploy be confirmed from outside. */
+    plans: {
+      expirySweep: planExpiryStarted,
+      engine: "due-time-v3",
+    },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */
     websiteSync: {

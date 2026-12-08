@@ -1203,6 +1203,21 @@ export async function paymentEntitlementMissing(payment) {
      applied. Repair is for accounts that never got what they paid for. */
   if (subscriptionIsPaid(subscription)) return false;
 
+  /* A lapsed account is never re-granted a paid period by an old invoice.
+     Re-applying one opens a fresh 30 days from today, so expired plans came
+     back as active whenever a stale paid invoice was repaired. If the invoice
+     was verified more than a month ago, its own month has already been served
+     and it must not create another one. */
+  const paidAt = payment.verified_at || payment.created_at;
+  if (
+    subscription &&
+    (subscription.status === "expired" || subscription.status === "past_due") &&
+    paidAt
+  ) {
+    const servedUntil = new Date(paidAt).getTime() + 30 * 24 * 60 * 60 * 1000;
+    if (servedUntil <= Date.now()) return false;
+  }
+
   if (kind === "upgrade") {
     const target = payment.target_plan_id || payment.plan_id;
     if (subscription?.plan_id === target) return false;

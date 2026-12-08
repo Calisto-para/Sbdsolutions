@@ -267,16 +267,18 @@ export async function expireOneOffEngagementCredits() {
 export async function endSubscriptionNow(userId) {
   if (!userId) return { ended: 0, withdrawn: 0 };
   try {
+    /* ended_at is the durable mark: a boot-time term correction must never
+       reopen an engagement the operator closed. */
     const ended = await query(
       `update custom_offers o
-          set term_ends_at = now(), updated_at = now()
+          set term_ends_at = now(),
+              ended_at = coalesce(o.ended_at, now()),
+              updated_at = now()
          from custom_requests r
         where r.id = o.request_id
           and r.user_id = $1
           and o.status = 'paid'
-          and o.billing_period = 'one-off'
-          and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()
-        returning o.id`,
+          and o.billing_period = 'one-off'`,
       [userId]
     );
 
@@ -294,7 +296,7 @@ export async function endSubscriptionNow(userId) {
        left of them immediately instead of waiting for the next minute. */
     const withdrawn = await expireOneOffEngagementCredits();
     console.log(
-      `[plans] access ended for ${userId}: ${ended.length} live engagement(s) closed, ${withdrawn} grant(s) withdrawn`
+      `[plans] access ended for ${userId}: ${ended.length} engagement(s) closed, ${withdrawn} grant(s) withdrawn`
     );
     return { ended: ended.length, withdrawn };
   } catch (error) {

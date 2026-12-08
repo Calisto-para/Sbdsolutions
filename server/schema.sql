@@ -928,12 +928,21 @@ alter table custom_offers add column if not exists granted_credits_expired_at ti
 alter table custom_offers add column if not exists credits_used_at_grant numeric;
 alter table custom_offers add column if not exists granted_credits_expired_amount numeric;
 
+/* ended_at records an engagement an operator closed before its term ran out.
+   It is the durable mark that no later boot-time correction may undo. */
+alter table custom_offers add column if not exists ended_at timestamptz;
+
 /* An engagement runs its agreed term from the moment it was granted, keeping
    the clock time: a plan granted at 09:00 for one day ends at 09:00 the next
    day, not at midnight. The offer's "valid until" date is a whole day, so it
-   can only stop an engagement when that day ends (UTC). Rows stamped by the
-   earlier rule, which cut them back to the start of the validity day, are
-   recomputed here from the term the customer accepted. */
+   can only stop an engagement when that day ends (UTC).
+
+   This only corrects a term that is still running and still carries the old
+   midnight cut. It must never touch a term that has ended: doing that on every
+   boot reset `term_ends_at` back to the original term, so an expired plan (or
+   one closed early by an operator) came back as an active engagement after
+   the next restart, with its seats and credits. New engagements are stamped
+   with their real end when they are paid. */
 update custom_offers
    set term_ends_at = least(
          coalesce(activated_at, responded_at, created_at)
@@ -944,7 +953,11 @@ update custom_offers
            else coalesce(activated_at, responded_at, created_at) + interval '30 days'
          end
        )
- where billing_period = 'one-off' and status = 'paid';
+ where billing_period = 'one-off' and status = 'paid'
+   and ended_at is null
+   and term_ends_at is not null
+   and term_ends_at > now()
+   and term_ends_at = date_trunc('day', term_ends_at);
 
 /* The dashboard snapshot follows the corrected engagement end. */
 update subscriptions s

@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 
-const when = (value) => (value ? new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium" }) : "—");
+/* The due time is shown with its clock time: renewal and expiry are clock
+   events, so the exact moment the plan ends is what the operator needs. */
+const when = (value) =>
+  value
+    ? new Date(value).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })
+    : "—";
 
 const STATUS_LABEL = { active: "Active", past_due: "Past due", expired: "Expired", canceled: "Cancelled" };
 

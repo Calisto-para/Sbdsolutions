@@ -138,3 +138,72 @@ export async function repairPaidInvoiceEntitlements() {
     return { skipped: true, repaired: 0, failed: 0, error: error.message };
   }
 }
+
+/* Create the missing subscription row for an existing custom plan record.
+ *
+ * A custom plan record can exist without a subscription row: the plan row
+ * and the paid offer are recorded, but the account was never provisioned
+ * (for example the payment was verified before the account existed, or the
+ * provisioning write failed). Such a record is invisible in Admin ->
+ * Subscriptions because that list reads subscription rows.
+ *
+ * This pass provisions the agreement through the same code path a
+ * verified payment uses, so the record appears and the management
+ * controls (activate, expire, reactivate) work on it.
+ * Idempotent: it only touches requests that have no subscription row,
+ * and the subscription's custom_offer_id marker keeps a double run
+ * from granting twice.
+ */
+const MISSING_CUSTOM_PLAN_KEY = "missing-custom-plan-subscriptions:v1";
+
+export async function repairMissingCustomPlanSubscriptions() {
+  try {
+    const done = await one("select key from data_repairs where key = $1", [MISSING_CUSTOM_PLAN_KEY]);
+    if (done) return { skipped: true, created: 0 };
+
+    const reqs = await query(
+      `select r.id, r.user_id
+         from custom_requests r
+        where exists (
+            select 1 from plans p
+             where p.custom = true and p.custom_request_id = r.id
+          )
+          and not exists (
+            select 1 from subscriptions s where s.user_id = r.user_id
+          )
+        order by r.created_at`
+    );
+
+    const { provisionCustomPlanSubscription, customOfferTerms } = await import("./payments.js");
+    let created = 0;
+    for (const req of reqs) {
+      const offer = await one(
+        `select * from custom_offers
+          where request_id = $1
+            and status = 'paid'
+            and billing_period <> 'one-off'
+          order by created_at desc
+          limit 1`,
+        [req.id]
+      );
+      if (!offer) continue;
+      await provisionCustomPlanSubscription(req.user_id, offer, customOfferTerms(offer));
+      created += 1;
+    }
+
+    await query(
+      "insert into data_repairs (key, repaired) values ($1, $2) on conflict do nothing",
+      [MISSING_CUSTOM_PLAN_KEY, created]
+    ).catch((error) => {
+      console.error(`[repair] could not record ${MISSING_CUSTOM_PLAN_KEY}: ${error.message}`);
+    });
+
+    if (created > 0) {
+      console.log(`[repair] missing custom plan subscription rows created: ${created}`);
+    }
+    return { skipped: false, created };
+  } catch (error) {
+    console.error(`[repair] missing custom plan repair failed: ${error.message}`);
+    return { skipped: true, created: 0, error: error.message };
+  }
+}

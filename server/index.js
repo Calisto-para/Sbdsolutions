@@ -547,8 +547,10 @@ async function connectDatabase(attempt = 1) {
     const {
       repairPaidInvoiceEntitlements,
       repairUnpaidStarterAccess,
+      repairMissingCustomPlanSubscriptions,
     } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
+    await repairMissingCustomPlanSubscriptions();
 
     /* Every account whose paid period has already ended is marked expired
        before it can be read as active again. This also corrects existing rows

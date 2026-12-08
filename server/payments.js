@@ -654,6 +654,138 @@ async function applyOneOffOffer(payment, offer, terms) {
   }
 }
 
+/* Snapshot an offer's agreed terms for storage on the subscription. */
+export function customOfferTerms(offer) {
+  return {
+    offerId: offer.id,
+    requestId: offer.request_id,
+    name: offer.name,
+    description: offer.description || "",
+    price: Number(offer.price || 0),
+    currency: offer.currency || "USD",
+    billingPeriod: offer.billing_period || "one-off",
+    credits: offer.credits == null ? null : Number(offer.credits),
+    customerLimit: offer.customer_limit == null ? null : Number(offer.customer_limit),
+    websiteLimit: offer.website_limit == null ? null : Number(offer.website_limit),
+    assistantLimit:
+      offer.assistant_limit == null && offer.website_limit == null
+        ? null
+        : Number(offer.assistant_limit ?? offer.website_limit),
+    /* The agreed employee / support-staff allowance is part of the terms
+       the customer accepted, so it is snapshotted with the rest. */
+    staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
+    includedFeatures: offer.included_features || "",
+    conditions: offer.conditions || "",
+    zeroCost: Boolean(offer.zero_cost),
+  };
+}
+
+/* Provision a monthly or annual custom plan onto the account's subscription.
+   Used by the payment verification path and by the repair that creates the
+   missing subscription row for an existing custom plan record. */
+export async function provisionCustomPlanSubscription(userId, offer, offerTerms) {
+  const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
+  const features = String(offer.included_features || "")
+    .split(/[,\n]/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const credits = Math.max(0, Number(offer.credits || 0));
+  const customers = Math.max(0, Number(offer.customer_limit || 0));
+  /* The AI agent allowance is its own agreed figure. The website count is
+     a separate term and must never be used as the agent limit. */
+  const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
+  /* The agreed employee allowance becomes the custom plan's seat limit,
+     which is what the staff seat check reads. NULL means the agreement
+     stated no figure. */
+  const staffAllowance =
+    offer.staff_allowance == null ? null : Math.max(0, Number(offer.staff_allowance));
+  await query(
+    `insert into plans
+       (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
+        features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
+        custom_request_id, unlimited_credits, staff_limit)
+     values ($1,$2,$3,$4,$5,$6,0,$7,$8::jsonb,100,true,$9,true,null,$10,false,$11)
+     on conflict (id) do update
+       set name = excluded.name, price = excluded.price, currency = excluded.currency,
+           assistant_limit = excluded.assistant_limit, message_limit = excluded.message_limit,
+           credit_limit = excluded.credit_limit, features = excluded.features,
+           billing_note = excluded.billing_note, custom_request_id = excluded.custom_request_id,
+           unlimited_credits = false, staff_limit = excluded.staff_limit`,
+    [
+      planId,
+      offer.name,
+      Number(offer.price),
+      offer.currency || "USD",
+      agents,
+      customers,
+      credits,
+      JSON.stringify(features.length ? features : [`${credits.toLocaleString("en-US")} SBD AI credits`]),
+      `${offer.currency || "USD"} ${Number(offer.price).toFixed(2)} per ${offer.billing_period === "annual" ? "year" : "month"} by agreement`,
+      offer.request_id,
+      staffAllowance,
+    ]
+  );
+
+  const interval = offer.billing_period === "annual" ? "365 days" : "30 days";
+  /* The account may never have opened the dashboard, so the subscription
+     row has to be created here as well as updated. A renewal extends
+     from the current period end; a fresh activation starts today.
+     Consumed credits and purchased credits are kept, so usage history is
+     never wiped by a plan change. */
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, current_period_end)
+     values ($1, $2, 'active', now())
+     on conflict (user_id) do nothing`,
+    [userId, planId]
+  );
+  /* One statement moves the account onto the agreed plan and records
+     the accepted terms, conditional on this offer not already being on
+     the account. That condition is the lock: two operators clicking at
+     once, or a repair racing a webhook, can never buy a second billing
+     period. The terms are stored on the subscription too, so the
+     customer and operator dashboards read the same agreement even after
+     the request record is edited. */
+  await query(
+    `update subscriptions
+        set plan_id = $2,
+            status = 'active',
+            cancel_at_period_end = false,
+            custom_activated_at = now(),
+            custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
+            period_start_at = case
+              when current_period_end is null or current_period_end <= now() then now()
+              else current_period_end
+            end,
+            current_period_end = greatest(current_period_end, now()) + interval '${interval}',
+            custom_offer_id = $3,
+            custom_offer_terms = $4::jsonb,
+            custom_offer_activated_at = now(),
+            custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
+            staff_allowance = coalesce($5::integer, staff_allowance),
+            updated_at = now()
+      where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
+    [userId, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
+  );
+
+  /* The agreement's own due time is stamped on the offer from the period
+     the subscription just received. Custom plans are then read — and
+     expired — from this term, exactly like a standard plan's due time,
+     instead of trusting a subscription column another purchase may have
+     extended. */
+  await query(
+    `update custom_offers
+        set activated_at = coalesce(activated_at, now()),
+            term_days = coalesce(term_days, $2),
+            term_ends_at = coalesce(
+              term_ends_at,
+              (select current_period_end from subscriptions where user_id = $3)
+            ),
+            updated_at = now()
+      where id = $1`,
+    [offer.id, offer.billing_period === "annual" ? 365 : 30, userId]
+  );
+}
+
 /* Applies a verified invoice. Three kinds share this one entry point:
    - plan     : a new plan or a renewal — the period restarts and the plan's
                 monthly allowance is reset (purchased credits are kept)
@@ -731,133 +863,13 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
     const claimed = !applied;
 
     if (claimed) {
-      const offerTerms = {
-        offerId: offer.id,
-        requestId: offer.request_id,
-        name: offer.name,
-        description: offer.description || "",
-        price: Number(offer.price || 0),
-        currency: offer.currency || "USD",
-        billingPeriod: offer.billing_period || "one-off",
-        credits: offer.credits == null ? null : Number(offer.credits),
-        customerLimit: offer.customer_limit == null ? null : Number(offer.customer_limit),
-        websiteLimit: offer.website_limit == null ? null : Number(offer.website_limit),
-        assistantLimit:
-          offer.assistant_limit == null && offer.website_limit == null
-            ? null
-            : Number(offer.assistant_limit ?? offer.website_limit),
-        /* The agreed employee / support-staff allowance is part of the terms
-           the customer accepted, so it is snapshotted with the rest. */
-        staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
-        includedFeatures: offer.included_features || "",
-        conditions: offer.conditions || "",
-        zeroCost: Boolean(offer.zero_cost),
-      };
+      const offerTerms = customOfferTerms(offer);
 
       if (offer.billing_period === "one-off") {
         oneOffEngagement = true;
         await applyOneOffOffer(payment, offer, offerTerms);
       } else {
-        const planId = `custom-${String(offer.id).replace(/-/g, "").slice(0, 12)}`;
-        const features = String(offer.included_features || "")
-          .split(/[,\n]/)
-          .map((line) => line.trim())
-          .filter(Boolean);
-        const credits = Math.max(0, Number(offer.credits || 0));
-        const customers = Math.max(0, Number(offer.customer_limit || 0));
-        /* The AI agent allowance is its own agreed figure. The website count is
-           a separate term and must never be used as the agent limit. */
-        const agents = Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0));
-        /* The agreed employee allowance becomes the custom plan's seat limit,
-           which is what the staff seat check reads. NULL means the agreement
-           stated no figure. */
-        const staffAllowance =
-          offer.staff_allowance == null ? null : Math.max(0, Number(offer.staff_allowance));
-        await query(
-          `insert into plans
-             (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
-              features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
-              custom_request_id, unlimited_credits, staff_limit)
-           values ($1,$2,$3,$4,$5,$6,0,$7,$8::jsonb,100,true,$9,true,null,$10,false,$11)
-           on conflict (id) do update
-             set name = excluded.name, price = excluded.price, currency = excluded.currency,
-                 assistant_limit = excluded.assistant_limit, message_limit = excluded.message_limit,
-                 credit_limit = excluded.credit_limit, features = excluded.features,
-                 billing_note = excluded.billing_note, custom_request_id = excluded.custom_request_id,
-                 unlimited_credits = false, staff_limit = excluded.staff_limit`,
-          [
-            planId,
-            offer.name,
-            Number(offer.price),
-            offer.currency || "USD",
-            agents,
-            customers,
-            credits,
-            JSON.stringify(features.length ? features : [`${credits.toLocaleString("en-US")} SBD AI credits`]),
-            `${offer.currency || "USD"} ${Number(offer.price).toFixed(2)} per ${offer.billing_period === "annual" ? "year" : "month"} by agreement`,
-            offer.request_id,
-            staffAllowance,
-          ]
-        );
-
-        const interval = offer.billing_period === "annual" ? "365 days" : "30 days";
-        /* The account may never have opened the dashboard, so the subscription
-           row has to be created here as well as updated. A renewal extends
-           from the current period end; a fresh activation starts today.
-           Consumed credits and purchased credits are kept, so usage history is
-           never wiped by a plan change. */
-        await query(
-          `insert into subscriptions (user_id, plan_id, status, current_period_end)
-           values ($1, $2, 'active', now())
-           on conflict (user_id) do nothing`,
-          [payment.user_id, planId]
-        );
-        /* One statement moves the account onto the agreed plan and records
-           the accepted terms, conditional on this offer not already being on
-           the account. That condition is the lock: two operators clicking at
-           once, or a repair racing a webhook, can never buy a second billing
-           period. The terms are stored on the subscription too, so the
-           customer and operator dashboards read the same agreement even after
-           the request record is edited. */
-        await query(
-          `update subscriptions
-              set plan_id = $2,
-                  status = 'active',
-                  cancel_at_period_end = false,
-                  custom_activated_at = now(),
-                  custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
-                  period_start_at = case
-                    when current_period_end is null or current_period_end <= now() then now()
-                    else current_period_end
-                  end,
-                  current_period_end = greatest(current_period_end, now()) + interval '${interval}',
-                  custom_offer_id = $3,
-                  custom_offer_terms = $4::jsonb,
-                  custom_offer_activated_at = now(),
-                  custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
-                  staff_allowance = coalesce($5::integer, staff_allowance),
-                  updated_at = now()
-            where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
-          [payment.user_id, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
-        );
-
-        /* The agreement's own due time is stamped on the offer from the period
-           the subscription just received. Custom plans are then read — and
-           expired — from this term, exactly like a standard plan's due time,
-           instead of trusting a subscription column another purchase may have
-           extended. */
-        await query(
-          `update custom_offers
-              set activated_at = coalesce(activated_at, now()),
-                  term_days = coalesce(term_days, $2),
-                  term_ends_at = coalesce(
-                    term_ends_at,
-                    (select current_period_end from subscriptions where user_id = $3)
-                  ),
-                  updated_at = now()
-            where id = $1`,
-          [offer.id, offer.billing_period === "annual" ? 365 : 30, payment.user_id]
-        );
+        await provisionCustomPlanSubscription(payment.user_id, offer, offerTerms);
       }
 
     }

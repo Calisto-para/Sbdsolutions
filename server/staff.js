@@ -501,6 +501,25 @@ export async function resolveSupportActor(req, res, next) {
         code: "STAFF_INACTIVE",
       });
     }
+    /* A support seat is part of the business's paid plan. When that plan has
+       ended — by its due time or an operator expiry — the seat pauses instead
+       of continuing to work. Nothing is deleted or deactivated, so renewing
+       the plan brings every seat back exactly as it was. */
+    const owner = await one(
+      "select status, current_period_end from subscriptions where user_id = $1",
+      [staff.owner_id]
+    );
+    const ownerPlanActive =
+      Boolean(owner) &&
+      (owner.status === "active" || owner.status === "canceled") &&
+      new Date(owner.current_period_end) > new Date();
+    if (!ownerPlanActive) {
+      return res.status(403).json({
+        error:
+          "The business's plan has ended, so support seats are paused. Ask the business owner to renew the plan to continue.",
+        code: "STAFF_PLAN_ENDED",
+      });
+    }
     req.tenantOwnerId = staff.owner_id;
     req.staff = staff;
     req.staffPermissions = staffPermissions(staff);

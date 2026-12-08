@@ -48,6 +48,61 @@ export async function expireLapsedSubscriptions() {
 
 export const ONE_OFF_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
 
+/* A custom plan's due time is the agreement the customer is on, not whatever
+ * `current_period_end` happens to hold. That column can be later than the
+ * custom agreement (a previous plan's end, an extension bought on another
+ * plan), and the operator's list then kept showing the custom plan as active
+ * long after it had run out — the plan seemed never to expire.
+ *
+ * This expression is the single definition used by the sweep and the operator
+ * list: the applied custom offer's stored term, falling back to the
+ * subscription's own due time when the account carries no agreement. */
+export const CUSTOM_DUE_SQL = `coalesce(
+  (select coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')
+     from custom_offers o
+    where o.id = s.custom_offer_id),
+  s.current_period_end
+)`;
+
+/* A custom plan (monthly or annual) ends at its agreed due time, exactly like
+ * a standard plan. The ordinary sweep only reads `current_period_end`; a
+ * custom plan whose agreement ended earlier therefore stayed active, with its
+ * credits, agents and support seats still in force. This pass closes those
+ * rows and moves the stored due time back to the moment the agreement really
+ * ended, so every screen and every allowance check agrees.
+ *
+ * One-off engagements are deliberately left to repairLapsedOneOffEngagements(),
+ * which sums every engagement that still has time and must not be expired by
+ * the end of an older one. */
+export async function expireEndedCustomPlans() {
+  try {
+    const lapsed = await query(
+      `update subscriptions s
+          set status = 'expired',
+              cancel_at_period_end = false,
+              current_period_end = least(coalesce(s.current_period_end, ${CUSTOM_DUE_SQL}), ${CUSTOM_DUE_SQL}),
+              updated_at = now()
+         from plans p
+        where p.id = s.plan_id
+          and p.custom = true
+          and coalesce(p.one_off_carrier, false) = false
+          and s.status in ('active', 'canceled')
+          and ${CUSTOM_DUE_SQL} is not null
+          and ${CUSTOM_DUE_SQL} <= now()
+        returning s.user_id`
+    );
+    if (lapsed.length > 0) {
+      console.log(
+        `[plans] ${lapsed.length} custom plan(s) expired — the agreed term has ended`
+      );
+    }
+    return lapsed.length;
+  } catch (error) {
+    console.error(`[plans] custom plan expiry failed: ${error.message}`);
+    return 0;
+  }
+}
+
 /* Every paid one-off engagement has its own term on custom_offers. This pass
  * makes the subscription follow those terms:
  *
@@ -269,6 +324,9 @@ export async function endSubscriptionNow(userId) {
   try {
     /* ended_at is the durable mark: a boot-time term correction must never
        reopen an engagement the operator closed. */
+    /* Every paid agreement is closed, not only one-off engagements: a custom
+       monthly/annual plan keeps its due time on the offer, and leaving that
+       term running would make the row read active again on the next read. */
     const ended = await query(
       `update custom_offers o
           set term_ends_at = now(),
@@ -277,8 +335,7 @@ export async function endSubscriptionNow(userId) {
          from custom_requests r
         where r.id = o.request_id
           and r.user_id = $1
-          and o.status = 'paid'
-          and o.billing_period = 'one-off'`,
+          and o.status = 'paid'`,
       [userId]
     );
 
@@ -286,7 +343,8 @@ export async function endSubscriptionNow(userId) {
       `update subscriptions
           set status = 'expired',
               cancel_at_period_end = false,
-              current_period_end = least(current_period_end, now()),
+              current_period_end = least(coalesce(current_period_end, now()), now()),
+              custom_offer_expires_at = least(coalesce(custom_offer_expires_at, now()), now()),
               updated_at = now()
         where user_id = $1`,
       [userId]
@@ -310,6 +368,7 @@ export async function endSubscriptionNow(userId) {
 export function startPlanExpirySweeper(intervalMs = 60 * 1000) {
   const timer = setInterval(() => {
     expireLapsedSubscriptions();
+    expireEndedCustomPlans();
     repairLapsedOneOffEngagements();
     expireOneOffEngagementCredits();
   }, intervalMs);

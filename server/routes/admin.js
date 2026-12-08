@@ -1494,6 +1494,7 @@ router.get("/subscriptions", async (req, res, next) => {
     const rows = await query(
       `select s.*, u.full_name, u.email, u.business_name, p.name as plan_name, p.price, p.currency,
               p.credit_limit, p.message_limit, p.staff_limit,
+              coalesce(p.custom, false) as custom_plan, coalesce(p.one_off_carrier, false) as one_off_carrier,
               (select count(*)::int from staff_members sm
                 where sm.owner_id = s.user_id and sm.status in ('invited', 'active')) as staff_used,
               /* A verified, unrefunded plan payment is the only thing that may
@@ -1505,21 +1506,50 @@ router.get("/subscriptions", async (req, res, next) => {
               (select max(pay.verified_at) from payments pay
                 where pay.user_id = s.user_id and pay.status = 'paid'
                   and pay.kind <> 'credits') as last_verified_payment_at,
-              /* The effective state is read from the due time, not from the
-                 stored label: a row whose paid period has passed is Expired
-                 here the moment it passes, even before the minute sweep or if
-                 the sweep write ever fails. */
+              /* A custom plan is listed with the agreement behind it: its own
+                 name, term end and grant state. Before this, the operator saw
+                 only the plan label and a due time that could be later than
+                 the agreement, so an ended custom plan looked active. */
+              co.id as offer_id, co.name as offer_name, co.billing_period as offer_billing_period,
+              co.term_days as offer_term_days, co.activated_at as offer_activated_at,
+              co.term_ends_at as offer_term_ends_at, co.ended_at as offer_ended_at,
+              co.credits as offer_credits,
+              co.granted_credits_expired_at as offer_credits_expired_at,
+              co.granted_credits_expired_amount as offer_credits_expired_amount,
+              co.ends_at as offer_ends_at,
+              /* The due time the account is actually judged by. A custom plan
+                 ends at its agreement term; a later current_period_end must
+                 not keep it active. */
+              case when coalesce(p.custom, false) and co.ends_at is not null
+                   then co.ends_at else s.current_period_end end as due_time,
+              /* The effective state is read from that due time, not from the
+                 stored label: a row whose paid period (or custom agreement)
+                 has passed is Expired here the moment it passes, even before
+                 the minute sweep or if the sweep write ever fails. */
               case when s.status in ('active', 'canceled')
-                     and s.current_period_end is not null
-                     and s.current_period_end <= now()
+                     and (
+                       (s.current_period_end is not null and s.current_period_end <= now())
+                       or (coalesce(p.custom, false) and co.ends_at is not null and co.ends_at <= now())
+                     )
                    then 'expired'
                    else s.status end as effective_status
          from subscriptions s
          join users u on u.id = s.user_id
          left join plans p on p.id = s.plan_id
+         left join lateral (
+           select o.id, o.name, o.billing_period, o.term_days, o.activated_at,
+                  o.term_ends_at, o.ended_at, o.credits,
+                  o.granted_credits_expired_at, o.granted_credits_expired_amount,
+                  coalesce(o.term_ends_at,
+                           coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') as ends_at
+             from custom_offers o
+            where o.id = s.custom_offer_id
+         ) co on true
         where ($1 = '' or (case when s.status in ('active', 'canceled')
-                                  and s.current_period_end is not null
-                                  and s.current_period_end <= now()
+                                  and (
+                                    (s.current_period_end is not null and s.current_period_end <= now())
+                                    or (coalesce(p.custom, false) and co.ends_at is not null and co.ends_at <= now())
+                                  )
                                 then 'expired'
                                 else s.status end) = $1)
           and ($2 = '' or u.email ilike '%' || $2 || '%' or u.full_name ilike '%' || $2 || '%')
@@ -1547,6 +1577,34 @@ router.get("/subscriptions", async (req, res, next) => {
         currency: row.currency || "USD",
         status: row.effective_status || row.status,
         storedStatus: row.status,
+        customPlan: Boolean(row.custom_plan),
+        oneOffCarrier: Boolean(row.one_off_carrier),
+        /* The moment this account is judged by (agreement term for a custom
+           plan, billing period end otherwise). */
+        dueTime: row.due_time || row.current_period_end,
+        customOffer: row.offer_id
+          ? {
+              id: row.offer_id,
+              name: row.offer_name,
+              billingPeriod: row.offer_billing_period,
+              termDays: row.offer_term_days == null ? null : Number(row.offer_term_days),
+              activatedAt: row.offer_activated_at || null,
+              termEndsAt: row.offer_term_ends_at || null,
+              endedAt: row.offer_ended_at || null,
+              computedEnd: row.offer_ends_at || null,
+              credits: Number(row.offer_credits || 0),
+              creditsExpiredAt: row.offer_credits_expired_at || null,
+              creditsExpiredAmount:
+                row.offer_credits_expired_amount == null
+                  ? null
+                  : Number(row.offer_credits_expired_amount),
+              live: Boolean(
+                row.offer_billing_period === "one-off" &&
+                  row.offer_ends_at &&
+                  new Date(row.offer_ends_at) > new Date()
+              ),
+            }
+          : null,
         startedAt: row.started_at,
         currentPeriodEnd: row.current_period_end,
         cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
@@ -1891,6 +1949,23 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
         nextPeriodEnd,
       ]
     );
+
+    /* Re-opening a lapsed custom plan re-opens its agreement to the new
+       period. Without this the custom term still reads ended, so the expiry
+       pass would mark the row expired again a minute later and the operator's
+       activation would look like it did nothing. */
+    if (body.status === "active" && plan.custom && periodExtended) {
+      await query(
+        `update custom_offers o
+            set term_ends_at = $2::timestamptz,
+                activated_at = coalesce(o.activated_at, now()),
+                ended_at = null,
+                updated_at = now()
+           from subscriptions s
+          where s.user_id = $1 and o.id = s.custom_offer_id`,
+        [userId, nextPeriodEnd]
+      );
+    }
 
     /* Selecting Active restores the service the administrator is activating.
        The other service keeps its own independent state. */

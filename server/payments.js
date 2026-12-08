@@ -841,6 +841,24 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
             where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
           [payment.user_id, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
         );
+
+        /* The agreement's own due time is stamped on the offer from the period
+           the subscription just received. Custom plans are then read — and
+           expired — from this term, exactly like a standard plan's due time,
+           instead of trusting a subscription column another purchase may have
+           extended. */
+        await query(
+          `update custom_offers
+              set activated_at = coalesce(activated_at, now()),
+                  term_days = coalesce(term_days, $2),
+                  term_ends_at = coalesce(
+                    term_ends_at,
+                    (select current_period_end from subscriptions where user_id = $3)
+                  ),
+                  updated_at = now()
+            where id = $1`,
+          [offer.id, offer.billing_period === "annual" ? 365 : 30, payment.user_id]
+        );
       }
 
     }

@@ -415,7 +415,14 @@ export default function AdminSubscriptions() {
                     {row.customer.name}
                     <small>{row.customer.email}</small>
                   </td>
-                  <td>{row.planName}</td>
+                  <td>
+                    {row.planName}
+                    {row.customPlan ? (
+                      <small className="ticket-meta">
+                        Custom agreement{row.customOffer?.name ? ` · ${row.customOffer.name}` : ""}
+                      </small>
+                    ) : null}
+                  </td>
                   <td>{row.currency} {row.price.toFixed(2)}</td>
                   <td>
                     <select
@@ -447,7 +454,18 @@ export default function AdminSubscriptions() {
                       </small>
                     )}
                   </td>
-                  <td>{when(row.currentPeriodEnd)}</td>
+                  <td>
+                    {when(row.dueTime || row.currentPeriodEnd)}
+                    {row.customPlan && row.customOffer ? (
+                      <small className="ticket-meta">
+                        {row.customOffer.live
+                          ? "agreement term"
+                          : row.customOffer.endedAt
+                            ? "agreement closed by operator"
+                            : "agreement ended"}
+                      </small>
+                    ) : null}
+                  </td>
                   <td>
                     {row.creditsUsed < 0 ? (
                       <>

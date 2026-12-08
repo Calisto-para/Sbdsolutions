@@ -970,6 +970,29 @@ update subscriptions s
    and o.term_ends_at is not null
    and s.custom_offer_expires_at is distinct from o.term_ends_at;
 
+/* ---------- Custom plan terms -------------------------------------------- */
+/* A monthly or annual custom plan is an agreement with its own end. That end
+   used to live only on subscriptions.current_period_end, so any later change
+   to the period made the plan read active past the agreement the customer
+   actually bought, and the operator could not see it as expired at all.
+
+   This stamps the applied offer with the period it was paid for. Only a
+   missing term is filled, from the due time already stored, so a reboot can
+   never extend or re-open an agreement that has ended. */
+update custom_offers o
+   set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at),
+       term_days = coalesce(
+         o.term_days,
+         case when o.billing_period = 'annual' then 365 else 30 end
+       ),
+       term_ends_at = s.current_period_end
+  from subscriptions s
+ where s.custom_offer_id = o.id
+   and o.status = 'paid'
+   and o.billing_period in ('monthly', 'annual')
+   and o.term_ends_at is null
+   and s.current_period_end is not null;
+
 /* ---------- Conversation retention (90 days after resolution) ---------- */
 /* purged_at records when a resolved conversation's message history was
    deleted. The conversation row itself stays so Previous Chats keeps the

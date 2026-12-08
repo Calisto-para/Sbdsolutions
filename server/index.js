@@ -32,6 +32,7 @@ import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
 import {
+  expireEndedCustomPlans,
   expireLapsedSubscriptions,
   expireOneOffEngagementCredits,
   repairLapsedOneOffEngagements,
@@ -562,6 +563,11 @@ async function connectDatabase(attempt = 1) {
        left `active` by the old behaviour, and repeats every minute while the
        server runs, so a period end is applied the moment it passes. */
     await expireLapsedSubscriptions();
+
+    /* A custom plan ends at the term the customer agreed, even when the
+       stored due time was later. This runs right after the standard sweep so
+       an already-ended custom agreement is never read as active on boot. */
+    await expireEndedCustomPlans();
 
     /* A paid custom engagement that was accepted while the recurring plan was
        expired must not stay inert: put it in force as the current plan for

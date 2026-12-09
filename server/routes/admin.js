@@ -1600,6 +1600,7 @@ router.get("/subscriptions", async (req, res, next) => {
         currentPeriodEnd: row.current_period_end,
         cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
         creditsUsed: Number(row.credits_used || 0),
+        carriedForwardCredits: Number(row.carried_forward_credits || 0),
         creditLimit: row.credit_limit == null ? null : Number(row.credit_limit),
         agentAllowance: row.agent_allowance ?? null,
         staffAllowance: row.staff_allowance ?? null,
@@ -1650,7 +1651,7 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
       [userId]
     );
     const offers = await query(
-      `select o.id, o.name, o.billing_period, o.status, o.term_days, o.expires_at,\n              o.activated_at, o.responded_at, o.created_at, o.ended_at, o.term_ends_at,\n              o.credits, o.credits_used_at_grant, o.granted_credits_expired_at,\n              o.granted_credits_expired_amount, o.price, o.currency,\n              (${OFFER_END_SQL}) as computed_end\n         from custom_offers o join custom_requests r on r.id = o.request_id\n        where r.user_id = $1\n        order by o.created_at desc`,
+      `select o.id, o.name, o.billing_period, o.status, o.term_days, o.expires_at,\n              o.activated_at, o.responded_at, o.created_at, o.ended_at, o.term_ends_at,\n              o.credits, o.credits_granted, o.credits_remaining,\n              o.credits_used_at_grant, o.granted_credits_expired_at,\n              o.granted_credits_expired_amount, o.price, o.currency,\n              (${OFFER_END_SQL}) as computed_end\n         from custom_offers o join custom_requests r on r.id = o.request_id\n        where r.user_id = $1\n        order by o.created_at desc`,
       [userId]
     );
 
@@ -1686,11 +1687,18 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
 
     const offerViews = offers.map((offer) => {
       const endsAt = offer.computed_end ? new Date(offer.computed_end) : null;
+      /* Live is judged on THIS agreement only: it must be paid, activated, not
+         closed by an operator, and — for a one-off — still inside its term and
+         not already have its grant withdrawn. A recurring custom agreement
+         never ends on its term date. */
+      const recurring = offer.billing_period !== "one-off";
+      const activated = Boolean(offer.activated_at);
+      const grantClosed = offer.granted_credits_expired_at != null;
       const live = Boolean(
         offer.status === "paid" &&
-          offer.billing_period === "one-off" &&
-          endsAt &&
-          endsAt.getTime() > now.getTime()
+          offer.ended_at == null &&
+          activated &&
+          (recurring || (!grantClosed && endsAt && endsAt.getTime() > now.getTime()))
       );
       let grantState;
       if (!offer.granted_credits_expired_at) {
@@ -1717,6 +1725,8 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
         endedAt: offer.ended_at || null,
         offerValidUntil: offer.expires_at || null,
         credits: Number(offer.credits || 0),
+        creditsGranted: offer.credits_granted == null ? null : Number(offer.credits_granted),
+        creditsRemaining: offer.credits_remaining == null ? null : Number(offer.credits_remaining),
         creditsUsedAtGrant: offer.credits_used_at_grant == null ? null : Number(offer.credits_used_at_grant),
         grantedCreditsExpiredAt: offer.granted_credits_expired_at || null,
         grantedCreditsExpiredAmount:
@@ -1757,6 +1767,8 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
             oneOffCarrier: Boolean(sub.one_off_carrier),
             creditLimit: sub.credit_limit == null ? null : Number(sub.credit_limit),
             creditsUsed: Number(sub.credits_used || 0),
+            creditsConsumed: Math.max(0, Number(sub.credits_used || 0)),
+            carriedForwardCredits: Number(sub.carried_forward_credits || 0),
             bonusCredits: Number(sub.bonus_credits || 0),
             customOfferId: sub.custom_offer_id || null,
             customOfferExpiresAt: sub.custom_offer_expires_at || null,
@@ -1862,10 +1874,14 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
            complimentary or manual activation is attributable. */
         reason: z.string().trim().max(300).optional().default(""),
         service: z.enum(["website_ai", "whatsapp_ai"]).optional().default("website_ai"),
+        /* The exact agreement the operator acted on. A custom plan is never
+           expired or reactivated by the customer id alone. */
+        agreementId: z.string().uuid().optional(),
       })
-      .refine((data) => data.status || data.planId || data.staffAllowance !== undefined, {
-        message: "Choose a status, a plan or a staff allowance.",
-      })
+      .refine(
+        (data) => data.status || data.planId || data.staffAllowance !== undefined || data.agreementId,
+        { message: "Choose a status, a plan or a staff allowance." }
+      )
       .parse(req.body || {});
 
     const userId = z.string().uuid().parse(req.params.userId);
@@ -1875,6 +1891,67 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
     const nextPlanId = body.planId || existing.plan_id;
     const plan = await one("select * from plans where id = $1", [nextPlanId]);
     if (!plan) return res.status(400).json({ error: "That plan does not exist." });
+
+    /* A selected agreement is ended or restored on its own. No other
+       agreement, plan, credit balance or service is changed. */
+    if (body.agreementId && body.status === "expired") {
+      const { endAgreement } = await import("../plan-expiry.js");
+      const result = await endAgreement(userId, body.agreementId);
+      if (!result.ok) return res.status(404).json({ error: result.message, code: result.code });
+      await logAudit({
+        actorId: req.user.id,
+        action: "agreement.expire",
+        target: body.agreementId,
+        meta: {
+          userId,
+          offerId: body.agreementId,
+          name: result.offer?.name,
+          billingPeriod: result.offer?.billing_period,
+          alreadyEnded: result.alreadyEnded,
+          withdrawnCredits: result.withdrawn,
+          replacedBy: result.plan,
+          reason: body.reason || "",
+        },
+      });
+      const access = await subscriptionEntitlement(userId, "website_ai");
+      return res.json({
+        ok: true,
+        agreement: { id: body.agreementId, ended: true, alreadyEnded: Boolean(result.alreadyEnded) },
+        replacedBy: result.plan,
+        aiAccess: access.ok === true,
+        message: result.alreadyEnded
+          ? `Agreement "${result.offer?.name}" was already ended. Nothing changed.`
+          : `Agreement "${result.offer?.name}" ended. ${result.withdrawn ? `${result.withdrawn.toLocaleString("en-GB")} unused credits from this agreement were withdrawn. ` : ""}Other agreements and purchased credits were not changed.`,
+      });
+    }
+    if (body.agreementId && body.status === "active") {
+      const { reactivateAgreement } = await import("../plan-expiry.js");
+      const result = await reactivateAgreement(userId, body.agreementId);
+      if (!result.ok) return res.status(404).json({ error: result.message, code: result.code });
+      await logAudit({
+        actorId: req.user.id,
+        action: "agreement.reactivate",
+        target: body.agreementId,
+        meta: {
+          userId,
+          offerId: body.agreementId,
+          name: result.offer?.name,
+          billingPeriod: result.offer?.billing_period,
+          alreadyActive: result.alreadyActive,
+          restoredCredits: result.restored,
+          reason: body.reason || "",
+        },
+      });
+      const access = await subscriptionEntitlement(userId, "website_ai");
+      return res.json({
+        ok: true,
+        agreement: { id: body.agreementId, active: true, alreadyActive: Boolean(result.alreadyActive) },
+        aiAccess: access.ok === true,
+        message: result.alreadyActive
+          ? `Agreement "${result.offer?.name}" is already active. Nothing changed.`
+          : `Agreement "${result.offer?.name}" reactivated. ${result.restored ? `${result.restored.toLocaleString("en-GB")} withdrawn credits were restored once. ` : ""}Other agreements and purchased credits were not changed.`,
+      });
+    }
 
     /* An administrator may only make an account paid when the money is on
        record, or when they explicitly grant it (complimentary, trial, manual)
@@ -1912,10 +1989,17 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       }
     }
 
-    /* Expiring an account is final: close the paid period and every live
-       engagement term with it, otherwise the engagement would be promoted
-       back to active on the next sweep and the plan would never stay expired. */
+    /* A custom plan or one-off carrier is a container for agreements, so it
+       is never expired by the customer id alone. The caller must name the
+       agreement; that path already returned above. */
     if (body.status === "expired") {
+      if (plan.custom || plan.one_off_carrier) {
+        return res.status(400).json({
+          error:
+            "Choose the specific agreement to expire. This plan holds negotiated agreements, and expiring the account would end all of them.",
+          code: "AGREEMENT_REQUIRED",
+        });
+      }
       const { endSubscriptionNow } = await import("../plan-expiry.js");
       await endSubscriptionNow(userId);
     }
@@ -1941,19 +2025,9 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
       ]
     );
 
-    /* Reactivating a custom plan restores its agreements: an offer the
-       administrator had manually ended is open again, so its seats and
-       terms count again. Granted credits are not re-added; they were
-       withdrawn at the manual expiry and stay recorded as expired. */
-    if (body.status === "active" && plan.custom) {
-      await query(
-        `update custom_offers
-            set ended_at = null
-          where status = 'paid'
-            and request_id in (select id from custom_requests where user_id = $1)`,
-        [userId]
-      );
-    }
+    /* Agreements are not reopened here. Reactivating one is done by its own
+       agreement id above, so activating an account never restores a
+       different agreement that an operator ended. */
 
     /* Selecting Active restores the service the administrator is activating.
        The other service keeps its own independent state. */

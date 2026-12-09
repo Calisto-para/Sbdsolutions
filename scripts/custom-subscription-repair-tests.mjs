@@ -411,19 +411,28 @@ try {
   check("expired filter includes the lapsed standard plan", (expiredFilter.body.subscriptions || []).some((row) => row.userId === ids.lapsed));
 
   /* Manual expiry and reactivation through the real admin API. */
-  const expire = await admin(`/api/admin/subscriptions/${ids.monthly}`, {
+  const expireAddress = await admin(`/api/admin/subscriptions/${ids.monthly}`, {
     method: "PATCH",
     body: JSON.stringify({ status: "expired" }),
+  });
+  check("expiring a custom plan without an agreement id is refused", expireAddress.status === 400 && expireAddress.body.code === "AGREEMENT_REQUIRED", `${expireAddress.status} ${expireAddress.body.code || ""}`);
+  const expire = await admin(`/api/admin/subscriptions/${ids.monthly}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "expired", agreementId: ids.monthlyOffer }),
   });
   check("admin manually expires the recovered subscription", expire.status === 200, `${expire.status} ${expire.body.error || ""}`);
 
   const afterExpire = rowFor((await admin("/api/admin/subscriptions")).body.subscriptions, ids.monthly);
-  check("manually expired custom subscription reads expired", afterExpire?.status === "expired", `${afterExpire?.status}`);
+  check("manually expired custom subscription has no paid access", afterExpire?.planId === "starter" && ["unpaid", "expired"].includes(afterExpire?.status), `${afterExpire?.planId} ${afterExpire?.status}`);
   check("manual expiry withdraws AI access", afterExpire?.aiAccess === false, `${afterExpire?.accessReason}`);
 
   const reactivate = await admin(`/api/admin/subscriptions/${ids.monthly}`, {
     method: "PATCH",
-    body: JSON.stringify({ status: "active", reason: "Customer agreement renewed outside the platform" }),
+    body: JSON.stringify({
+      status: "active",
+      agreementId: ids.monthlyOffer,
+      reason: "Customer agreement renewed outside the platform",
+    }),
   });
   check("admin reactivates the recovered subscription", reactivate.status === 200, `${reactivate.status} ${reactivate.body.error || ""}`);
 

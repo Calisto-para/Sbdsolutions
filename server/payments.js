@@ -519,8 +519,20 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
     ]
   );
 
-  /* The paid period runs to the latest engagement end. greatest() keeps a
-     longer term already recorded; it never shortens an active period. */
+  /* The carrier period is this engagement's term. A Starter row carries the
+     free 30-day default, which must never stand in for a paid term (a one-day
+     engagement would otherwise look like a month). A carrier that is already
+     running keeps the later end when another engagement is added. */
+  const before = await one(
+    `select s.current_period_end, coalesce(p.one_off_carrier, false) as one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  const continuesCarrier = Boolean(before?.one_off_carrier);
+  const periodEnd = continuesCarrier
+    ? "greatest(coalesce(current_period_end, now()), $3::timestamptz)"
+    : "$3::timestamptz";
   await query(
     `update subscriptions
         set plan_id = $2,
@@ -530,14 +542,14 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
             custom_activated_at = coalesce(custom_activated_at, now()),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
             period_start_at = case
-              when current_period_end is null or current_period_end <= now() then now()
-              else period_start_at
+              when $4::boolean then coalesce(period_start_at, now())
+              else now()
             end,
-            current_period_end = greatest(coalesce(current_period_end, now()), $3::timestamptz),
-            custom_offer_expires_at = greatest(coalesce(custom_offer_expires_at, now()), $3::timestamptz),
+            current_period_end = ${periodEnd},
+            custom_offer_expires_at = ${periodEnd},
             updated_at = now()
       where user_id = $1`,
-    [userId, planId, expiresAt]
+    [userId, planId, expiresAt, continuesCarrier]
   );
 
   return planId;
@@ -608,12 +620,14 @@ async function applyOneOffOffer(payment, offer, terms) {
         set activated_at = coalesce(activated_at, $2::timestamptz),
             term_days = coalesce(term_days, $3),
             term_ends_at = coalesce(term_ends_at, $4::timestamptz),
+            credits_granted = coalesce(credits_granted, $6::numeric),
+            credits_remaining = coalesce(credits_remaining, $6::numeric),
             credits_used_at_grant = coalesce(
               credits_used_at_grant,
               (select credits_used from subscriptions where user_id = $5)
             )
       where id = $1`,
-    [offer.id, grantedAt, termDays, expiresAt, payment.user_id]
+    [offer.id, grantedAt, termDays, expiresAt, payment.user_id, credits]
   );
 
   if (granted && credits > 0) {
@@ -727,11 +741,23 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
   );
 
   const interval = offer.billing_period === "annual" ? "365 days" : "30 days";
-  /* The account may never have opened the dashboard, so the subscription
-     row has to be created here as well as updated. A renewal extends
-     from the current period end; a fresh activation starts today.
+  /* A first custom agreement starts today. Registration gives every account
+     a free Starter row whose current_period_end is already 30 days ahead;
+     extending that date would charge one month and hand over two. Only a
+     plan that is already paid keeps its running period and extends it.
      Consumed credits and purchased credits are kept, so usage history is
      never wiped by a plan change. */
+  const running = await one(
+    `select s.status, s.current_period_end, s.period_start_at,
+            coalesce(p.one_off_carrier, false) as one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  const extendsPaidPeriod = Boolean(
+    running && !running.one_off_carrier && (await subscriptionIsPaid(running))
+  );
+  const periodBase = extendsPaidPeriod ? "greatest(current_period_end, now())" : "now()";
   await query(
     `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
      values ($1, $2, 'active', true, now())
@@ -754,18 +780,18 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
             custom_activated_at = now(),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
             period_start_at = case
-              when current_period_end is null or current_period_end <= now() then now()
-              else current_period_end
+              when $6::boolean then coalesce(period_start_at, now())
+              else now()
             end,
-            current_period_end = greatest(current_period_end, now()) + interval '${interval}',
+            current_period_end = ${periodBase} + interval '${interval}',
             custom_offer_id = $3,
             custom_offer_terms = $4::jsonb,
             custom_offer_activated_at = now(),
-            custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
+            custom_offer_expires_at = ${periodBase} + interval '${interval}',
             staff_allowance = coalesce($5::integer, staff_allowance),
             updated_at = now()
       where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
-    [userId, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
+    [userId, planId, offer.id, JSON.stringify(offerTerms), staffAllowance, extendsPaidPeriod]
   );
 
   /* The agreement's own due time is stamped on the offer from the period
@@ -919,7 +945,12 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
     // new_credits_used + bonus), we set new_credits_used = credits_used - old_allowance.
     // A negative credits_used represents unused monthly credits carried forward
     // from the old plan. monthly_credits_used resets to 0 for the new plan.
-    const newCreditsUsed = creditsUsed - oldAllowance;
+    /* The unused part of the old allowance becomes explicit carried-forward
+       balance instead of a negative usage counter, so reports never show
+       negative use. The available balance is exactly the same. */
+    const positiveUsed = Math.max(0, creditsUsed);
+    const unusedOldAllowance = oldAllowance > 0 ? Math.max(0, oldAllowance - positiveUsed) : 0;
+    const newCreditsUsed = Math.max(0, positiveUsed - oldAllowance);
 
     /* Only the invoice that actually moves the account performs the upgrade.
        Repairing an upgrade that was already applied finds the plan in place
@@ -942,12 +973,14 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
                   then now() + interval '30 days'
                 else greatest(current_period_end, now() + interval '1 day')
               end,
-              credits_used = $3::numeric,
+                            credits_used = $3::numeric,
+              carried_forward_credits = coalesce(carried_forward_credits, 0) + $4::numeric,
               monthly_credits_used = 0,
               updated_at = now()
         where user_id = $1 and plan_id is distinct from $2
         returning credits_used, monthly_credits_used, bonus_credits`,
-      [payment.user_id, plan.id, newCreditsUsed]
+
+      [payment.user_id, plan.id, newCreditsUsed, unusedOldAllowance]
     );
 
     // Record the upgrade allocation as a monthly_allocation transaction.

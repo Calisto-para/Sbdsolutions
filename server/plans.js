@@ -76,6 +76,10 @@ export function creditBreakdown(plan, subscription) {
   // monthly_credits_used is reset to 0 on upgrade; it tracks only the current
   // period's monthly consumption and is always >= 0.
   const monthlyUsed = Math.max(0, Number(subscription?.monthly_credits_used || 0));
+  /* Carried-forward credits are an explicit balance now. Rows written before
+     that column existed stored them as a negative credits_used; both forms
+     count, so an old balance is never lost. */
+  const explicitCarried = Math.max(0, Number(subscription?.carried_forward_credits || 0));
   const unlimited = Boolean(plan?.unlimited_credits);
   const planAllowance = unlimited
     ? null
@@ -83,7 +87,7 @@ export function creditBreakdown(plan, subscription) {
   /* Unused monthly credits carried forward by an upgrade are stored as a
      negative credits_used. They are real available balance, never a negative
      consumption figure, so the dashboard reports them separately. */
-  const carriedForward = Math.max(0, -used);
+  const carriedForward = explicitCarried + Math.max(0, -used);
   const consumed = Math.max(0, used);
   if (planAllowance == null) {
     return {
@@ -131,9 +135,9 @@ export function creditBreakdown(plan, subscription) {
     purchasedUsed,
     monthlyRemaining,
     purchasedRemaining: Math.max(0, purchased - purchasedUsed),
-    remaining: migrationHold
-      ? Math.max(0, purchased - purchasedUsed)  /* only purchased remaining available */
-      : Math.max(0, planAllowance + purchased - used),
+    remaining:     migrationHold
+      ? Math.max(0, purchased - purchasedUsed) + carriedForward  /* only purchased plus carried available */
+      : Math.max(0, planAllowance + purchased + carriedForward - consumed),
   };
 }
 
@@ -192,10 +196,13 @@ export function totalCreditAllowance(plan, subscription) {
   /* Only a plan explicitly marked unlimited may skip the credit gate. A
      custom plan without a stated allowance gets zero credits, never an
      implicit unlimited balance. */
+  const carried = Math.max(0, Number(subscription?.carried_forward_credits || 0));
   if (plan.unlimited_credits) return null;
-  if (plan.custom) return Math.max(0, Number(plan.credit_limit || 0)) + bonus;
+  if (plan.custom) return Math.max(0, Number(plan.credit_limit || 0)) + bonus + carried;
+  /* A standard plan with no stated credit limit keeps its previous
+     no-limit behaviour. Carried-forward credits only add to a real limit. */
   if (!plan.credit_limit || plan.credit_limit <= 0) return null;
-  return Number(plan.credit_limit) + bonus;
+  return Number(plan.credit_limit) + bonus + carried;
 }
 
 export async function checkCreditLimit(userId) {
@@ -351,17 +358,55 @@ export function costInDollars(usage, prices) {
 
    `least()` clamps at the combined allowance: a customer can reach exactly
    their limit, never exceed it, and can never go negative. */
+/* Take consumed extra credits from the one-off grant that owns them, oldest
+   grant first. `credits_remaining` is each offer's own figure, so an expiry
+   withdraws only what is still left of THAT offer. Purchased packs have no
+   grant row and are never reduced by this function. */
+async function consumeOfferGrants(userId, amount) {
+  let left = Math.max(0, Number(amount) || 0);
+  if (left <= 0) return;
+  const grants = await query(
+    `select o.id, o.credits_remaining
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.billing_period = 'one-off'
+        and o.status = 'paid' and o.ended_at is null
+        and o.credits_remaining is not null and o.credits_remaining > 0
+      order by coalesce(o.activated_at, o.responded_at, o.created_at) asc`,
+    [userId]
+  );
+  for (const grant of grants) {
+    if (left <= 0) break;
+    const take = Math.min(left, Number(grant.credits_remaining));
+    if (take <= 0) continue;
+    await query(
+      `update custom_offers
+          set credits_remaining = greatest(0, credits_remaining - $2::numeric),
+              updated_at = now()
+        where id = $1`,
+      [grant.id, take]
+    );
+    left -= take;
+  }
+}
+
 export async function chargeAiUsage(userId, dollars) {
   if (!Number.isFinite(dollars) || dollars <= 0) return null;
   const credits = creditsFor(dollars);
-  return one(
+  const before = await one(
+    `select s.monthly_credits_used, p.credit_limit
+       from subscriptions s join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  const result = await one(
     `update subscriptions s
         set monthly_credits_used = least(
               coalesce(p.credit_limit, 1e18),
               coalesce(s.monthly_credits_used, 0) + least($2::numeric, greatest(0, coalesce(p.credit_limit, 1e18) - coalesce(s.monthly_credits_used, 0)))
             ),
             credits_used = least(
-              coalesce(p.credit_limit, 1e18) + greatest(0, coalesce(s.bonus_credits, 0)),
+              coalesce(p.credit_limit, 1e18) + greatest(0, coalesce(s.bonus_credits, 0))
+                + greatest(0, coalesce(s.carried_forward_credits, 0)),
               coalesce(s.credits_used, 0) + $2::numeric
             ),
             spending_used = least(coalesce(p.underlying_cost, 1e18), coalesce(s.spending_used, 0) + $3::numeric),
@@ -372,6 +417,15 @@ export async function chargeAiUsage(userId, dollars) {
                 p.credit_limit, p.underlying_cost, p.custom`,
     [userId, credits, dollars]
   );
+  /* How much of this use went past the plan's monthly credits, i.e. came from
+     the extra bucket (purchased packs and one-off grants). */
+  const monthlyRoom = Math.max(
+    0,
+    Number(before?.credit_limit || 0) - Number(before?.monthly_credits_used || 0)
+  );
+  const fromExtra = Math.max(0, Number(credits) - monthlyRoom);
+  if (fromExtra > 0) await consumeOfferGrants(userId, fromExtra).catch(() => {});
+  return result;
 }
 
 /* Thrown when the account has used its monthly SBD AI credits or reached its

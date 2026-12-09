@@ -24,6 +24,78 @@ const WHATSAPP =
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 
+/* A custom offer creates its own invoice, not a plan checkout. The customer
+   must see the bank details for that invoice and submit the transfer
+   reference, otherwise the accepted agreement can never be paid or verified. */
+function CustomInvoicePayment({ payment, bank, onDone }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (note.trim().length < 3) {
+      setError("Enter the transfer reference.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api(`/subscriptions/payments/${payment.id}/submit`, {
+        method: "POST",
+        body: { note: note.trim() },
+      });
+      setNote("");
+      onDone(next.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!bank) {
+    return (
+      <p className="panel-note">
+        Message the SBD team on WhatsApp (+234 906 392 4288) for the payment details on this invoice.
+      </p>
+    );
+  }
+
+  return (
+    <div className="checkout-bank" style={{ marginTop: 12 }}>
+      <dl className="admin-facts">
+        {bank.name ? <div><dt>Bank</dt><dd>{bank.name}</dd></div> : null}
+        <div><dt>Account name</dt><dd>{bank.accountName}</dd></div>
+        <div><dt>Account number</dt><dd>{bank.accountNumber}</dd></div>
+        <div>
+          <dt>Amount</dt>
+          <dd>{formatMoney(payment.localAmount ?? payment.amount, payment.paymentCurrency || payment.currency)}</dd>
+        </div>
+        <div><dt>Reference</dt><dd>{payment.reference}</dd></div>
+      </dl>
+      {bank.instructions ? <p className="panel-note">{bank.instructions}</p> : null}
+      <form className="dash-form" onSubmit={submit}>
+        <div className="field field--full">
+          <label htmlFor={`customRef-${payment.id}`}>Transfer reference / teller number</label>
+          <input
+            id={`customRef-${payment.id}`}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="e.g. the reference on your transfer receipt"
+            maxLength={300}
+            required
+          />
+        </div>
+        {error ? <div className="form-alert form-alert--error">{error}</div> : null}
+        <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>
+          {busy ? "Submitting…" : "I have paid — submit reference"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 export default function Subscriptions() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -716,6 +788,16 @@ export default function Subscriptions() {
                     </button>
                   ) : null}
                 </span>
+                {payment.kind === "custom" && !payment.note ? (
+                  <CustomInvoicePayment
+                    payment={payment}
+                    bank={bank}
+                    onDone={(message) => {
+                      setNotice(message);
+                      load();
+                    }}
+                  />
+                ) : null}
               </li>
             ))}
           </ul>

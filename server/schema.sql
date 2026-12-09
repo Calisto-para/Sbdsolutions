@@ -447,6 +447,14 @@ create index if not exists push_devices_user_idx on push_devices (user_id, last_
    reset by a renewal. */
 alter table subscriptions add column if not exists bonus_credits numeric(18, 2) not null default 0;
 alter table subscriptions add column if not exists monthly_credits_used numeric(18, 6) not null default 0;
+/* Unused monthly credits carried forward by an upgrade. They used to be stored
+   as a negative credits_used, which made usage reports read like negative use.
+   The balance is unchanged: the old negative value is moved here once. */
+alter table subscriptions add column if not exists carried_forward_credits numeric(18, 6) not null default 0;
+update subscriptions
+   set carried_forward_credits = coalesce(carried_forward_credits, 0) + (-credits_used),
+       credits_used = 0
+ where credits_used < 0;
 alter table subscriptions add column if not exists migration_held boolean not null default false;
 alter table subscriptions add column if not exists blocked_services jsonb not null default '[]'::jsonb;
 alter table payments add column if not exists kind text not null default 'plan';
@@ -884,6 +892,14 @@ alter table custom_offers add column if not exists staff_allowance integer;
 alter table custom_offers add column if not exists term_days integer;
 alter table custom_offers add column if not exists activated_at timestamptz;
 alter table custom_offers add column if not exists term_ends_at timestamptz;
+/* Every one-off grant is tracked against the offer that granted it. The
+   remaining figure is reduced by chargeAiUsage() as the grant's credits are
+   spent, so an expiry withdraws only this offer's unspent part. */
+alter table custom_offers add column if not exists credits_granted numeric(18, 6);
+alter table custom_offers add column if not exists credits_remaining numeric(18, 6);
+update custom_offers set credits_granted = credits
+ where billing_period = 'one-off' and status = 'paid'
+   and credits_granted is null and coalesce(credits, 0) > 0;
 
 update custom_offers o
    set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at)

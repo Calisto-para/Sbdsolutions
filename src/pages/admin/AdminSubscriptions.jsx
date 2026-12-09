@@ -105,9 +105,11 @@ function CancelModal({ row, onCancel, onClose }) {
 /* The real expiry data behind one account, so "why does this still show
    active?" is answered from the row itself instead of a guess. Everything is
    the operator's server time, because expiry is judged against it. */
-function ExpiryModal({ row, onClose }) {
+function ExpiryModal({ row, onClose, onChanged }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busyOffer, setBusyOffer] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -119,6 +121,32 @@ function ExpiryModal({ row, onClose }) {
 
   const sub = data?.subscription;
 
+  /* Ending or restoring one agreement names that agreement. It never sends
+     the customer id alone, and it never touches another agreement. */
+  const act = async (offer, status) => {
+    setBusyOffer(offer.id);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api(`/admin/subscriptions/${row.userId}`, {
+        method: "PATCH",
+        body: {
+          status,
+          agreementId: offer.id,
+          reason: status === "active" ? "Agreement reactivated by administrator" : "",
+        },
+      });
+      setNotice(result.message || "Agreement updated.");
+      const payload = await api(`/admin/subscriptions/${row.userId}/expiry`);
+      setData(payload);
+      onChanged?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyOffer("");
+    }
+  };
+
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal modal--wide" onClick={(e) => e.stopPropagation()}>
@@ -129,6 +157,7 @@ function ExpiryModal({ row, onClose }) {
         <div className="modal-body">
           <p className="modal-customer">{row.customer.name} — {row.customer.email}</p>
           {error ? <div className="form-alert form-alert--error">{error}</div> : null}
+          {notice ? <div className="form-alert form-alert--ok">{notice}</div> : null}
           {!data && !error ? <p className="ticket-meta">Reading the account…</p> : null}
 
           {data ? (
@@ -148,6 +177,7 @@ function ExpiryModal({ row, onClose }) {
                       <tr><td>AI switched on</td><td>{sub.aiEnabled ? "Yes" : "No"}</td></tr>
                       <tr><td>AI access right now</td><td>{data.aiAccess ? "Enabled" : `Blocked (${data.accessReason})`}</td></tr>
                       <tr><td>Credits used / limit</td><td>{sub.creditsUsed.toLocaleString()} / {sub.creditLimit == null ? "no plan allowance" : sub.creditLimit.toLocaleString()}</td></tr>
+                      <tr><td>Carried-forward credits</td><td>{Number(sub.carriedForwardCredits || 0).toLocaleString()}</td></tr>
                       <tr><td>Purchased / granted balance</td><td>{sub.bonusCredits.toLocaleString()}</td></tr>
                       <tr><td>Cancel at period end</td><td>{sub.cancelAtPeriodEnd ? "Yes" : "No"}</td></tr>
                       <tr><td>Row last updated</td><td>{when(sub.updatedAt)}</td></tr>
@@ -177,6 +207,7 @@ function ExpiryModal({ row, onClose }) {
                         <th>Term end</th>
                         <th>Live now</th>
                         <th>Grant state</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -206,8 +237,34 @@ function ExpiryModal({ row, onClose }) {
                             {offer.grantState}
                             <small>
                               {offer.credits.toLocaleString()} granted
+                              {offer.creditsRemaining == null ? "" : ` · ${offer.creditsRemaining.toLocaleString()} left in this grant`}
                               {offer.grantedCreditsExpiredAt ? ` · settled ${when(offer.grantedCreditsExpiredAt)}` : ""}
                             </small>
+                          </td>
+                          <td>
+                            {offer.status === "paid" ? (
+                              offer.endedAt ? (
+                                <button
+                                  type="button"
+                                  className="btn btn--outline btn--sm"
+                                  disabled={busyOffer === offer.id}
+                                  onClick={() => act(offer, "active")}
+                                >
+                                  {busyOffer === offer.id ? "Restoring…" : "Reactivate this agreement"}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn--outline btn--sm btn--danger"
+                                  disabled={busyOffer === offer.id}
+                                  onClick={() => act(offer, "expired")}
+                                >
+                                  {busyOffer === offer.id ? "Ending…" : "End this agreement"}
+                                </button>
+                              )
+                            ) : (
+                              <span className="ticket-meta">Not paid</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -385,12 +442,19 @@ export default function AdminSubscriptions() {
       setActivationModal(row);
       return;
     }
+    /* A custom plan or one-off carrier holds agreements. The request names
+       the agreement that is in force, never the customer id alone. */
+    if (row.customPlan && !row.customOffer?.id) {
+      setError("Open Expiry data and choose the agreement to change. This plan has no agreement id to target.");
+      return;
+    }
     setStatusConfirm({ row, nextStatus });
   };
 
   const applyStatusChange = async (row, nextStatus) => {
     const ok = await change(row, {
       status: nextStatus,
+      agreementId: row.customPlan ? row.customOffer?.id : undefined,
       reason: nextStatus === "active" ? "Verified payment on file" : "",
     });
     if (ok) setStatusConfirm(null);
@@ -534,6 +598,11 @@ export default function AdminSubscriptions() {
                         {row.creditsUsed.toLocaleString(undefined, { maximumFractionDigits: 3 })}
                         {row.creditLimit ? ` / ${row.creditLimit.toLocaleString()}` : ""}
                         <small className="ticket-meta">used / allowance</small>
+                        {row.carriedForwardCredits > 0 ? (
+                          <small className="ticket-meta">
+                            +{row.carriedForwardCredits.toLocaleString(undefined, { maximumFractionDigits: 3 })} carried forward
+                          </small>
+                        ) : null}
                       </>
                     )}
                   </td>
@@ -599,7 +668,11 @@ export default function AdminSubscriptions() {
         />
       )}
       {expiryModal && (
-        <ExpiryModal row={expiryModal} onClose={() => setExpiryModal(null)} />
+        <ExpiryModal
+          row={expiryModal}
+          onClose={() => setExpiryModal(null)}
+          onChanged={load}
+        />
       )}
       {activationModal && (
         <ActivationModal

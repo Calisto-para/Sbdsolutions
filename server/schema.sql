@@ -902,6 +902,16 @@ update plans p
         and p.id = 'custom-' || substr(replace(o.id::text, '-', ''), 1, 12)
    );
 
+/* Plan rows created before the `custom` flag existed kept its default false,
+   so their subscriptions looked like standard plans: the expiry sweep ended
+   them at their term date and Admin showed them as expired. The agreement is
+   the entitlement, so mark them custom once and for all. One-off carriers keep
+   their own rule and are not touched. */
+update plans
+   set custom = true
+ where custom_request_id is not null
+   and one_off_carrier = false;
+
 /* Granted engagement credits end with the engagement. A paid one-off offer's
    credits are added to the extra-credit bucket; this records when that grant
    was withdrawn so the expiry sweep never deducts the same grant twice.

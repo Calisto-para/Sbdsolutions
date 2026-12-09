@@ -733,8 +733,8 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
      Consumed credits and purchased credits are kept, so usage history is
      never wiped by a plan change. */
   await query(
-    `insert into subscriptions (user_id, plan_id, status, current_period_end)
-     values ($1, $2, 'active', now())
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, $2, 'active', true, now())
      on conflict (user_id) do nothing`,
     [userId, planId]
   );
@@ -749,6 +749,7 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
     `update subscriptions
         set plan_id = $2,
             status = 'active',
+            ai_enabled = true,
             cancel_at_period_end = false,
             custom_activated_at = now(),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),

@@ -37,6 +37,7 @@ export async function expireLapsedSubscriptions() {
           and current_period_end is not null
           and current_period_end <= now()
           and coalesce((select p.custom from plans p where p.id = subscriptions.plan_id), false) = false
+          and (select p.custom_request_id from plans p where p.id = subscriptions.plan_id) is null
         returning user_id`
     );
     if (lapsed.length > 0) {

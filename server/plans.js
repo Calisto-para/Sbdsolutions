@@ -543,8 +543,14 @@ export async function subscriptionIsPaid(subscription) {
    plan are metadata only and never end its entitlements. */
 export async function subscriptionPlanIsCustom(subscription) {
   if (!subscription?.plan_id) return false;
-  const row = await one("select custom from plans where id = $1", [subscription.plan_id]);
-  return Boolean(row?.custom);
+  /* A plan row created by the custom-offer flow before the `custom` flag
+     existed still carries custom_request_id. Either mark means the same
+     agreement, so an older custom plan is never expired by a term date. */
+  const row = await one(
+    "select custom, custom_request_id from plans where id = $1",
+    [subscription.plan_id]
+  );
+  return Boolean(row?.custom || row?.custom_request_id);
 }
 
 export async function currentPlan(userId) {

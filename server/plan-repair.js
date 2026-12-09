@@ -104,6 +104,30 @@ export async function repairPaidInvoiceEntitlements() {
     const failed = [];
     for (const payment of rows) {
       try {
+        if ((payment.kind || "plan") === "custom") {
+          /* This backfill must never undo an operator's decision. An offer an
+             administrator manually ended stays ended, and a different custom
+             agreement already in force on the account is kept. An explicit
+             operator action can still re-apply any invoice from Admin →
+             Payments; this automatic pass only fills a real gap. */
+          const offer = await one(
+            `select id, ended_at, billing_period from custom_offers where payment_id = $1`,
+            [payment.id]
+          );
+          if (offer?.ended_at) continue;
+          if (offer && offer.billing_period !== "one-off") {
+            const subscription = await one(
+              "select custom_offer_id from subscriptions where user_id = $1",
+              [payment.user_id]
+            );
+            if (subscription?.custom_offer_id && subscription.custom_offer_id !== offer.id) {
+              const currentOffer = await one("select ended_at from custom_offers where id = $1", [
+                subscription.custom_offer_id,
+              ]);
+              if (currentOffer && !currentOffer.ended_at) continue;
+            }
+          }
+        }
         if (!(await paymentEntitlementMissing(payment))) continue;
         const result = await repairPaidPayment(payment);
         if (result.applied) repaired += 1;
@@ -139,71 +163,152 @@ export async function repairPaidInvoiceEntitlements() {
   }
 }
 
-/* Create the missing subscription row for an existing custom plan record.
+/* Create the missing subscription record for an already-paid recurring custom
+ * agreement.
  *
- * A custom plan record can exist without a subscription row: the plan row
- * and the paid offer are recorded, but the account was never provisioned
- * (for example the payment was verified before the account existed, or the
- * provisioning write failed). Such a record is invisible in Admin ->
- * Subscriptions because that list reads subscription rows.
+ * Why the first version of this repair found nothing in production:
+ *   - every registered account already has a subscriptions row (registration
+ *     creates an unpaid Starter row), so requiring "no subscription row" made
+ *     the query return zero rows;
+ *   - it also required the custom plan row to be flagged custom = true, but
+ *     plan rows created before that column existed kept the default false;
+ *   - it only accepted offer status 'paid', while an older verified payment
+ *     could leave its offer status at 'accepted';
+ *   - it was gated by a one-time marker, so once it ran with zero matches it
+ *     never looked again.
  *
- * This pass provisions the agreement through the same code path a
- * verified payment uses, so the record appears and the management
- * controls (activate, expire, reactivate) work on it.
- * Idempotent: it only touches requests that have no subscription row,
- * and the subscription's custom_offer_id marker keeps a double run
- * from granting twice.
+ * This version:
+ *   - reads every recurring (non-one-off) offer that has a verified payment,
+ *   - works from the agreement itself, not from a missing subscription row,
+ *   - is idempotent through the subscription's custom_offer_id marker and the
+ *     offer's own plan id, and does not run twice for the same offer,
+ *   - runs on every boot, so a marker written by an earlier deploy cannot stop
+ *     a later recovery (the marker is now only a count for operators),
+ *   - never touches a one-off engagement, an unpaid offer, an offer an
+ *     administrator ended, or an account that already carries another
+ *     agreement or an active standard plan,
+ *   - provisions through the same function a verified payment uses, so the
+ *     plan, credits, seats, allowances and UI all come from one code path.
  */
-const MISSING_CUSTOM_PLAN_KEY = "missing-custom-plan-subscriptions:v1";
+const MISSING_CUSTOM_PLAN_KEY = "missing-custom-plan-subscriptions:v2";
+
+/* The plan id provisionCustomPlanSubscription derives from an offer. Kept in
+ * step with that function so an agreement already on the account is recognised
+ * even when the old code failed to stamp custom_offer_id. */
+const planIdForOffer = (offerId) => `custom-${String(offerId).replace(/-/g, "").slice(0, 12)}`;
+
+const customPlanId = (subscription) =>
+  subscription.sub_custom_plan_id || subscription.sub_custom_request_id || null;
 
 export async function repairMissingCustomPlanSubscriptions() {
   try {
-    const done = await one("select key from data_repairs where key = $1", [MISSING_CUSTOM_PLAN_KEY]);
-    if (done) return { skipped: true, created: 0 };
-
-    const reqs = await query(
-      `select r.id, r.user_id
-         from custom_requests r
-        where exists (
-            select 1 from plans p
-             where p.custom = true and p.custom_request_id = r.id
+    /* Every verified recurring custom agreement, newest first, with the
+       account's current subscription (if any). A payment that is paid is
+       enough, even when the offer row itself still says 'accepted'. */
+    const rows = await query(
+      `select o.*, r.user_id,
+              s.user_id as sub_user_id,
+              s.plan_id as sub_plan_id,
+              s.status as sub_status,
+              s.current_period_end as sub_period_end,
+              s.custom_offer_id as sub_offer_id,
+              sp.custom as sub_custom,
+              sp.custom_request_id as sub_custom_request_id,
+              sp.one_off_carrier as sub_one_off_carrier
+         from custom_offers o
+         join custom_requests r on r.id = o.request_id
+         left join subscriptions s on s.user_id = r.user_id
+         left join plans sp on sp.id = s.plan_id
+        where o.billing_period <> 'one-off'
+          and o.ended_at is null
+          and (
+            o.status = 'paid'
+            or (o.zero_cost and o.status in ('accepted', 'paid'))
+            or exists (
+              select 1 from payments pay
+               where pay.id = o.payment_id and pay.status = 'paid'
+            )
           )
-          and not exists (
-            select 1 from subscriptions s where s.user_id = r.user_id
-          )
-        order by r.created_at`
+        order by r.user_id, coalesce(o.responded_at, o.created_at) desc`
     );
 
     const { provisionCustomPlanSubscription, customOfferTerms } = await import("./payments.js");
+    const { subscriptionIsPaid } = await import("./plans.js");
+
     let created = 0;
-    for (const req of reqs) {
-      const offer = await one(
-        `select * from custom_offers
-          where request_id = $1
-            and status = 'paid'
-            and billing_period <> 'one-off'
-          order by created_at desc
-          limit 1`,
-        [req.id]
-      );
-      if (!offer) continue;
-      await provisionCustomPlanSubscription(req.user_id, offer, customOfferTerms(offer));
+    const kept = [];
+    const handledUsers = new Set();
+
+    for (const offer of rows) {
+      /* Only the newest eligible agreement per account is considered. An older
+         offer on the same request must not overwrite the newer one. */
+      if (handledUsers.has(offer.user_id)) continue;
+      handledUsers.add(offer.user_id);
+
+      const label = `${offer.user_id}:${offer.name}`;
+
+      /* Already applied: the offer marker, or the plan derived from the offer,
+         is on the account. Nothing is granted again. */
+      if (offer.sub_offer_id === offer.id || offer.sub_plan_id === planIdForOffer(offer.id)) {
+        kept.push({ ...offer, reason: "already applied" });
+        continue;
+      }
+
+      /* The account is on a different custom agreement. Keep it: two paid
+         agreements must not overwrite each other. */
+      if (offer.sub_user_id && customPlanId(offer) && offer.sub_custom_request_id !== offer.request_id) {
+        kept.push({ ...offer, reason: "another custom agreement is in force" });
+        continue;
+      }
+      if (offer.sub_user_id && offer.sub_one_off_carrier) {
+        kept.push({ ...offer, reason: "one-off engagement carrier is in force" });
+        continue;
+      }
+
+      /* A standard plan that is still paid stays in force. The customer chose
+         it (or renewed it) after the agreement; replacing it here would change
+         a live paid entitlement without a payment behind it. */
+      const standardPlanActive =
+        offer.sub_user_id &&
+        !offer.sub_custom &&
+        offer.sub_status !== "unpaid" &&
+        offer.sub_status !== "expired" &&
+        (await subscriptionIsPaid({ status: offer.sub_status, current_period_end: offer.sub_period_end }));
+      if (standardPlanActive) {
+        kept.push({ ...offer, reason: "an active standard plan is in force" });
+        continue;
+      }
+
+      await provisionCustomPlanSubscription(offer.user_id, offer, customOfferTerms(offer));
       created += 1;
     }
 
+    /* The marker is now a count for operators, not a lock: the pass runs on
+       every boot so a record that becomes eligible later is always recovered. */
     await query(
-      "insert into data_repairs (key, repaired) values ($1, $2) on conflict do nothing",
+      `insert into data_repairs (key, repaired) values ($1, $2)
+       on conflict (key) do update
+         set repaired = data_repairs.repaired + excluded.repaired,
+             applied_at = now()`,
       [MISSING_CUSTOM_PLAN_KEY, created]
     ).catch((error) => {
       console.error(`[repair] could not record ${MISSING_CUSTOM_PLAN_KEY}: ${error.message}`);
     });
 
     if (created > 0) {
-      console.log(`[repair] missing custom plan subscription rows created: ${created}`);
+      console.log(`[repair] missing custom plan subscription records created: ${created}`);
     }
-    return { skipped: false, created };
+    if (kept.length > 0) {
+      console.log(
+        `[repair] ${kept.length} paid custom agreement(s) already in force: ${kept
+          .slice(0, 10)
+          .map((item) => `${item.name} (${item.reason})`)
+          .join(", ")}`
+      );
+    }
+    return { skipped: false, created, kept: kept.length, keptRecords: kept.map((item) => ({ userId: item.user_id, name: item.name, reason: item.reason })) };
   } catch (error) {
     console.error(`[repair] missing custom plan repair failed: ${error.message}`);
-    return { skipped: true, created: 0, error: error.message };
+    return { skipped: true, created: 0, kept: 0, error: error.message };
   }
 }

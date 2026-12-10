@@ -508,7 +508,7 @@ try {
   /* ---------- 7. the running server applies the agreement end by itself ---------- */
   await closeDb();
   const { health, log } = await startServer();
-  check("the health probe reports the concurrent-plan engine", health?.plans?.engine === "due-time-v6", health?.plans?.engine);
+  check("the health probe reports the concurrent-plan engine", health?.plans?.engine === "due-time-v7", health?.plans?.engine);
   check("the health probe reports concurrent plans", health?.plans?.concurrentPlans === true);
   await sleep(5000);
   await stopServer();

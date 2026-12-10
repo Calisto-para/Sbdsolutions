@@ -185,10 +185,14 @@ app.get("/api/health", (req, res) => {
       expirySweep: planExpiryStarted,
       /* Bumped when the expiry rules change, so a deploy can be confirmed
          from outside without reading the database. */
-      engine: "due-time-v6",
+      engine: "due-time-v7",
       customAgreementExpiry: true,
       legacyPlanRepair: true,
       concurrentPlans: true,
+      /* Expiry now stops every paid service, not only credits, and sends the
+         pre-expiry and expiry notices. */
+      fullServiceLockout: true,
+      planNotices: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */

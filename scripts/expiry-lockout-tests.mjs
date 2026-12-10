@@ -230,6 +230,7 @@ try {
 
   const { health, log } = await startServer();
   check("server is healthy", health?.ok === true, JSON.stringify(health?.status || health));
+  check("health reports full service lockout", health?.plans?.fullServiceLockout === true && health?.plans?.planNotices === true, JSON.stringify(health?.plans));
   /* Give the boot sweep and the notice pass time to finish. */
   await sleep(2500);
   check("server logged no startup failure", !/statement \d+\/\d+ failed/.test(log), log.slice(0, 300));

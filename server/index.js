@@ -175,7 +175,10 @@ app.get("/api/health", (req, res) => {
        the running server carries. Lets a deploy be confirmed from outside. */
     plans: {
       expirySweep: planExpiryStarted,
-      engine: "due-time-v3",
+      /* Bumped when the expiry rules change, so a deploy can be confirmed
+         from outside without reading the database. */
+      engine: "due-time-v4",
+      customAgreementExpiry: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */

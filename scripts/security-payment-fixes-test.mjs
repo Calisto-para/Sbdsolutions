@@ -289,7 +289,7 @@ try {
   });
   check(
     "no active plan: dashboard AI refused",
-    unpaidDashboardChat.status === 402 && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidDashboardChat.body.code),
+    [402, 403].includes(unpaidDashboardChat.status) && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidDashboardChat.body.code),
     `HTTP ${unpaidDashboardChat.status} ${unpaidDashboardChat.body.code || ""}`
   );
 

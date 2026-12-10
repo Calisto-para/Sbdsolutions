@@ -5,6 +5,7 @@ import { query, one } from "../db.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
 import { requireActiveAiAccount, subscriptionEntitlement } from "../plans.js";
+import { ACCOUNT_INACTIVE_MESSAGE, accountServiceState } from "../access.js";
 import { env } from "../env.js";
 import {
   sendChatLeadAcknowledgementEmail,
@@ -136,7 +137,9 @@ router.get("/:key", async (req, res, next) => {
     res.json({
       assistant: assistantConfig,
       paused: aiAvailable ? false : true,
+      serviceInactive: aiAvailable ? false : true,
       ...(assistant.is_active ? {} : { message: "This chat is paused right now." }),
+      ...(aiAvailable ? {} : { inactiveMessage: ACCOUNT_INACTIVE_MESSAGE }),
     });
   } catch (error) {
     next(error);
@@ -889,6 +892,12 @@ router.post("/:key/conversation", limiter, async (req, res, next) => {
     if (!assistant.is_active) {
       return res.status(409).json({ error: "This chat is paused right now. Please contact the business directly." });
     }
+    /* The business's plan has ended: no new conversation, no human request and
+       no AI reply. The visitor gets one clear message. */
+    const service = await accountServiceState(assistant.user_id);
+    if (!service.access) {
+      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+    }
     const body = z
       .object({ visitorId: z.string().trim().regex(/^[a-zA-Z0-9-]{8,64}$/) })
       .parse(req.body || {});
@@ -935,6 +944,13 @@ router.post("/:key/conversation/:id/human", limiter, async (req, res, next) => {
   try {
     const assistant = await assistantByKey(req.params.key);
     if (!assistant) return res.status(404).json({ error: "This chat is not available." });
+
+    /* Talk to a human is a paid service. Without a live plan or agreement the
+       request is refused before any queue state or notification is written. */
+    const service = await accountServiceState(assistant.user_id);
+    if (!service.access) {
+      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+    }
 
     const body = z
       .object({ visitorId: z.string().trim().regex(/^[a-zA-Z0-9-]{8,64}$/).optional() })
@@ -1091,6 +1107,13 @@ router.post("/:key/conversation/:id/enquiry", limiter, async (req, res, next) =>
   try {
     const assistant = await assistantByKey(req.params.key);
     if (!assistant) return res.status(404).json({ error: "This chat is not available." });
+
+    /* A contact request is still a request to a human team, so an expired
+       account cannot receive one. */
+    const service = await accountServiceState(assistant.user_id);
+    if (!service.access) {
+      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+    }
 
     const body = z
       .object({

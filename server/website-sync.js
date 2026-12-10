@@ -1,5 +1,6 @@
 import { query, one } from "./db.js";
 import { env } from "./env.js";
+import { accountHasPaidAccess } from "./plans.js";
 import {
   MAX_PAGES_PER_RUN,
   assertHostIsPublic,
@@ -455,6 +456,12 @@ export async function detectPricingConflicts(userId, pages) {
 /* ---------- one synchronisation run ---------- */
 
 export async function runWebsiteSync(userId, { trigger = "manual", publish = () => {} } = {}) {
+  if (!(await accountHasPaidAccess(userId))) {
+    const error = new Error("Website synchronisation is paused because the account has no live plan or agreement.");
+    error.status = 403;
+    error.code = "SUBSCRIPTION_INACTIVE";
+    throw error;
+  }
   const settings = await ensureSettings(userId);
   if (!settings) {
     const error = new Error("Website synchronisation is not set up for this account.");
@@ -865,11 +872,18 @@ export async function configureWebsiteSyncTarget() {
    specific account. */
 export async function syncDueAccounts({ limit = 3, userId = "" } = {}) {
   if (userId) {
+    if (!(await accountHasPaidAccess(userId))) return [{ userId, skipped: true, reason: "SUBSCRIPTION_INACTIVE" }];
     return [await runWebsiteSync(userId, { trigger: "cron" })];
   }
   const claimed = await claimDueAccounts(limit);
   const results = [];
   for (const claim of claimed) {
+    /* A lapsed account keeps its settings but the automatic crawl stops. The
+       claim is consumed, so the scheduler does not retry it in a tight loop. */
+    if (!(await accountHasPaidAccess(claim))) {
+      results.push({ userId: claim, skipped: true, reason: "SUBSCRIPTION_INACTIVE" });
+      continue;
+    }
     results.push(await runWebsiteSync(claim, { trigger: "schedule" }));
   }
   return results;

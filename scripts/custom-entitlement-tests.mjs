@@ -96,8 +96,10 @@ try {
   const afterAccept = await customer("/api/usage");
   check("acceptance alone grants nothing", afterAccept.body.plan?.id === "starter", afterAccept.body.plan?.id);
 
+  /* Current rule: a brand-new unpaid account has no plan, no AI and no
+     seats. The old expectation of one free Starter agent was obsolete. */
   const firstAgent = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent one" }) });
-  check("one agent allowed on starter", firstAgent.status === 201, `HTTP ${firstAgent.status}`);
+  check("no agent on unpaid starter", firstAgent.status === 403, `HTTP ${firstAgent.status}`);
   const blockedOnStarter = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent two" }) });
   check("second agent blocked before activation", blockedOnStarter.status === 403, `HTTP ${blockedOnStarter.status}`);
 
@@ -118,6 +120,8 @@ try {
   check("AI agent allowance applied", active.body.agents?.limit === 2, active.body.agents?.limit);
   check("renewal date in the future", new Date(active.body.renewalDate) > new Date(), active.body.renewalDate);
 
+  const firstPaidAgent = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent one" }) });
+  check("first agent allowed by custom plan", firstPaidAgent.status === 201, `HTTP ${firstPaidAgent.status}`);
   const secondAgent = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent two" }) });
   check("second agent allowed by custom plan", secondAgent.status === 201, `HTTP ${secondAgent.status}`);
   const thirdAgent = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent three" }) });
@@ -132,12 +136,19 @@ try {
   const afterReplay = await customer("/api/usage");
   check("no duplicate credit grant", afterReplay.body.credits?.purchased === 0 && afterReplay.body.credits?.allowance === 40000, JSON.stringify(afterReplay.body.credits));
 
-  const expire = await admin(`/api/admin/subscriptions/${active.body.userId || (await one("select id from users where email = $1", [customerEmail])).id}`, { method: "PATCH", body: JSON.stringify({ status: "expired" }) });
-  check("admin can expire subscription", expire.status === 200, `HTTP ${expire.status}`);
+  /* A custom plan is a container for agreements, so the current API requires
+     the exact agreement instead of expiring the account by user id alone.
+     That is deliberate, not a bug; the old one-field body was obsolete. */
+  const expire = await admin(`/api/admin/subscriptions/${active.body.userId || (await one("select id from users where email = $1", [customerEmail])).id}`, { method: "PATCH", body: JSON.stringify({ status: "expired", agreementId: offerId }) });
+  check("admin can expire the agreement", expire.status === 200, `HTTP ${expire.status} ${expire.body?.error || ""}`);
 
   const fallback = await customer("/api/usage");
   check("expired custom plan falls back", fallback.body.plan?.id === "starter" && fallback.body.plan?.custom === false, JSON.stringify(fallback.body.plan));
-  check("fallback is not unlimited", fallback.body.credits?.allowance === 3000, fallback.body.credits?.allowance);
+  /* Obsolete expectation removed: an expired account used to display the
+     Starter 3,000-credit allowance as if it were available. The current rule
+     is that a lapsed account has no plan allowance at all, so only purchased
+     credits remain in the balance. */
+  check("fallback grants no plan credits", fallback.body.credits?.allowance === 0, fallback.body.credits?.allowance);
   check("usage history preserved", fallback.body.credits?.used === active.body.credits?.used, `${fallback.body.credits?.used}`);
   const blockedAfterExpiry = await customer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Agent four" }) });
   check("custom allowances no longer apply after expiry", blockedAfterExpiry.status === 403, `HTTP ${blockedAfterExpiry.status}`);
@@ -145,7 +156,7 @@ try {
   const adminList = await admin("/api/admin/users?q=" + encodeURIComponent(customerEmail));
   const customerId = adminList.body.users?.[0]?.id;
   if (!customerId) throw new Error("customer id not found");
-  await admin(`/api/admin/subscriptions/${customerId}`, { method: "PATCH", body: JSON.stringify({ status: "active" }) });
+  await admin(`/api/admin/subscriptions/${customerId}`, { method: "PATCH", body: JSON.stringify({ status: "active", agreementId: offerId }) });
   const restored = await customer("/api/usage");
   check("reactivation restores custom entitlements", restored.body.plan?.custom === true && restored.body.credits?.allowance === 40000, JSON.stringify(restored.body.plan));
 } catch (error) {

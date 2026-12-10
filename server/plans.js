@@ -764,9 +764,17 @@ export async function currentPlan(userId) {
       storedPlan.custom_request_id &&
       (await subscriptionIsPaid(subscription))
   );
-  const plan = storedPlan?.custom && storedPlan.custom_request_id && !customActive
-    ? fallback
-    : storedPlan || fallback;
+  /* A lapsed standard plan is not the plan in force any more. The report and
+     the usage screen show the unpaid Starter state, while `storedPlan` keeps
+     the old row for history. Nothing from Starter is granted: access is still
+     refused by subscriptionIsPaid() and accountHasPaidAccess(). */
+  const paidNow = await subscriptionIsPaid(subscription);
+  const plan =
+    storedPlan?.custom && storedPlan.custom_request_id && !customActive
+      ? fallback
+      : paidNow || customActive
+        ? storedPlan || fallback
+        : fallback;
   return { subscription, plan, storedPlan, customActive };
 }
 

@@ -1,6 +1,7 @@
 import { one, query } from "./db.js";
 import { customOfferTerms, provisionOneOffEngagementPlan } from "./payments.js";
 import { recordCreditTransaction } from "./plans.js";
+import { runPlanNotices } from "./plan-notices.js";
 
 /* The term end an agreement is judged by. It is the agreed end of a recurring
    custom plan and of a one-off engagement. A recurring agreement does not
@@ -42,6 +43,7 @@ export async function expireLapsedSubscriptions() {
     const lapsed = await query(
       `update subscriptions
           set status = 'expired',
+              ai_enabled = false,
               cancel_at_period_end = false,
               updated_at = now()
         where status not in ('expired', 'unpaid', 'pending')
@@ -709,7 +711,10 @@ export async function runPlanExpirySweeps() {
   const aligned = await syncCarrierPeriods();
   const standard = await expireLapsedSubscriptions();
   const lapsedCustom = await expireLapsedCustomSubscriptions();
-  return { custom, oneOff, declined, carrier: aligned, standard, lapsedCustom };
+  /* Notices run after the state change, so an expiry notice never describes a
+     plan that is still open. Each notice is claimed once and never throws. */
+  const notices = await runPlanNotices();
+  return { custom, oneOff, declined, carrier: aligned, standard, lapsedCustom, notices };
 }
 
 /* Run the sweep every minute while the server is up, so an unused account's

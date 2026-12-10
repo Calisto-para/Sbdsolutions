@@ -304,8 +304,16 @@ async function seed(query, one) {
 
   /* 6. a customer who will submit a custom request and a support ticket. */
   await user("requester", "Requesting Customer");
+  /* Support is a paid service. This fixture needs a live plan so the support
+     ticket and its operator alert can be exercised. */
   await query(
-    `insert into subscriptions (user_id, plan_id, status, ai_enabled) values ($1,'starter','unpaid',false)`,
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1,'starter','active',true, now() + interval '30 days')`,
+    [ids.requester]
+  );
+  await query(
+    `insert into payments (user_id, plan_id, amount, currency, status, method, kind, reference, verified_at)
+     values ($1,'starter',15,'USD','paid','card','plan','SBD-WH-REQUESTER', now())`,
     [ids.requester]
   );
 

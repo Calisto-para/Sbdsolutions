@@ -3,9 +3,13 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { notifyAdministrators } from "../notify.js";
+import { guardWritesOnActiveAccount } from "../access.js";
 
 const router = express.Router();
 router.use(requireOwnerAuth);
+/* An expired account cannot open a ticket or move one forward. Reading the
+   history and the renewal screen still works. */
+router.use(guardWritesOnActiveAccount);
 
 const CATEGORIES = ["general", "billing", "technical", "whatsapp", "chatbot", "account"];
 const PRIORITIES = ["low", "normal", "high", "urgent"];

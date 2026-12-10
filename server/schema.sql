@@ -435,6 +435,16 @@ create unique index if not exists notifications_dedupe_idx on notifications (use
 /* One operator alert per real event, shared by every admin account and by the
    direct email fallback. A webhook replay, a second Verify click or a retried
    request can never announce the same event twice. */
+create table if not exists mail_events (
+  id bigserial primary key,
+  provider text not null default '',
+  status text not null default '',
+  reason text not null default '',
+  detail text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists mail_events_created_idx on mail_events (created_at desc);
+
 create table if not exists notification_events (
   key text primary key,
   created_at timestamptz not null default now()

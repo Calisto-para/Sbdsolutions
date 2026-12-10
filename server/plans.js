@@ -426,17 +426,21 @@ export function costInDollars(usage, prices) {
 
    `least()` clamps at the combined allowance: a customer can reach exactly
    their limit, never exceed it, and can never go negative. */
-/* Take consumed extra credits from the one-off grant that owns them, oldest
+/* Take consumed extra credits from the agreement grant that owns them, oldest
    grant first. `credits_remaining` is each offer's own figure, so an expiry
    withdraws only what is still left of THAT offer. Purchased packs have no
-   grant row and are never reduced by this function. */
+   grant row and are never reduced by this function.
+
+   Recurring custom agreements are included too. They previously kept their
+   full `credits_remaining` after spending, so ending one withdrew credits the
+   customer had already used, which could take purchased credits. */
 async function consumeOfferGrants(userId, amount) {
   let left = Math.max(0, Number(amount) || 0);
   if (left <= 0) return;
   const grants = await query(
     `select o.id, o.credits_remaining
        from custom_offers o join custom_requests r on r.id = o.request_id
-      where r.user_id = $1 and o.billing_period = 'one-off'
+      where r.user_id = $1
         and o.status = 'paid' and o.ended_at is null
         and o.credits_remaining is not null and o.credits_remaining > 0
       order by coalesce(o.activated_at, o.responded_at, o.created_at) asc`,

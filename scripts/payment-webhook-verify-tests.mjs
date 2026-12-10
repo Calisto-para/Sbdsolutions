@@ -461,6 +461,12 @@ try {
         (message.to || []).some((entry) => entry.email === process.env.ADMIN_EMAIL)
     );
     check("the operator received exactly one payment email", mail.length === 1, `${mail.length}`);
+    const mailHealth = await (await fetch(`${BASE}/api/health`)).json();
+    check(
+      "health records the successful admin email",
+      Boolean(mailHealth.mailStatus?.lastSuccessAt) && mailHealth.mailStatus.lastSuccessProvider === "brevo",
+      JSON.stringify(mailHealth.mailStatus)
+    );
     const feed = (await admin("/api/admin/notifications")).body.notifications || [];
     check(
       "the admin notification page lists the payment once",
@@ -624,6 +630,15 @@ try {
   }
 
   await stopServer();
+
+  /* A restart must not erase the proof that mail works. */
+  await startServer();
+  const restarted = await (await fetch(`${BASE}/api/health`)).json();
+  check(
+    "health keeps the last mail success after a restart",
+    Boolean(restarted.mailStatus?.lastSuccessAt) && restarted.mailStatus.lastSuccessProvider === "brevo",
+    JSON.stringify(restarted.mailStatus)
+  );
   await stopServer();
   await new Promise((resolve) => fake.close(resolve));
 

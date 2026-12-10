@@ -32,6 +32,7 @@ import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
 import { runPlanExpirySweeps, startPlanExpirySweeper } from "./plan-expiry.js";
+import { loadMailStatus } from "./mail.js";
 import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
@@ -574,6 +575,7 @@ async function connectDatabase(attempt = 1) {
        moment with no page load. Agreements are closed before the row sweep so
        their seats and grants are withdrawn in the same pass. */
     await runPlanExpirySweeps();
+    await loadMailStatus();
 
     dbState.ready = true;
     dbState.error = null;

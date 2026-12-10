@@ -1790,6 +1790,37 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
   }
 });
 
+/* Re-sync ONE account against its real payments and agreement dates. Dry run
+   by default: it reports the changes first, and only `dryRun: false` applies
+   them. Never touches a verified payment, an operator's stated activation, an
+   administrator account or a credit balance. */
+router.post("/subscriptions/:userId/resync", async (req, res, next) => {
+  try {
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(req.params);
+    const body = z
+      .object({ dryRun: z.boolean().optional().default(true) })
+      .parse(req.body || {});
+    const { resyncAccountPlans } = await import("../plan-repair.js");
+    const result = await resyncAccountPlans({ userId, dryRun: body.dryRun });
+    if (!result.ok) return res.status(404).json({ error: result.message, code: result.code });
+    if (!body.dryRun) {
+      await logAudit({
+        actorId: req.user.id,
+        action: "account.resync",
+        target: userId,
+        meta: { actions: result.actions },
+      });
+    }
+    const access = await subscriptionEntitlement(userId, "website_ai");
+    res.json({ ...result, aiAccess: access.ok === true, accessReason: access.ok === true ? "" : access.code });
+  } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "Check the request." });
+    }
+    next(error);
+  }
+});
+
 router.post("/subscriptions/:userId/cancel", async (req, res, next) => {
   try {
     const { userId } = z.object({ userId: z.string().uuid() }).parse(req.params);

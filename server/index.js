@@ -177,8 +177,9 @@ app.get("/api/health", (req, res) => {
       expirySweep: planExpiryStarted,
       /* Bumped when the expiry rules change, so a deploy can be confirmed
          from outside without reading the database. */
-      engine: "due-time-v4",
+      engine: "due-time-v5",
       customAgreementExpiry: true,
+      legacyPlanRepair: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */
@@ -548,9 +549,15 @@ async function connectDatabase(attempt = 1) {
       repairPaidInvoiceEntitlements,
       repairUnpaidStarterAccess,
       repairMissingCustomPlanSubscriptions,
+      repairLegacyPlanAccess,
     } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
     await repairMissingCustomPlanSubscriptions();
+    /* Accounts the old code left wrong: an agreement past its agreed end is
+       ended with its services, and a standard plan labelled paid without a
+       verified payment returns to unpaid. Safe to run on every boot; every
+       row it changes is logged first. */
+    await repairLegacyPlanAccess();
 
     /* Every agreement and account whose paid period has already ended is
        closed before it can be read as active again. This also corrects

@@ -1,5 +1,205 @@
 import { query, one } from "./db.js";
 
+/* A verified, unrefunded plan payment is the only thing that proves a standard
+   plan was bought. Credit-pack payments do not count as a plan payment. */
+const VERIFIED_PLAN_PAYMENT_SQL = `exists (
+  select 1 from payments p
+   where p.user_id = s.user_id
+     and p.status = 'paid'
+     and coalesce(p.kind, 'plan') <> 'credits'
+)`;
+
+/* An operator who activates an account without a payment must state a reason,
+   and that reason is written to the audit log. Such a grant is an explicit
+   decision and is never cleared by a repair. */
+const OPERATOR_GRANT_SQL = `exists (
+  select 1 from audit_log a
+   where a.action = 'subscription.update'
+     and a.target = s.user_id::text
+     and coalesce(a.meta->>'reason', '') <> ''
+     and a.meta->>'status' = 'active'
+)`;
+
+/* Rows that carry a paid standard plan without any proof of payment. These are
+   the rows the old table default created (`status = 'active'` and a period
+   ending 30 days ahead on any INSERT). Custom plans and one-off carriers are
+   excluded: their entitlement comes from the agreement and is judged by its
+   term, not by a payment row. */
+async function freeAccessRows(userId = null) {
+  return query(
+    `select s.user_id, u.email, u.full_name, u.role, s.plan_id, p.name as plan_name,
+            s.status, s.current_period_end, s.ai_enabled,
+            coalesce(s.bonus_credits, 0) as bonus_credits
+       from subscriptions s
+       join users u on u.id = s.user_id
+       join plans p on p.id = s.plan_id
+      where s.status in ('active', 'canceled')
+        and u.role <> 'admin'
+        and coalesce(p.custom, false) = false
+        and coalesce(p.one_off_carrier, false) = false
+        and not ${VERIFIED_PLAN_PAYMENT_SQL}
+        and not ${OPERATOR_GRANT_SQL}
+        ${userId ? "and s.user_id = $1" : ""}
+      order by s.updated_at asc`,
+    userId ? [userId] : []
+  );
+}
+
+/* Clear the paid state, keep every balance. Used credits, purchased credits,
+   assistants, conversations and payments are left exactly as they are. */
+async function clearFreeAccess(rows) {
+  if (rows.length === 0) return 0;
+  await query(
+    `update subscriptions s
+        set status = 'unpaid',
+            ai_enabled = false,
+            cancel_at_period_end = false,
+            current_period_end = least(coalesce(s.current_period_end, now()), now()),
+            updated_at = now()
+      where s.user_id = any($1::uuid[])`,
+    [rows.map((row) => row.user_id)]
+  );
+  return rows.length;
+}
+
+/* Repair the plan state of accounts the old code left wrong.
+
+   Runs at every boot and is safe to run again at any time:
+
+   1. every agreement whose agreed end date has passed is ended, and its seats,
+      AI and unspent grant are withdrawn in the same operation (this is the
+      same sweep the minute timer uses);
+   2. every standard plan row that is labelled paid but has no verified plan
+      payment and no operator activation reason is returned to unpaid.
+
+   It never touches an account with a verified payment, never touches an
+   operator's explicit activation, never touches an administrator account and
+   never changes a credit balance. Every row it will change is logged first,
+   with the account id, the plan and the reason. */
+export async function repairLegacyPlanAccess() {
+  try {
+    const { runPlanExpirySweeps } = await import("./plan-expiry.js");
+    const sweeps = await runPlanExpirySweeps();
+
+    const rows = await freeAccessRows();
+    for (const row of rows) {
+      console.log(
+        `[repair] will clear paid access for ${row.user_id} (${row.email}): plan ${row.plan_id} "${row.plan_name}", status ${row.status}, no verified plan payment and no operator reason. Purchased credits (${Number(row.bonus_credits).toLocaleString("en-GB")}) are kept.`
+      );
+    }
+    const cleared = await clearFreeAccess(rows);
+    if (cleared > 0) {
+      console.log(
+        `[repair] cleared ${cleared} unpaid plan row(s) created without a payment; balances were not changed`
+      );
+    }
+    return { ...sweeps, cleared };
+  } catch (error) {
+    console.error(`[repair] legacy plan repair failed: ${error.message}`);
+    return { cleared: 0, error: error.message };
+  }
+}
+
+/* Re-sync ONE account against its real payments and agreement dates.
+
+   Safe by default: with dryRun true it changes nothing and returns the list of
+   actions it would take. It is used by the admin Expiry Data action and by
+   `scripts/resync-account-plans.mjs`, so the owner can fix one account without
+   waiting for a boot. */
+export async function resyncAccountPlans({ userId = "", email = "", dryRun = true } = {}) {
+  const user = userId
+    ? await one("select id, email, full_name, role from users where id = $1", [userId])
+    : await one("select id, email, full_name, role from users where lower(email) = lower($1)", [email]);
+  if (!user) return { ok: false, code: "NOT_FOUND", message: "No account has that id or email." };
+
+  const actions = [];
+  const offers = await query(
+    `select o.id, o.name, o.billing_period,
+            coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') as ends_at,
+            o.ended_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.status = 'paid' and o.ended_at is null
+        and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') <= now()
+      order by ends_at asc`,
+    [user.id]
+  );
+  for (const offer of offers) {
+    actions.push({
+      action: "end-agreement",
+      offerId: offer.id,
+      detail: `Agreement "${offer.name}" (${offer.billing_period}) ended on its agreed date ${new Date(offer.ends_at).toISOString()}; its seats and unspent grant are withdrawn.`,
+    });
+  }
+
+  const free = user.role === "admin" ? [] : await freeAccessRows(user.id);
+  for (const row of free) {
+    actions.push({
+      action: "clear-unpaid-plan",
+      planId: row.plan_id,
+      detail: `Plan ${row.plan_id} "${row.plan_name}" is ${row.status} but has no verified payment and no operator reason; it becomes unpaid. Purchased credits (${Number(row.bonus_credits).toLocaleString("en-GB")}) are kept.`,
+    });
+  }
+
+  const sub = await one(
+    `select s.*, p.name as plan_name, coalesce(p.custom,false) as custom_plan,
+            coalesce(p.one_off_carrier,false) as one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [user.id]
+  );
+  if (
+    sub &&
+    ["active", "canceled"].includes(sub.status) &&
+    sub.current_period_end &&
+    new Date(sub.current_period_end) <= new Date() &&
+    !sub.custom_plan &&
+    !sub.one_off_carrier
+  ) {
+    actions.push({
+      action: "expire-period",
+      planId: sub.plan_id,
+      detail: `Plan ${sub.plan_id} "${sub.plan_name}" passed its due time ${new Date(sub.current_period_end).toISOString()}; the row is marked expired. The plan id is kept for renewal.`,
+    });
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      user: { userId: user.id, email: user.email, name: user.full_name },
+      actions,
+      message: actions.length === 0 ? "Nothing to change. This account matches its payments and agreements." : `${actions.length} change(s) would be made. Run again with dryRun false to apply them.`,
+    };
+  }
+
+  for (const action of actions.filter((item) => item.action === "end-agreement")) {
+    const { endAgreement } = await import("./plan-expiry.js");
+    await endAgreement(user.id, action.offerId);
+  }
+  if (free.length > 0) await clearFreeAccess(free);
+  if (actions.some((item) => item.action === "expire-period")) {
+    await query(
+      `update subscriptions
+          set status = 'expired', ai_enabled = false, cancel_at_period_end = false, updated_at = now()
+        where user_id = $1 and status in ('active', 'canceled')
+          and current_period_end is not null and current_period_end <= now()`,
+      [user.id]
+    );
+  }
+  /* Lapsed custom rows and any agreement promoted by the steps above are
+     settled by the same sweep the timer uses. */
+  const { runPlanExpirySweeps } = await import("./plan-expiry.js");
+  await runPlanExpirySweeps();
+
+  return {
+    ok: true,
+    dryRun: false,
+    user: { userId: user.id, email: user.email, name: user.full_name },
+    actions,
+    message: actions.length === 0 ? "Nothing to change. This account matches its payments and agreements." : `${actions.length} change(s) applied.`,
+  };
+}
+
 /* One-time correction for accounts that were automatically placed on a Starter
  * plan (or given agent seats) without a verified plan payment.
  *

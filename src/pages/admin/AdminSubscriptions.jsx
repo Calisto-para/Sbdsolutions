@@ -110,6 +110,7 @@ function ExpiryModal({ row, onClose, onChanged }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyOffer, setBusyOffer] = useState("");
+  const [resync, setResync] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -140,6 +141,31 @@ function ExpiryModal({ row, onClose, onChanged }) {
       const payload = await api(`/admin/subscriptions/${row.userId}/expiry`);
       setData(payload);
       onChanged?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyOffer("");
+    }
+  };
+
+  /* Re-sync this one account against its real payments and agreement dates.
+     The first call changes nothing; the second applies exactly what was
+     listed, so an operator sees the changes before they happen. */
+  const runResync = async (dryRun) => {
+    setBusyOffer("resync");
+    setError("");
+    setNotice("");
+    try {
+      const result = await api(`/admin/subscriptions/${row.userId}/resync`, {
+        method: "POST",
+        body: { dryRun },
+      });
+      setResync(result);
+      if (!dryRun) {
+        setNotice(result.message || "Account re-synced.");
+        setData(await api(`/admin/subscriptions/${row.userId}/expiry`));
+        onChanged?.();
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -272,6 +298,40 @@ function ExpiryModal({ row, onClose, onChanged }) {
                   </table>
                 </div>
               )}
+
+              <h4>Check this account against its payments</h4>
+              <p className="ticket-meta">
+                Lists what would change, without changing it. Verified payments, an operator&apos;s stated
+                activation reason and every credit balance are never touched.
+              </p>
+              <button
+                type="button"
+                className="btn btn--outline btn--sm"
+                disabled={busyOffer === "resync"}
+                onClick={() => runResync(true)}
+              >
+                {busyOffer === "resync" && resync?.dryRun !== false ? "Checking…" : "Check this account"}
+              </button>
+              {resync ? (
+                <div className="ticket-meta" style={{ marginTop: 10 }}>
+                  <p><strong>{resync.message}</strong></p>
+                  {(resync.actions || []).length ? (
+                    <ul>
+                      {resync.actions.map((item, index) => <li key={index}>{item.detail}</li>) }
+                    </ul>
+                  ) : null}
+                  {resync.dryRun && (resync.actions || []).length ? (
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      disabled={busyOffer === "resync"}
+                      onClick={() => runResync(false)}
+                    >
+                      {busyOffer === "resync" ? "Applying…" : `Apply these ${resync.actions.length} change(s)`}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>

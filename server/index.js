@@ -31,10 +31,7 @@ import staffRoutes from "./routes/staff.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
-import {
-  expireLapsedSubscriptions,
-  startPlanExpirySweeper,
-} from "./plan-expiry.js";
+import { runPlanExpirySweeps, startPlanExpirySweeper } from "./plan-expiry.js";
 import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
@@ -552,11 +549,13 @@ async function connectDatabase(attempt = 1) {
     await repairUnpaidStarterAccess();
     await repairMissingCustomPlanSubscriptions();
 
-    /* Every account whose paid period has already ended is marked expired
-       before it can be read as active again. This also corrects existing rows
-       left `active` by the old behaviour, and repeats every minute while the
-       server runs, so a period end is applied the moment it passes. */
-    await expireLapsedSubscriptions();
+    /* Every agreement and account whose paid period has already ended is
+       closed before it can be read as active again. This also corrects
+       existing rows left `active` by the old behaviour, and repeats every
+       minute while the server runs, so an agreed end date is applied at that
+       moment with no page load. Agreements are closed before the row sweep so
+       their seats and grants are withdrawn in the same pass. */
+    await runPlanExpirySweeps();
 
     dbState.ready = true;
     dbState.error = null;

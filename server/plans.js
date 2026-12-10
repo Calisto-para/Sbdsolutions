@@ -579,22 +579,22 @@ export async function suspendForTokenExhaustion(userId, planName) {
    pending invoice and an expired period are all unpaid: they must never lend
    agent seats, staff seats or AI access.
 
-   A custom plan is the exception: its entitlement is the agreement itself,
-   so its subscription period end is not a due time for it. A custom plan
-   stays active until an administrator manually expires it. */
+   This applies to every plan, including a custom agreement. The subscription's
+   due time is stamped from the agreement's agreed term, so a custom plan ends
+   at the same moment a standard plan does. The old exemption that kept a
+   custom plan alive after its term was the reason a lapsed agreement still
+   served AI and seats. */
 export async function subscriptionIsPaid(subscription) {
   if (!subscription) return false;
   const paidStatus =
     subscription.status === "active" || subscription.status === "canceled";
   if (!paidStatus) return false;
-  if (subscription.current_period_end) {
-    if (new Date(subscription.current_period_end) > new Date()) return true;
-  }
-  return subscriptionPlanIsCustom(subscription);
+  if (!subscription.current_period_end) return false;
+  return new Date(subscription.current_period_end) > new Date();
 }
 
-/* Whether the subscription row sits on a custom plan. Term dates on a custom
-   plan are metadata only and never end its entitlements. */
+/* Whether the subscription row sits on a custom plan. Used to tell the two
+   data paths apart; it never bypasses the paid-period check. */
 export async function subscriptionPlanIsCustom(subscription) {
   if (!subscription?.plan_id) return false;
   /* A plan row created by the custom-offer flow before the `custom` flag
@@ -622,23 +622,16 @@ export async function currentPlan(userId) {
     row || (await one("select * from subscriptions where user_id = $1", [userId]));
   /* Expiry is applied the moment the period passes: the first read after
      `current_period_end` stores the expired state, instead of waiting for the
-     hourly sweep. Every plan-aware route goes through this function.
-     Custom plans are not judged by their agreement dates: they stay
-     active until an administrator manually expires them. */
+     minute sweep. Every plan-aware route goes through this function. A custom
+     agreement is judged by the same due time, so a lapsed agreement cannot
+     keep its allowances because nobody opened a page. */
   const periodEnded =
     Boolean(subscription?.current_period_end) &&
     new Date(subscription.current_period_end) <= new Date();
-  /* A custom plan is not judged by its period end: it stays active until an
-     administrator manually expires it, so the lazy row collapse does not
-     apply to it. */
-  const planIsCustom = subscription
-    ? await subscriptionPlanIsCustom(subscription)
-    : false;
   if (
     subscription &&
     (subscription.status === "active" || subscription.status === "canceled") &&
-    periodEnded &&
-    !planIsCustom
+    periodEnded
   ) {
     /* The stored period collapses to the subscription period end. */
     let endMs = null;

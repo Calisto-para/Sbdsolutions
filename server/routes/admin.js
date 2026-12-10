@@ -374,8 +374,8 @@ router.patch("/users/:id", async (req, res, next) => {
 
     if (body.agentAllowance !== undefined) {
       await query(
-        `insert into subscriptions (user_id, plan_id, agent_allowance)
-         values ($1, 'starter', $2)
+        `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end, agent_allowance)
+         values ($1, 'starter', 'unpaid', false, now(), $2)
          on conflict (user_id) do update
             set agent_allowance = $2, updated_at = now()`,
         [id, body.agentAllowance]
@@ -384,8 +384,8 @@ router.patch("/users/:id", async (req, res, next) => {
 
     if (body.staffAllowance !== undefined) {
       await query(
-        `insert into subscriptions (user_id, plan_id, staff_allowance)
-         values ($1, 'starter', $2)
+        `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end, staff_allowance)
+         values ($1, 'starter', 'unpaid', false, now(), $2)
          on conflict (user_id) do update
             set staff_allowance = $2, updated_at = now()`,
         [id, body.staffAllowance]
@@ -1507,9 +1507,8 @@ router.get("/subscriptions", async (req, res, next) => {
                 where pay.user_id = s.user_id and pay.status = 'paid'
                   and pay.kind <> 'credits') as last_verified_payment_at,
               /* A custom plan is listed with the agreement behind it: its own
-                 name, term end and grant state. Before this, the operator saw
-                 only the plan label and a due time that could be later than
-                 the agreement, so an ended custom plan looked active. */
+                 name, term end and grant state, so an ended agreement can
+                 never look active next to a later subscription due time. */
               co.id as offer_id, co.name as offer_name, co.billing_period as offer_billing_period,
               co.term_days as offer_term_days, co.activated_at as offer_activated_at,
               co.term_ends_at as offer_term_ends_at, co.ended_at as offer_ended_at,
@@ -1517,15 +1516,13 @@ router.get("/subscriptions", async (req, res, next) => {
               co.granted_credits_expired_at as offer_credits_expired_at,
               co.granted_credits_expired_amount as offer_credits_expired_amount,
               co.ends_at as offer_ends_at,
-              /* The due time is agreement metadata only; no automatic
-                 expiry reads it. */
+              /* The due time the account is judged by: the agreement's own term
+                 for a custom plan, the billing period otherwise. */
               case when coalesce(p.custom, false) and co.ends_at is not null
                    then co.ends_at else s.current_period_end end as due_time,
-              /* The status is the stored status. Standard paid plans still
-                 show Expired the moment their paid period passes; custom
-                 plans stay active until an administrator expires them. */
-              case when coalesce(p.custom, false) = false
-                     and s.status in ('active', 'canceled')
+              /* The status the account really has: any plan whose due time has
+                 passed is expired, custom agreements included. */
+              case when s.status in ('active', 'canceled')
                      and (s.current_period_end is not null and s.current_period_end <= now())
                    then 'expired'
                    else s.status end as effective_status
@@ -1541,8 +1538,7 @@ router.get("/subscriptions", async (req, res, next) => {
              from custom_offers o
             where o.id = s.custom_offer_id
          ) co on true
-        where ($1 = '' or (case when coalesce(p.custom, false) = false
-                                  and s.status in ('active', 'canceled')
+        where ($1 = '' or (case when s.status in ('active', 'canceled')
                                   and (s.current_period_end is not null and s.current_period_end <= now())
                                 then 'expired'
                                 else s.status end) = $1)
@@ -1592,8 +1588,13 @@ router.get("/subscriptions", async (req, res, next) => {
                 row.offer_credits_expired_amount == null
                   ? null
                   : Number(row.offer_credits_expired_amount),
-              /* An agreement is live unless an operator closed it. */
-              live: row.offer_ended_at == null,
+              /* Live only while its own term still has time and no operator
+                 closed it. An agreed end date ends the agreement. */
+              live: Boolean(
+                row.offer_ended_at == null &&
+                  row.offer_ends_at &&
+                  new Date(row.offer_ends_at) > new Date()
+              ),
             }
           : null,
         startedAt: row.started_at,
@@ -1688,17 +1689,19 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
     const offerViews = offers.map((offer) => {
       const endsAt = offer.computed_end ? new Date(offer.computed_end) : null;
       /* Live is judged on THIS agreement only: it must be paid, activated, not
-         closed by an operator, and — for a one-off — still inside its term and
-         not already have its grant withdrawn. A recurring custom agreement
-         never ends on its term date. */
-      const recurring = offer.billing_period !== "one-off";
+         closed by an operator, and still inside its own agreed term. A one-off
+         grant must also not have been withdrawn yet. The term check applies to
+         recurring and one-off agreements alike: an agreed end date ends both. */
+      const oneOff = offer.billing_period === "one-off";
       const activated = Boolean(offer.activated_at);
       const grantClosed = offer.granted_credits_expired_at != null;
       const live = Boolean(
         offer.status === "paid" &&
           offer.ended_at == null &&
           activated &&
-          (recurring || (!grantClosed && endsAt && endsAt.getTime() > now.getTime()))
+          endsAt &&
+          endsAt.getTime() > now.getTime() &&
+          (!oneOff || !grantClosed)
       );
       let grantState;
       if (!offer.granted_credits_expired_at) {

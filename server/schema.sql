@@ -172,18 +172,26 @@ on conflict (id) do update
       token_price_hidden = excluded.token_price_hidden,
       underlying_cost = excluded.underlying_cost;
 
+/* A subscription row is unpaid and closed when it is created. Only a verified
+   payment (or an operator's explicit activation) may open a paid period. The
+   old defaults were status 'active' and a period ending 30 days ahead, so any
+   INSERT that named only a plan id handed out a free month of paid access. */
 create table if not exists subscriptions (
   user_id uuid primary key references users(id) on delete cascade,
   plan_id text not null references plans(id) default 'starter',
-  status text not null default 'active',
+  status text not null default 'unpaid',
   cancel_at_period_end boolean not null default false,
   started_at timestamptz not null default now(),
-  current_period_end timestamptz not null default now() + interval '30 days',
+  current_period_end timestamptz not null default now(),
   tokens_used integer not null default 0,
   credits_used numeric not null default 0,
   spending_used numeric not null default 0,
   updated_at timestamptz not null default now()
 );
+/* Existing rows keep their values; only the defaults change, so no real paid
+   period or balance is touched. */
+alter table subscriptions alter column status set default 'unpaid';
+alter table subscriptions alter column current_period_end set default now();
 alter table subscriptions add column if not exists tokens_used integer not null default 0;
 alter table subscriptions add column if not exists credits_used numeric not null default 0;
 alter table subscriptions add column if not exists spending_used numeric not null default 0;
@@ -810,13 +818,19 @@ alter table subscriptions add column if not exists staff_allowance integer;
    treated as having AI enabled. */
 alter table subscriptions add column if not exists ai_enabled boolean not null default false;
 
-/* Backfill: existing paid/active subscriptions keep Website AI enabled. Newly
-   registered (unpaid) accounts stay disabled until their first verified payment. */
-update subscriptions
+/* Backfill: an existing paid/active subscription keeps Website AI enabled, but
+   only when a verified plan payment backs it. A row that is merely labelled
+   active stays switched off, so the backfill can never hand out free AI. */
+update subscriptions s
    set ai_enabled = true
- where ai_enabled = false
-   and status in ('active', 'canceled', 'paid')
-   and (current_period_end is null or current_period_end > now());
+ where s.ai_enabled = false
+   and s.status in ('active', 'canceled', 'paid')
+   and (s.current_period_end is null or s.current_period_end > now())
+   and exists (
+     select 1 from payments p
+      where p.user_id = s.user_id and p.status = 'paid'
+        and coalesce(p.kind, 'plan') <> 'credits'
+   );
 
 /* One row per invited or active support representative. A staff member is a
    real user account (individual credentials), linked to exactly one business.

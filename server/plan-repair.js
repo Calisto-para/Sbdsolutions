@@ -221,6 +221,13 @@ export async function repairMissingCustomPlanSubscriptions() {
          left join plans sp on sp.id = s.plan_id
         where o.billing_period <> 'one-off'
           and o.ended_at is null
+          /* An agreement whose agreed term has passed is over. This pass runs
+             on every boot, so without this check a restart would put an
+             expired agreement back in force with a fresh 30-day period. */
+          and coalesce(
+                o.term_ends_at,
+                coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days'
+              ) > now()
           and (
             o.status = 'paid'
             or (o.zero_cost and o.status in ('accepted', 'paid'))

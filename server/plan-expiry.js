@@ -2,9 +2,10 @@ import { one, query } from "./db.js";
 import { customOfferTerms, provisionOneOffEngagementPlan } from "./payments.js";
 import { recordCreditTransaction } from "./plans.js";
 
-/* The term end an agreement is judged by. It is metadata for a recurring
-   custom plan (administrators end those), and the hard end of a one-off
-   engagement. */
+/* The term end an agreement is judged by. It is the agreed end of a recurring
+   custom plan and of a one-off engagement. A recurring agreement does not
+   renew by itself: when this moment passes the agreement ends and its plan
+   stops, unless a verified payment opens a new term. */
 const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
 
 /* The plan id a recurring custom offer provisions. Kept in step with
@@ -13,7 +14,7 @@ export const planIdForOffer = (offerId) => `custom-${String(offerId).replace(/-/
 
 /* Plan periods really end.
  *
- * Every paid plan has a fixed `current_period_end`. Until now a lapsed row kept
+ * Every paid plan has a fixed `current_period_end`. A lapsed row used to keep
  * `status = 'active'` forever: the account looked valid on the operator lists,
  * the usage screen still reported the plan's agents and monthly credits, and
  * buying the same plan again was refused as "you are already on this plan".
@@ -26,8 +27,9 @@ export const planIdForOffer = (offerId) => `custom-${String(offerId).replace(/-/
  * and subscriptionEntitlement(); this makes the stored status tell the same
  * truth so every screen and report agrees.
  *
- * A custom plan is exempt: its agreement is the entitlement and it stays
- * active until an administrator manually expires it.
+ * A custom plan is not exempt. Its agreed term is stamped on the offer and on
+ * `current_period_end`, and `expireEndedCustomAgreements()` closes the offer
+ * itself, with its seats and grants, at that moment.
  */
 
 export async function expireLapsedSubscriptions() {
@@ -183,6 +185,7 @@ export async function promoteRemainingAgreement(userId) {
        from custom_offers o join custom_requests r on r.id = o.request_id
       where r.user_id = $1 and o.status = 'paid' and o.ended_at is null
         and o.billing_period <> 'one-off'
+        and ${OFFER_END_SQL} > now()
       order by coalesce(o.activated_at, o.responded_at, o.created_at) desc
       limit 1`,
     [userId]
@@ -323,7 +326,27 @@ export async function reactivateAgreement(userId, offerId) {
   if (!offer.ended_at) {
     return { ok: true, alreadyActive: true, offer, restored: 0, plan: null };
   }
-  await query("update custom_offers set ended_at = null, updated_at = now() where id = $1", [offerId]);
+  /* A restored agreement gets a fresh term of its own agreed length. Without
+     this the stored end date is already in the past, so the reactivation would
+     lapse again on the next sweep and the operator's action would appear to do
+     nothing. No credits are granted here; only the term is reopened. */
+  const termDays = Math.max(
+    1,
+    Number(offer.term_days || (offer.billing_period === "annual" ? 365 : 30))
+  );
+  const newEnd = new Date(Date.now() + termDays * 24 * 60 * 60 * 1000);
+  await query(
+    `update custom_offers
+        set ended_at = null,
+            term_days = coalesce(term_days, $3),
+            term_ends_at = $2::timestamptz,
+            activated_at = coalesce(activated_at, now()),
+            updated_at = now()
+      where id = $1`,
+    [offerId, newEnd.toISOString(), termDays]
+  );
+  offer.ends_at = newEnd;
+  offer.term_ends_at = newEnd;
   const subRow = await one("select * from subscriptions where user_id = $1", [userId]);
 
   let restored = 0;
@@ -435,12 +458,75 @@ export async function endSubscriptionNow(userId) {
   }
 }
 
-/* A paid one-off engagement ends at its own term. This is separate from the
-   recurring subscription sweep: a recurring custom plan never ends on a term
-   date, but a one-off engagement is a single paid term. Ending it here closes
+/* A recurring custom agreement ends at its agreed end date and time.
+
+   This is the missing half of the previous change: it closed one-off
+   engagements at their term but deliberately left recurring custom plans to an
+   administrator, so an agreed end date was never enforced. Ending an agreement
+   goes through endAgreement(), which in one operation:
+
+     - marks the offer ended so its seats stop counting;
+     - withdraws the unspent part of its grant (one-off grants);
+     - moves the account to the next agreement that still has time, or to the
+       unpaid Starter state when none remains.
+
+   The pass is idempotent: an offer that is already ended is not selected. */
+export async function expireEndedCustomAgreements() {
+  try {
+    const ended = await query(
+      `select o.id, r.user_id
+         from custom_offers o join custom_requests r on r.id = o.request_id
+        where o.status = 'paid' and o.billing_period <> 'one-off'
+          and o.ended_at is null and ${OFFER_END_SQL} <= now()`
+    );
+    let count = 0;
+    for (const row of ended) {
+      const result = await endAgreement(row.user_id, row.id);
+      if (result.ok) count += 1;
+    }
+    if (count > 0) {
+      console.log(`[plans] ${count} recurring agreement(s) reached their term and ended`);
+    }
+    return count;
+  } catch (error) {
+    console.error(`[plans] recurring agreement term sweep failed: ${error.message}`);
+    return 0;
+  }
+}
+
+/* Safety net for a custom row whose period ended without a matching live offer
+   (a legacy agreement, or an offer already closed): the stored row must not
+   keep reporting access. It never touches a standard plan, never deletes a row
+   and never changes a credit balance. */
+export async function expireLapsedCustomSubscriptions() {
+  try {
+    const rows = await query(
+      `update subscriptions s
+          set status = 'expired',
+              ai_enabled = false,
+              cancel_at_period_end = false,
+              updated_at = now()
+         from plans p
+        where p.id = s.plan_id
+          and (coalesce(p.custom, false) = true or coalesce(p.one_off_carrier, false) = true)
+          and s.status in ('active', 'canceled')
+          and s.current_period_end is not null
+          and s.current_period_end <= now()
+        returning s.user_id`
+    );
+    if (rows.length > 0) {
+      console.log(`[plans] ${rows.length} lapsed custom subscription row(s) closed`);
+    }
+    return rows.length;
+  } catch (error) {
+    console.error(`[plans] custom subscription sweep failed: ${error.message}`);
+    return 0;
+  }
+}
+
+/* A paid one-off engagement ends at its own single paid term. Ending it closes
    only that offer, withdraws only its unspent grant, and promotes whatever
-   agreement still has time.
- */
+   agreement still has time. */
 export async function expireEndedOneOffAgreements() {
   try {
     const ended = await query(
@@ -464,13 +550,28 @@ export async function expireEndedOneOffAgreements() {
   }
 }
 
+/* Every expiry rule in one place, so boot and the timer run the same work in
+   the same order. Agreements are closed first (that is what withdraws their
+   seats and grants and promotes what remains), then any lapsed row is closed. */
+export async function runPlanExpirySweeps() {
+  const custom = await expireEndedCustomAgreements();
+  const oneOff = await expireEndedOneOffAgreements();
+  const standard = await expireLapsedSubscriptions();
+  const lapsedCustom = await expireLapsedCustomSubscriptions();
+  return { custom, oneOff, standard, lapsedCustom };
+}
+
 /* Run the sweep every minute while the server is up, so an unused account's
-   status changes as soon as its period ends. The first pass runs at boot. */
-export function startPlanExpirySweeper(intervalMs = 60 * 1000) {
+   status changes as soon as its period ends, with no page load. The first pass
+   runs at boot. The interval can be shortened for tests. */
+export function startPlanExpirySweeper(
+  intervalMs = Number(process.env.PLAN_EXPIRY_INTERVAL_MS || 60 * 1000)
+) {
   const timer = setInterval(() => {
-    expireLapsedSubscriptions();
-    expireEndedOneOffAgreements();
-  }, intervalMs);
+    runPlanExpirySweeps().catch((error) =>
+      console.error(`[plans] expiry sweep failed: ${error.message}`)
+    );
+  }, Math.max(200, Number(intervalMs) || 60 * 1000));
   timer.unref?.();
   return timer;
 }

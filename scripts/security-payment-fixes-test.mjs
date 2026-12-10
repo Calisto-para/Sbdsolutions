@@ -343,7 +343,11 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 300));
   const repeatCount = emailsTo(customerEmail).filter((mail) => /payment confirmed/i.test(mail.subject || "")).length;
   const afterRepeat = await customer.request("/api/usage");
-  check("repeated verification is refused", repeat.status === 409, `HTTP ${repeat.status}`);
+  check(
+    "repeated verification is idempotent and reports the plan is up to date",
+    repeat.status === 200 && /already verified|up to date/i.test(repeat.body?.message || ""),
+    `HTTP ${repeat.status} ${repeat.body?.message || ""}`
+  );
   check("repeated verification sends no second confirmation", repeatCount === 1, `${repeatCount} message(s)`);
   check(
     "repeated verification does not change the credit balance",

@@ -483,6 +483,117 @@ router.get("/payments", async (req, res, next) => {
   }
 });
 
+/* What verifying THIS invoice will do, before the operator presses Verify.
+
+   The same activation runs automatically from a signed webhook. This view
+   shows the target account, the plan or agreement, the money, the term and
+   the credits, so the operator confirms the right record and cannot activate
+   the wrong customer. Read-only. */
+router.get("/payments/:id/preview", async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().uuid("That payment reference is not valid.") }).parse(req.params);
+    const payment = await one("select * from payments where id = $1", [id]);
+    if (!payment) return res.status(404).json({ error: "Payment not found." });
+    const user = await one("select id, full_name, email, business_name from users where id = $1", [payment.user_id]);
+    const plan = await one("select * from plans where id = $1", [payment.plan_id]);
+    const offer = await one("select * from custom_offers where payment_id = $1", [id]);
+    const sub = await one("select * from subscriptions where user_id = $1", [payment.user_id]);
+    const liveAgreements = await query(
+      `select o.name, o.billing_period,
+              coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') as ends_at
+         from custom_offers o join custom_requests r on r.id = o.request_id
+        where r.user_id = $1 and o.status = 'paid' and o.ended_at is null
+          and coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') > now()`,
+      [payment.user_id]
+    );
+
+    const kind = payment.kind || "plan";
+    const termDays =
+      kind === "custom" && offer
+        ? Math.max(1, Number(offer.term_days || (offer.billing_period === "annual" ? 365 : 30)))
+        : kind === "credits"
+          ? 0
+          : 30;
+    const termStart = new Date();
+    const termEnd = termDays
+      ? new Date(termStart.getTime() + termDays * 24 * 60 * 60 * 1000)
+      : null;
+    const creditsToGrant =
+      kind === "credits"
+        ? Number(payment.credit_amount || 0)
+        : kind === "custom" && offer
+          ? Math.max(0, Number(offer.credits || 0))
+          : 0;
+
+    res.json({
+      paymentId: payment.id,
+      reference: payment.reference || null,
+      status: payment.status,
+      alreadyPaid: payment.status === "paid",
+      entitlementsApplied:
+        payment.status === "paid"
+          ? !(await paymentEntitlementMissing(payment).catch(() => false))
+          : null,
+      account: user
+        ? { userId: user.id, name: user.full_name, email: user.email, businessName: user.business_name }
+        : { userId: payment.user_id, name: "", email: "", businessName: "" },
+      action:
+        kind === "credits"
+          ? "Add purchased credits"
+          : kind === "upgrade"
+            ? "Apply the plan upgrade"
+            : kind === "custom"
+              ? "Activate the custom agreement"
+              : "Activate the standard plan",
+      planId: payment.target_plan_id || payment.plan_id,
+      planName: offer?.name || plan?.name || payment.plan_id,
+      agreement: offer
+        ? {
+            id: offer.id,
+            name: offer.name,
+            billingPeriod: offer.billing_period,
+            termDays,
+            assistants: offer.assistant_limit ?? offer.website_limit ?? null,
+            staff: offer.staff_allowance ?? null,
+            features: String(offer.included_features || "")
+              .split(/[,\n]/)
+              .map((line) => line.trim())
+              .filter(Boolean),
+          }
+        : null,
+      amount: Number(payment.amount || 0),
+      currency: payment.currency || "USD",
+      localAmount: payment.local_amount == null ? null : Number(payment.local_amount),
+      paymentCurrency: payment.payment_currency || payment.currency || "USD",
+      term: termDays
+        ? { days: termDays, startsAt: termStart.toISOString(), endsAt: termEnd.toISOString() }
+        : null,
+      creditsToGrant,
+      standardPlanAllowance:
+        kind === "plan" || kind === "upgrade" ? Number(plan?.credit_limit || 0) : 0,
+      currentState: {
+        planId: sub?.plan_id || null,
+        status: sub?.status || null,
+        currentPeriodEnd: sub?.current_period_end || null,
+        liveAgreements: liveAgreements.map((item) => ({
+          name: item.name,
+          billingPeriod: item.billing_period,
+          endsAt: item.ends_at,
+        })),
+        note:
+          (kind === "custom" || kind === "upgrade") && liveAgreements.length
+            ? "This agreement will run beside the existing plan and agreements. Each keeps its own end date."
+            : "",
+      },
+    });
+  } catch (error) {
+    if (error?.name === "ZodError") {
+      return res.status(400).json({ error: error.issues[0]?.message || "That payment reference is not valid." });
+    }
+    next(error);
+  }
+});
+
 router.post("/payments/:id/verify", async (req, res, next) => {
   try {
     /* A bad id must be a clear 400, not a database cast error surfacing as a

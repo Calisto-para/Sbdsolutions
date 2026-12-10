@@ -443,6 +443,96 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
   return { activated: true, payment: activated, message: `Payment received — ${what}.` };
 }
 
+/* Confirm a signed webhook with the provider itself, then activate.
+
+   A valid signature proves the request came from the provider. It does not
+   prove the money is there: the transaction could be failed, reversed or for
+   another amount. The server therefore asks the provider API with its secret
+   key and compares the status, currency and amount to the invoice. Only then
+   does it activate, with the same code path an operator's Verify button uses.
+
+   This is safe to call twice: an already paid invoice returns at once, and the
+   activation itself is idempotent. */
+export async function confirmWebhookPayment(payment, provider) {
+  if (!payment) return { activated: false, payment, message: "No invoice matches this transaction." };
+  if (payment.status === "paid") return { activated: false, payment, message: "Already verified." };
+
+  let verified;
+  try {
+    if (provider === "flutterwave") {
+      verified = await verifyFlutterwave(payment.reference);
+    } else {
+      const data = await verifyPaystack(payment.reference);
+      verified = {
+        status: data.status,
+        /* Paystack verify reports minor units already. */
+        amount: Number(data.amount),
+        currency: String(data.currency || "").toUpperCase(),
+        reference: data.reference || payment.reference,
+        providerReference: data.reference || "",
+        authorizationCode: data.authorization?.authorization_code || "",
+      };
+    }
+  } catch (error) {
+    return {
+      activated: false,
+      payment,
+      message: `The provider could not confirm this payment: ${error.message}`,
+    };
+  }
+
+  if (!providerSaysPaid({ status: verified.status })) {
+    return { activated: false, payment, message: "The provider does not report this payment as paid." };
+  }
+
+  const expectedCurrency = String(payment.payment_currency || payment.currency || "USD").toUpperCase();
+  if (verified.currency && verified.currency !== expectedCurrency) {
+    return {
+      activated: false,
+      payment,
+      message: `The provider charged ${verified.currency} but this invoice is in ${expectedCurrency}. Nothing was activated.`,
+    };
+  }
+  const expectedMinor = toMinorUnits(payment.local_amount ?? payment.amount, expectedCurrency);
+  if (!Number.isFinite(Number(verified.amount)) || Math.abs(Number(verified.amount) - expectedMinor) > 1) {
+    return { activated: false, payment, message: "The provider amount does not match this invoice. Nothing was activated." };
+  }
+
+  if (verified.providerReference) {
+    const used = await one(
+      "select id, reference from payments where provider = $1 and provider_reference = $2 and id <> $3 limit 1",
+      [provider, verified.providerReference, payment.id]
+    );
+    if (used) {
+      return {
+        activated: false,
+        payment,
+        message: `This ${provider} transaction already paid invoice ${used.reference}. Nothing was activated.`,
+      };
+    }
+  }
+  await query(
+    `update payments set provider = $2, provider_reference = $3 where id = $1`,
+    [payment.id, provider, verified.providerReference || ""]
+  ).catch((error) => console.error(`[payments] could not record the provider reference: ${error.message}`));
+  try {
+    await saveRenewalAuthorization(payment.user_id, provider, verified.authorizationCode);
+  } catch (error) {
+    console.error(`[payments] could not save renewal authorisation: ${error.message}`);
+  }
+
+  const activated = await activatePayment(payment, { method: provider });
+  const what =
+    (payment.kind || "plan") === "credits"
+      ? "your extra credits have been added"
+      : (payment.kind || "plan") === "upgrade"
+        ? "your upgrade is active now"
+        : (payment.kind || "plan") === "custom"
+          ? "your custom agreement is active now"
+          : "the plan is active now";
+  return { activated: true, payment: activated, message: `Payment received — ${what}.` };
+}
+
 /* Create the paying account's subscription row if it is missing, without
    disturbing an existing row (one row per user). The verification then updates
    that row to the purchased plan, so a new account is always associated with

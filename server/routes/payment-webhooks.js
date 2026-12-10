@@ -2,8 +2,7 @@ import express from "express";
 import { one } from "../db.js";
 import { env } from "../env.js";
 import {
-  activatePaymentFromWebhook,
-  providerSaysPaid,
+  confirmWebhookPayment,
   verifyPaystackSignature,
   verifyFlutterwaveSignature,
 } from "../payments.js";
@@ -34,13 +33,10 @@ router.post(
   "/paystack",
   express.raw({ type: "application/json" }),
   async (req, res) => {
-    // Respond first so Paystack stops retrying; reconcile in the background.
-    res.sendStatus(200);
-
     const secret = env.payments.paystack.webhookSecret;
     if (!secret) {
       console.error("[webhook] paystack webhook secret is not configured");
-      return;
+      return res.status(503).json({ error: "Webhook signing is not configured." });
     }
     const signature =
       req.get("x-paystack-signature") ||
@@ -50,8 +46,11 @@ router.post(
     const matched = verifyPaystackSignature(req.body, signature, [secret]);
     if (!matched) {
       console.error("[webhook] paystack signature rejected");
-      return;
+      return res.status(401).json({ error: "Bad webhook signature." });
     }
+    /* The signature is good: acknowledge now so the provider stops retrying,
+       then reconcile. A rejected signature never reaches this point. */
+    res.sendStatus(200);
 
     let event;
     try {
@@ -72,7 +71,7 @@ router.post(
     );
     if (!payment) return;
 
-    const result = await activatePaymentFromWebhook(payment, "paystack", event.data);
+    const result = await confirmWebhookPayment(payment, "paystack");
     if (result.activated) {
       console.log(
         `[webhook] paystack activated invoice ${payment.reference} for ${payment.user_id}`
@@ -91,19 +90,19 @@ router.post(
   "/flutterwave",
   express.raw({ type: "application/json" }),
   async (req, res) => {
-    // Respond first so Flutterwave stops retrying; reconcile in the background.
-    res.sendStatus(200);
-
     const secretHash = env.payments.flutterwave.webhookSecret;
     if (!secretHash) {
-      console.error("[webhook] flutterwave webhook secret is not configured");
-      return;
+      console.error("[webhook] flutterwave webhook hash is not configured");
+      return res.status(503).json({ error: "Webhook signing is not configured." });
     }
     const headers = req.headers;
     if (!verifyFlutterwaveSignature(req.body, headers, secretHash)) {
       console.error("[webhook] flutterwave signature rejected");
-      return;
+      return res.status(401).json({ error: "Bad webhook signature." });
     }
+    /* The signature is good: acknowledge now so Flutterwave stops retrying,
+       then reconcile. A bad signature never reaches this point. */
+    res.sendStatus(200);
 
     let event;
     try {
@@ -114,7 +113,6 @@ router.post(
     }
 
     if (event.event !== FLUTTERWAVE_EVENT_PAID) return;
-    if (!providerSaysPaid(event.data)) return;
 
     // Flutterwave sends our tx_ref as the invoice reference.
     const txRef = String(event.data?.tx_ref || "");
@@ -126,7 +124,7 @@ router.post(
     );
     if (!payment) return;
 
-    const result = await activatePaymentFromWebhook(payment, "flutterwave", event.data);
+    const result = await confirmWebhookPayment(payment, "flutterwave");
     if (result.activated) {
       console.log(
         `[webhook] flutterwave activated invoice ${payment.reference} for ${payment.user_id}`

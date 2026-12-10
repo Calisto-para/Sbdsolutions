@@ -161,7 +161,11 @@ export function integrationStatus() {
       key: "flutterwave",
       name: "Flutterwave (payments)",
       connected: has("FLUTTERWAVE_SECRET_KEY") || has("FLW_SECRET_KEY"),
-      webhook: has("FLUTTERWAVE_WEBHOOK_SECRET") || has("FLW_WEBHOOK_SECRET"),
+      webhook:
+        has("FLUTTERWAVE_WEBHOOK_HASH") ||
+        has("FLW_WEBHOOK_HASH") ||
+        has("FLUTTERWAVE_WEBHOOK_SECRET") ||
+        has("FLW_WEBHOOK_SECRET"),
       note: "Server-side verification and webhook signature checks are implemented.",
     },
     {

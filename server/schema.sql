@@ -654,6 +654,22 @@ alter table subscriptions add column if not exists custom_offer_terms jsonb not 
 alter table subscriptions add column if not exists custom_offer_activated_at timestamptz;
 alter table subscriptions add column if not exists custom_offer_expires_at timestamptz;
 
+/* A standard plan and custom agreements now run side by side. The
+   subscriptions row is the standard plan only. Every custom agreement keeps
+   its own term, credits and services on its custom_offers row. How an
+   agreement ended decides what happens to the credits it granted:
+     - 'term'     reached its agreed end date, so its unspent grant expires
+     - 'operator' an administrator ended it early, so the granted credits are
+                  kept (they were paid for) and the services stop
+     - 'withdrawn' the offer was declined or withdrawn before it granted
+                  anything.
+   A retained grant is marked so no later sweep can withdraw it. */
+alter table custom_offers add column if not exists ended_reason text not null default '';
+alter table custom_offers add column if not exists ended_early boolean not null default false;
+alter table custom_offers add column if not exists credits_retained_at timestamptz;
+alter table custom_offers add column if not exists credits_retained_amount numeric not null default 0;
+
+
 /* ---------- automatic website knowledge synchronisation ---------- */
 
 /* One configuration per tenant. next_sync_at + locked_at make the schedule
@@ -956,6 +972,12 @@ alter table custom_offers add column if not exists granted_credits_expired_amoun
 /* ended_at records an engagement an operator closed before its term ran out.
    It is the durable mark that no later boot-time correction may undo. */
 alter table custom_offers add column if not exists ended_at timestamptz;
+/* Offers already ended by hand under the old rule keep their credits. They
+   were never marked, so the new sweep must not take a balance nobody agreed
+   to take. An offer that already settled its grant is left as recorded. */
+update custom_offers set ended_reason = 'operator'
+ where ended_at is not null and ended_reason = ''
+   and granted_credits_expired_amount is null;
 
 
 /* ---------- Conversation retention (90 days after resolution) ---------- */

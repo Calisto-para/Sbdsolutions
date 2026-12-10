@@ -6,6 +6,9 @@ import { createNotification } from "./notify.js";
 import { recordCreditTransaction, subscriptionIsPaid } from "./plans.js";
 import { unblockService } from "./cancellation.js";
 
+/* The end of one agreement, kept in step with plan-expiry.js. */
+const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
    and the subscription moves only when that invoice is verified — instantly by
    Paystack, or with one click by an operator for a bank transfer. */
@@ -519,10 +522,10 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
     ]
   );
 
-  /* The carrier period is this engagement's term. A Starter row carries the
-     free 30-day default, which must never stand in for a paid term (a one-day
-     engagement would otherwise look like a month). A carrier that is already
-     running keeps the later end when another engagement is added. */
+  /* The carrier period is the TRUE latest end of every live engagement, not
+     "the later of the old row value and this one". The old rule kept an early
+     purchase's longer-looking date even after the real latest engagement ended
+     sooner, so the screen showed two different end dates. */
   const before = await one(
     `select s.current_period_end, coalesce(p.one_off_carrier, false) as one_off_carrier
        from subscriptions s left join plans p on p.id = s.plan_id
@@ -530,9 +533,14 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
     [userId]
   );
   const continuesCarrier = Boolean(before?.one_off_carrier);
-  const periodEnd = continuesCarrier
-    ? "greatest(coalesce(current_period_end, now()), $3::timestamptz)"
-    : "$3::timestamptz";
+  const live = await one(
+    `select max(${OFFER_END_SQL}) as ends_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+        and o.ended_at is null and ${OFFER_END_SQL} > now()`,
+    [userId]
+  );
+  const targetEnd = live?.ends_at || expiresAt;
   await query(
     `update subscriptions
         set plan_id = $2,
@@ -545,11 +553,11 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
               when $4::boolean then coalesce(period_start_at, now())
               else now()
             end,
-            current_period_end = ${periodEnd},
-            custom_offer_expires_at = ${periodEnd},
+            current_period_end = $3::timestamptz,
+            custom_offer_expires_at = $3::timestamptz,
             updated_at = now()
       where user_id = $1`,
-    [userId, planId, expiresAt, continuesCarrier]
+    [userId, planId, targetEnd, continuesCarrier]
   );
 
   return planId;
@@ -596,21 +604,32 @@ async function applyOneOffOffer(payment, offer, terms) {
     paymentId: payment.id,
   };
 
-  /* The conditional update is the lock: an engagement is granted once, even
-     when a retried webhook, a second click or an operator repair calls this
-     again. A grant that finds the offer already on the account adds nothing. */
-  const granted = await one(
-    `update subscriptions
-        set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
-            custom_offer_id = $3,
-            custom_offer_terms = $4::jsonb,
-            custom_offer_activated_at = now(),
-            custom_offer_expires_at = $5::timestamptz,
-            updated_at = now()
-      where user_id = $1 and custom_offer_id is distinct from $3::uuid
-      returning credits_used, bonus_credits`,
-    [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
+  /* The offer's own credits_granted is the lock: an engagement is granted
+     once, even when a retried webhook, a second click or an operator repair
+     calls this again. It also lets several agreements grant credits without
+     one overwriting the other's marker. */
+  const claimed = await one(
+    `update custom_offers
+        set credits_granted = coalesce(credits_granted, $2::numeric),
+            credits_remaining = coalesce(credits_remaining, $2::numeric)
+      where id = $1 and credits_granted is null
+      returning id`,
+    [offer.id, credits]
   );
+  const granted = claimed
+    ? await one(
+        `update subscriptions
+            set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+                custom_offer_id = $3,
+                custom_offer_terms = $4::jsonb,
+                custom_offer_activated_at = now(),
+                custom_offer_expires_at = $5::timestamptz,
+                updated_at = now()
+          where user_id = $1
+          returning credits_used, bonus_credits`,
+        [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
+      )
+    : null;
 
   /* The consumption figure is kept with the grant, so when the term ends the
      expiry sweep knows exactly what was spent after the credits arrived and
@@ -749,11 +768,80 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
      never wiped by a plan change. */
   const running = await one(
     `select s.status, s.current_period_end, s.period_start_at,
-            coalesce(p.one_off_carrier, false) as one_off_carrier
+            coalesce(p.one_off_carrier, false) as one_off_carrier,
+            coalesce(p.custom, false) as custom_plan
        from subscriptions s left join plans p on p.id = s.plan_id
       where s.user_id = $1`,
     [userId]
   );
+  const standardPaid = Boolean(
+    running &&
+      !running.one_off_carrier &&
+      !running.custom_plan &&
+      (await subscriptionIsPaid(running))
+  );
+
+  /* A standard plan and a custom agreement run at the same time.
+
+     The subscriptions row belongs to the standard plan. When it is paid, the
+     agreement must not take the row over: it keeps its own plan row, its own
+     term on custom_offers, its own seats (summed by the account reads) and
+     its own credit grant in the extra-credit bucket. The grant is tracked on
+     the offer, so ending this agreement withdraws only what is left of it and
+     never touches the standard plan, another agreement or purchased credits.
+
+     Each agreement is granted once: the offer's own credits_granted is the
+     lock, so a retried webhook or an operator repair cannot add it twice. */
+  if (standardPaid) {
+    const grant = await one(
+      `update custom_offers
+          set activated_at = coalesce(activated_at, now()),
+              term_days = coalesce(term_days, $2),
+              term_ends_at = coalesce(term_ends_at, coalesce(activated_at, now()) + ($2 || ' days')::interval),
+              credits_granted = case when $3::numeric > 0 then coalesce(credits_granted, $3::numeric) else credits_granted end,
+              credits_remaining = case when $3::numeric > 0 then coalesce(credits_remaining, $3::numeric) else credits_remaining end,
+              updated_at = now()
+        where id = $1 and credits_granted is null
+        returning credits_granted`,
+      [offer.id, offer.billing_period === "annual" ? 365 : 30, credits]
+    );
+    if (grant && credits > 0) {
+      const before = await one(
+        `update subscriptions
+            set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+                updated_at = now()
+          where user_id = $1
+          returning credits_used, bonus_credits`,
+        [userId, credits]
+      );
+      await recordCreditTransaction(
+        userId,
+        "purchased_add",
+        credits,
+        Number(before?.credits_used || 0) + Number(before?.bonus_credits || 0),
+        {
+          planId,
+          note: `Custom agreement "${offer.name}" (offer ${offer.id}) granted ${credits.toLocaleString(
+            "en-GB"
+          )} credits for its own term. The standard plan and its credits were not changed.`,
+        }
+      );
+    }
+    /* The marker records the latest agreement for the dashboards. It never
+       changes the standard plan, its period or its AI access. */
+    await query(
+      `update subscriptions
+          set custom_offer_id = $2,
+              custom_offer_terms = $3::jsonb,
+              custom_offer_activated_at = now(),
+              custom_offer_expires_at = (select term_ends_at from custom_offers where id = $2),
+              updated_at = now()
+        where user_id = $1`,
+      [userId, offer.id, JSON.stringify(offerTerms)]
+    );
+    return;
+  }
+
   const extendsPaidPeriod = Boolean(
     running && !running.one_off_carrier && (await subscriptionIsPaid(running))
   );

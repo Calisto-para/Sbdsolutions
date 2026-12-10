@@ -205,6 +205,13 @@ function ExpiryModal({ row, onClose, onChanged }) {
                       <tr><td>Credits used / limit</td><td>{sub.creditsUsed.toLocaleString()} / {sub.creditLimit == null ? "no plan allowance" : sub.creditLimit.toLocaleString()}</td></tr>
                       <tr><td>Carried-forward credits</td><td>{Number(sub.carriedForwardCredits || 0).toLocaleString()}</td></tr>
                       <tr><td>Purchased / granted balance</td><td>{sub.bonusCredits.toLocaleString()}</td></tr>
+                      <tr>
+                        <td>Spendable right now</td>
+                        <td>
+                          <strong>{Number(data.credits?.spendableNow || 0).toLocaleString(undefined, { maximumFractionDigits: 3 })} credits</strong>
+                          <small>{data.credits?.state}</small>
+                        </td>
+                      </tr>
                       <tr><td>Cancel at period end</td><td>{sub.cancelAtPeriodEnd ? "Yes" : "No"}</td></tr>
                       <tr><td>Row last updated</td><td>{when(sub.updatedAt)}</td></tr>
                     </tbody>
@@ -213,6 +220,36 @@ function ExpiryModal({ row, onClose, onChanged }) {
               ) : (
                 <p className="ticket-meta">This account has no subscription row, so it has no paid access at all.</p>
               )}
+
+              <h4>Credits by source</h4>
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr><th>Source</th><th>Credits</th><th>Spendable now</th></tr>
+                  </thead>
+                  <tbody>
+                    {(data.credits?.sources || []).map((source, index) => (
+                      <tr key={index}>
+                        <td>{source.name}</td>
+                        <td>{Number(source.credits || 0).toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>
+                        <td>{source.spendable ? "Yes" : "No"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {data.carrier && sub?.oneOffCarrier ? (
+                <>
+                  <h4>Which date governs</h4>
+                  <p className="ticket-meta">
+                    The one-off carrier row uses the true latest live engagement end.
+                    Row end: <strong>{when(data.carrier.rowEnd)}</strong>. Latest live engagement end:{" "}
+                    <strong>{data.carrier.latestLiveEnd ? when(data.carrier.latestLiveEnd) : "no live engagement"}</strong>.{" "}
+                    {data.carrier.aligned ? "They agree." : "They differ. Run \"Check this account\" to align the row."}
+                  </p>
+                </>
+              ) : null}
 
               <h4>Why it reads this way</h4>
               <ul>
@@ -252,7 +289,15 @@ function ExpiryModal({ row, onClose, onChanged }) {
                           <td>
                             {when(offer.computedEnd)}
                             <small>{offer.termEndsAt ? "stored term end" : "computed from activation"}</small>
-                            {offer.endedAt ? <small>closed by operator {when(offer.endedAt)}</small> : null}
+                            {offer.endedAt ? (
+                              <small>
+                                {offer.endedReason === "term"
+                                  ? `ended at its agreed term ${when(offer.endedAt)}`
+                                  : offer.endedEarly
+                                    ? `ended early by operator ${when(offer.endedAt)} · ${offer.daysEarly} day(s) before term end`
+                                    : `closed by operator ${when(offer.endedAt)}`}
+                              </small>
+                            ) : null}
                           </td>
                           <td>
                             <span className={`admin-pill${offer.live ? "" : " admin-pill--muted"}`}>
@@ -428,9 +473,11 @@ function StatusChangeModal({ row, nextStatus, onApply, onCancel }) {
           </p>
           {nextStatus === "expired" ? (
             <p className="form-alert form-alert--warning">
-              Ending the account now closes the paid period and any running
-              agreement with it: AI access stops and unspent granted credits
-              are withdrawn. The record and payments are kept.
+              Ending the account closes only the standard plan&apos;s paid period:
+              AI access from that plan stops. A custom agreement keeps its own
+              term and services. To end an agreement, use Expiry data and choose
+              the agreement. Ending an agreement early by hand keeps its granted
+              credits; reaching its agreed end date withdraws the unspent part.
             </p>
           ) : null}
           {nextStatus === "active" ? (

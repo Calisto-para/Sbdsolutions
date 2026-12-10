@@ -1,6 +1,8 @@
 import { one, query } from "./db.js";
 import {
+  accountHasPaidAccess,
   activeOneOffTotals,
+  concurrentAgreementTotals,
   creditBreakdown,
   currentPlan,
   subscriptionIsPaid,
@@ -69,14 +71,27 @@ export async function usageOverview(userId) {
      An expired period keeps the plan on record for renewal but reports none
      of its allowance as available. Purchased credits are a separate balance
      and are still shown. */
-  const paid = await subscriptionIsPaid(subscription);
-  /* Active one-off engagements add their agreed agents to the plan. */
+  const paid = await accountHasPaidAccess(userId, subscription);
+  const standardPaid = await subscriptionIsPaid(subscription);
+  /* Active engagements and custom agreements add their agreed agents. The
+     standard plan's own seats count only while its paid period is open. */
   const extras = paid
     ? await activeOneOffTotals(userId)
     : { agents: 0, staff: 0, count: 0, endsAt: null };
-  const agentLimit = paid ? assistantLimitForSafe(plan, subscription) + extras.agents : 0;
+  const concurrent = paid
+    ? await concurrentAgreementTotals(userId, subscription)
+    : { agents: 0, staff: 0, count: 0 };
+  const agentLimit = paid
+    ? (standardPaid ? assistantLimitForSafe(plan, subscription) : 0) +
+      extras.agents +
+      concurrent.agents
+    : 0;
   const purchasedCredits = Math.max(0, Number(subscription?.bonus_credits || 0));
-  const creditAllowance = paid ? totalCreditAllowance(plan, subscription) : purchasedCredits;
+  /* Only a paid standard plan supplies its monthly allowance. An agreement's
+     own grant lives in the extra-credit balance and is counted there. */
+  const creditAllowance = paid && standardPaid
+    ? totalCreditAllowance(plan, subscription)
+    : purchasedCredits;
   const breakdown = creditBreakdown(plan, subscription);
   /* `credits_used` can be negative when an upgrade carried unused monthly
      credits forward. That is available balance, never negative consumption,
@@ -90,13 +105,13 @@ export async function usageOverview(userId) {
   const credits = {
     used: creditsUsed,
     allowance: displayAllowance,
-    planAllowance: paid ? breakdown.planAllowance : 0,
+    planAllowance: paid && standardPaid ? breakdown.planAllowance : 0,
     /* Credits bought on top of the plan or granted by a custom offer. They
        never expire and are never reset by a renewal; shown separately. */
     purchased: breakdown.purchased,
     /* Unused monthly credits carried into this period by an upgrade. */
     carriedForward,
-    monthlyRemaining: paid ? breakdown.monthlyRemaining : 0,
+    monthlyRemaining: paid && standardPaid ? breakdown.monthlyRemaining : 0,
     purchasedRemaining: breakdown.purchasedRemaining,
     remaining:
       creditAllowance == null

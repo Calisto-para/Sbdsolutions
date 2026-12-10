@@ -157,25 +157,86 @@ export async function oneOffTerms(subscription) {
   return terms;
 }
 
-/* Every paid one-off engagement that has not been closed by an operator,
+/* The end of one agreement, judged from the agreement itself. */
+export const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+
+/* The plan id an agreement provisions. Kept in step with plan-expiry.js. */
+export const planIdForOfferId = (offerId) =>
+  `custom-${String(offerId).replace(/-/g, "").slice(0, 12)}`;
+
+/* Every custom agreement that is live right now: paid, activated, not closed
+   by an operator, and still inside its own agreed term. This is the list the
+   account reads as a union with its standard plan. */
+export async function liveCustomOffers(userId) {
+  if (!userId) return [];
+  return query(
+    `select o.*, ${OFFER_END_SQL} as ends_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1
+        and o.status = 'paid'
+        and o.ended_at is null
+        and o.activated_at is not null
+        and ${OFFER_END_SQL} > now()
+      order by ends_at asc`,
+    [userId]
+  );
+}
+
+/* Seats and services from custom agreements that are NOT the plan in force.
+   When a custom plan is the subscription's active plan its own plan row
+   already supplies its seats and credits, so counting its offer again would
+   double them. Every other live agreement adds to the standard plan. */
+export async function concurrentAgreementTotals(userId, subscription) {
+  if (!userId) return { agents: 0, staff: 0, count: 0, endsAt: null, offers: [] };
+  const offers = await liveCustomOffers(userId);
+  const pointerPlan = subscription?.plan_id || "";
+  /* Only a custom plan that is the plan in force supplies its seats through
+     the plan row. A standard plan is not any agreement, so every agreement
+     adds to it. */
+  const others = offers.filter(
+    (offer) =>
+      planIdForOfferId(offer.id) !== pointerPlan &&
+      offer.billing_period !== "one-off"
+  );
+  return {
+    agents: others.reduce(
+      (total, offer) => total + Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0)),
+      0
+    ),
+    staff: others.reduce((total, offer) => total + Math.max(0, Number(offer.staff_allowance || 0)), 0),
+    count: others.length,
+    endsAt: others.length ? others[others.length - 1].ends_at : null,
+    offers: others,
+  };
+}
+
+/* Whether the account has any paid entitlement right now: its standard plan
+   row, or one live custom agreement. A standard plan and agreements are
+   independent; either one alone is enough. */
+export async function accountHasPaidAccess(userId, subscription = null) {
+  const sub = subscription || (await one("select * from subscriptions where user_id = $1", [userId]));
+  if (await subscriptionIsPaid(sub)) return true;
+  return (await liveCustomOffers(userId)).length > 0;
+}
+
+/* Every paid one-off engagement that has not been closed and still has time,
    with the agent and support seats it agreed. Engagements are summed rather
    than replaced: a customer who agreed 15 agents and later adds 2 more has
-   17. Custom plans stay active until an administrator manually expires
-   them, so an agreement's term dates are metadata only and never end the
-   seats. */
+   17. Each ends at its own agreed moment. */
 export async function activeOneOffTotals(userId) {
   if (!userId) return { agents: 0, staff: 0, count: 0, endsAt: null };
   const row = await one(
     `select count(*)::int as count,
             coalesce(sum(greatest(0, coalesce(o.assistant_limit, o.website_limit, 0))), 0)::int as agents,
             coalesce(sum(greatest(0, coalesce(o.staff_allowance, 0))), 0)::int as staff,
-            max(coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')) as ends_at
+            max(${OFFER_END_SQL}) as ends_at
        from custom_offers o
        join custom_requests r on r.id = o.request_id
       where r.user_id = $1
         and o.status = 'paid'
         and o.billing_period = 'one-off'
-        and o.ended_at is null`,
+        and o.ended_at is null
+        and ${OFFER_END_SQL} > now()`,
     [userId]
   );
   return {
@@ -212,10 +273,17 @@ export async function checkCreditLimit(userId) {
      the plan's due time is the end of its credit allowance too. This gate is
      inside the credit check itself, so no AI route can keep charging a card
      that has expired by skipping the subscription check. */
-  if (!(await subscriptionIsPaid(subscription))) {
-    return "Your plan's paid period has ended, so AI features and credits are paused. Renew or choose a plan in Subscription to continue. Your purchased credits are kept.";
+  if (!(await accountHasPaidAccess(userId, subscription))) {
+    return "Your plan's paid period has ended and no custom agreement is live, so AI features and credits are paused. Renew or choose a plan in Subscription to continue. Your purchased credits are kept.";
   }
-  const allowance = totalCreditAllowance(plan, subscription);
+  /* A live agreement on its own grants only its own credits, held in the
+     extra-credit balance. It must never lend the standard plan's monthly
+     allowance, because that plan is not paid. */
+  const standardPaid = await subscriptionIsPaid(subscription);
+  const allowance = standardPaid
+    ? totalCreditAllowance(plan, subscription)
+    : Math.max(0, Number(subscription?.bonus_credits || 0)) +
+      Math.max(0, Number(subscription?.carried_forward_credits || 0));
   if (allowance == null) return ""; /* enterprise: no limit */
   // credits_used can be negative after an upgrade that carried forward unused
   // monthly credits from the old plan. A negative value means the customer has
@@ -393,19 +461,23 @@ export async function chargeAiUsage(userId, dollars) {
   if (!Number.isFinite(dollars) || dollars <= 0) return null;
   const credits = creditsFor(dollars);
   const before = await one(
-    `select s.monthly_credits_used, p.credit_limit
+    `select s.monthly_credits_used, s.status, s.current_period_end, p.credit_limit
        from subscriptions s join plans p on p.id = s.plan_id
       where s.user_id = $1`,
     [userId]
   );
+  /* A live agreement without a paid standard plan may spend only its own
+     grant, never a monthly allowance it does not pay for. */
+  const standardPaid = await subscriptionIsPaid(before);
+  const planCap = standardPaid ? "coalesce(p.credit_limit, 1e18)" : "0";
   const result = await one(
     `update subscriptions s
         set monthly_credits_used = least(
-              coalesce(p.credit_limit, 1e18),
-              coalesce(s.monthly_credits_used, 0) + least($2::numeric, greatest(0, coalesce(p.credit_limit, 1e18) - coalesce(s.monthly_credits_used, 0)))
+              ${planCap},
+              coalesce(s.monthly_credits_used, 0) + least($2::numeric, greatest(0, ${planCap} - coalesce(s.monthly_credits_used, 0)))
             ),
             credits_used = least(
-              coalesce(p.credit_limit, 1e18) + greatest(0, coalesce(s.bonus_credits, 0))
+              ${planCap} + greatest(0, coalesce(s.bonus_credits, 0))
                 + greatest(0, coalesce(s.carried_forward_credits, 0)),
               coalesce(s.credits_used, 0) + $2::numeric
             ),
@@ -490,24 +562,33 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
       message: `This ${service === "website_ai" ? "Website AI Assistant" : "AI service"} has been cancelled. You can reactivate it from your dashboard at any time. Your existing configuration and conversation history are preserved.`,
     };
   }
+  /* A standard plan and a custom agreement are independent entitlements.
+     The standard row decides its own access; a live agreement grants access
+     even when the standard row is unpaid or lapsed, and the other way round. */
+  const rowPaid = await subscriptionIsPaid(sub);
+  if (!rowPaid) {
+    const live = await liveCustomOffers(userId);
+    if (live.length === 0) {
+      return {
+        ok: false,
+        code: "SUBSCRIPTION_INACTIVE",
+        message:
+          "Your subscription is not active. AI features need a verified, paid subscription or custom agreement for the current period. Renew or reactivate in Subscription to continue. Your data is preserved.",
+      };
+    }
+    return { ok: true };
+  }
   /* Newly registered customers and accounts created by an administrator have
      Website AI disabled until their subscription payment is verified. This
-     gate is separate from the paid-period check below so an unpaid account
-     can never reach OpenAI even if its subscription row exists. */
+     gate is separate from the paid-period check so an unpaid account can
+     never reach OpenAI even if its subscription row exists. An agreement that
+     is live is its own payment proof and is handled above. */
   if (!sub.ai_enabled) {
     return {
       ok: false,
       code: "AI_DISABLED",
       message:
         "Website AI is not available yet. Your subscription payment needs to be verified before AI features can be used. Complete a payment in Subscription to activate your AI assistant, website chatbot and other AI tools.",
-    };
-  }
-  if (!(await subscriptionIsPaid(sub))) {
-    return {
-      ok: false,
-      code: "SUBSCRIPTION_INACTIVE",
-      message:
-        "Your subscription is not active. AI features need a verified, paid subscription for the current billing period. Renew or reactivate in Subscription to continue. Your data is preserved.",
     };
   }
   return { ok: true };
@@ -765,11 +846,19 @@ export async function agentUsage(userId) {
   /* Agent seats are part of a paid plan. An unpaid or lapsed subscription has
      zero seats, whatever plan id its pending row carries. Existing agents are
      still counted and listed; nothing is deleted. */
-  const planActive = await subscriptionIsPaid(subscription);
+  const planActive = await accountHasPaidAccess(userId, subscription);
+  const standardPaid = await subscriptionIsPaid(subscription);
   const extras = planActive
     ? await activeOneOffTotals(userId)
     : { agents: 0, staff: 0, count: 0, endsAt: null };
-  const limit = planActive ? assistantLimitFor(plan, subscription) + extras.agents : 0;
+  const concurrent = planActive
+    ? await concurrentAgreementTotals(userId, subscription)
+    : { agents: 0, staff: 0, count: 0 };
+  const limit = planActive
+    ? (standardPaid ? assistantLimitFor(plan, subscription) : 0) +
+      extras.agents +
+      concurrent.agents
+    : 0;
   const custom = Boolean(plan?.custom);
   return {
     used,
@@ -817,15 +906,24 @@ export async function subscriptionSummary(userId) {
   /* An unpaid period is not active, whatever the status column still says.
      This is what makes a lapsed custom agreement fall back to the standard
      plan instead of keeping its allowances. */
-  const active = await subscriptionIsPaid(subscription);
-  /* Seats are only available on a paid period. The dashboard shows 0 until the
-     first verified payment activates the plan. Active one-off engagements add
-     their agreed agents on top of the plan (or supply them alone when the
-     engagement itself is the current entitlement). */
+  const active = await accountHasPaidAccess(userId, subscription);
+  const standardPaid = await subscriptionIsPaid(subscription);
+  /* Seats are only available on a paid period or a live agreement. Active
+     one-off engagements add their agreed agents, and a custom agreement that
+     runs alongside the standard plan adds its own agents and staff. The
+     standard plan's own seats count only while its paid period is open. */
   const extras = active
     ? await activeOneOffTotals(userId)
     : { agents: 0, staff: 0, count: 0, endsAt: null };
-  const agentLimit = active ? assistantLimitFor(plan, subscription) + extras.agents : 0;
+  const concurrent = active
+    ? await concurrentAgreementTotals(userId, subscription)
+    : { agents: 0, staff: 0, count: 0, offers: [] };
+  const agentLimit = active
+    ? (standardPaid ? assistantLimitFor(plan, subscription) : 0) +
+      extras.agents +
+      concurrent.agents
+    : 0;
+  const liveAgreements = active ? await liveCustomOffers(userId) : [];
   /* Monthly plan credits live only inside the paid period. An expired period
      therefore reports no unused monthly allowance; purchased credits are a
      separate balance and are kept. */
@@ -837,18 +935,19 @@ export async function subscriptionSummary(userId) {
     : plan?.custom
       ? plan.staff_limit ?? subscription.staff_allowance ?? null
       : plan?.staff_limit ?? null;
-  /* Active one-off engagements add their agreed support seats for their term. */
+  /* The standard plan's own staff seats count only while its paid period is
+     open. Live agreements add their own agreed seats for their own term. */
   const staffLimit = active
-    ? planStaffLimit == null && extras.staff === 0
+    ? planStaffLimit == null && extras.staff + concurrent.staff === 0
       ? null
-      : Number(planStaffLimit || 0) + extras.staff
+      : Number(standardPaid ? planStaffLimit || 0 : 0) + extras.staff + concurrent.staff
     : 0;
   return {
     planId: plan?.id || subscription.plan_id,
     storedPlanId: subscription.plan_id,
     customActive: Boolean(plan?.custom && plan.custom_request_id),
     customExpiresAt: plan?.custom ? subscription.current_period_end : null,
-    aiEnabled: Boolean(subscription.ai_enabled),
+    aiEnabled: active,
     plan: shape(plan),
     status: subscription.status,
     active,
@@ -880,6 +979,8 @@ export async function subscriptionSummary(userId) {
       staffLimit,
       staffAllowance: subscription.staff_allowance ?? null,
       staffUsed: Number(staffCount?.count || 0),
+      concurrentAgents: concurrent.agents,
+      concurrentStaff: concurrent.staff,
       agentRemaining: Math.max(0, agentLimit - usage.assistants),
       canCreateAgent: active && usage.assistants < agentLimit,
       planCustom: Boolean(plan?.custom && plan.custom_request_id),
@@ -890,10 +991,18 @@ export async function subscriptionSummary(userId) {
       creditsUsed: Number(subscription.credits_used || 0),
       /* extra credits bought on top of the plan, kept separate on purpose */
       bonusCredits: Number(subscription.bonus_credits || 0),
-      planCredits: active ? breakdown.planAllowance : 0,
-      creditLimit: active ? totalCreditAllowance(plan, subscription) : purchasedCredits,
-      creditsRemaining: active ? breakdown.remaining : breakdown.purchasedRemaining,
-      monthlyCreditsRemaining: active ? breakdown.monthlyRemaining : 0,
+      planCredits: active && standardPaid ? breakdown.planAllowance : 0,
+      creditLimit: active
+        ? standardPaid
+          ? totalCreditAllowance(plan, subscription)
+          : purchasedCredits
+        : purchasedCredits,
+      creditsRemaining: active
+        ? standardPaid
+          ? breakdown.remaining
+          : breakdown.purchasedRemaining
+        : breakdown.purchasedRemaining,
+      monthlyCreditsRemaining: active && standardPaid ? breakdown.monthlyRemaining : 0,
       purchasedCreditsRemaining: breakdown.purchasedRemaining,
       spendingUsed: subscription.spending_used ?? 0,
       spendingLimit: (!plan?.custom && Number(plan.underlying_cost || 0)) || null,
@@ -901,6 +1010,34 @@ export async function subscriptionSummary(userId) {
       /* The active one-off agreement (if any), so the dashboard can show the
          agreed allowances alongside the recurring plan. */
       customOffer: agreed,
+      /* Every live custom agreement with its own start, end, credits and
+         services. A standard plan can run beside them at the same time. */
+      agreements: liveAgreements.map((offer) => ({
+        id: offer.id,
+        name: offer.name,
+        billingPeriod: offer.billing_period,
+        startsAt: offer.activated_at,
+        endsAt: offer.ends_at,
+        creditsRemaining: offer.credits_remaining == null ? null : Number(offer.credits_remaining),
+        agents: Math.max(0, Number(offer.assistant_limit ?? offer.website_limit ?? 0)),
+        staff: Math.max(0, Number(offer.staff_allowance || 0)),
+        features: String(offer.included_features || "")
+          .split(/[,\n]/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      })),
+      /* Access is the union of the standard plan and every live agreement. */
+      features: Array.from(
+        new Set([
+          ...(Array.isArray(plan?.features) ? plan.features : []),
+          ...liveAgreements.flatMap((offer) =>
+            String(offer.included_features || "")
+              .split(/[,\n]/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          ),
+        ])
+      ),
       carriedForwardCredits: breakdown.carriedForward,
     },
   };

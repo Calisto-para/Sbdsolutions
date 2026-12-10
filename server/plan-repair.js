@@ -140,6 +140,57 @@ export async function resyncAccountPlans({ userId = "", email = "", dryRun = tru
     });
   }
 
+  /* Credit and service truth per offer, so a wrong grant is found even when
+     the dates are right:
+       - a declined or withdrawn offer must never hold credits or a service;
+       - an offer an operator ended early must not have had its paid-for
+         credits taken. Under the old rule it did, so restore them once.
+     Every action names the offer and the amount. */
+  const offerRows = await query(
+    `select o.*, r.user_id,
+            coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days') as ends_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1
+      order by o.created_at asc`,
+    [user.id]
+  );
+  for (const offer of offerRows) {
+    const declined = ["declined", "rejected", "withdrawn", "cancelled", "canceled"].includes(
+      String(offer.status || "").toLowerCase()
+    );
+    if (
+      declined &&
+      Number(offer.credits || 0) > 0 &&
+      offer.granted_credits_expired_at == null &&
+      offer.credits_retained_at == null
+    ) {
+      const amount = Math.max(0, Number(offer.credits_remaining ?? offer.credits ?? 0));
+      actions.push({
+        action: "withdraw-declined-grant",
+        offerId: offer.id,
+        detail: `Offer "${offer.name}" is ${offer.status}, so it must grant nothing. ${amount.toLocaleString("en-GB")} unused credits it still holds will be withdrawn; services are already closed.`,
+      });
+    }
+    if (
+      !declined &&
+      offer.ended_at &&
+      offer.ends_at &&
+      new Date(offer.ends_at).getTime() - new Date(offer.ended_at).getTime() > 60 * 60 * 1000 &&
+      Number(offer.granted_credits_expired_amount || 0) > 0 &&
+      offer.credits_retained_at == null
+    ) {
+      const amount = Number(offer.granted_credits_expired_amount || 0);
+      actions.push({
+        action: "restore-early-ended-credits",
+        offerId: offer.id,
+        detail: `Offer "${offer.name}" was ended by an operator ${Math.max(
+          1,
+          Math.round((new Date(offer.ends_at) - new Date(offer.ended_at)) / (24 * 60 * 60 * 1000))
+        )} day(s) before its term end, but ${amount.toLocaleString("en-GB")} of its paid-for credits were withdrawn. The rule is: early end keeps credits. They will be restored once.`,
+      });
+    }
+  }
+
   const sub = await one(
     `select s.*, p.name as plan_name, coalesce(p.custom,false) as custom_plan,
             coalesce(p.one_off_carrier,false) as one_off_carrier
@@ -147,6 +198,26 @@ export async function resyncAccountPlans({ userId = "", email = "", dryRun = tru
       where s.user_id = $1`,
     [user.id]
   );
+
+  /* A one-off carrier row must show the true latest live engagement end, so
+     the account can never show two different end dates. */
+  if (sub?.one_off_carrier) {
+    const live = await one(
+      `select max(coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')) as ends_at
+         from custom_offers o join custom_requests r on r.id = o.request_id
+        where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+          and o.ended_at is null`,
+      [user.id]
+    );
+    const target = live?.ends_at || null;
+    const currentEnd = sub.current_period_end ? new Date(sub.current_period_end).getTime() : 0;
+    if (target && Math.abs(currentEnd - new Date(target).getTime()) > 1000) {
+      actions.push({
+        action: "sync-carrier-period",
+        detail: `The one-off carrier row shows ${new Date(sub.current_period_end).toISOString()}, but the latest live engagement ends ${new Date(target).toISOString()}. The row will use the engagement end, which is the date that governs.`,
+      });
+    }
+  }
   if (
     sub &&
     ["active", "canceled"].includes(sub.status) &&
@@ -174,7 +245,70 @@ export async function resyncAccountPlans({ userId = "", email = "", dryRun = tru
 
   for (const action of actions.filter((item) => item.action === "end-agreement")) {
     const { endAgreement } = await import("./plan-expiry.js");
-    await endAgreement(user.id, action.offerId);
+    await endAgreement(user.id, action.offerId, { reason: "term" });
+  }
+  {
+    const { withdrawOfferGrant } = await import("./plan-expiry.js");
+    for (const action of actions.filter((item) => item.action === "withdraw-declined-grant")) {
+      const offer = await one(
+        `select o.*, r.user_id from custom_offers o join custom_requests r on r.id = o.request_id
+          where o.id = $1`,
+        [action.offerId]
+      );
+      if (!offer || offer.granted_credits_expired_at) continue;
+      await query(
+        `update custom_offers
+            set ended_at = coalesce(ended_at, now()), ended_reason = 'withdrawn',
+                ended_early = false, updated_at = now()
+          where id = $1`,
+        [action.offerId]
+      );
+      await withdrawOfferGrant(offer);
+    }
+  }
+  for (const action of actions.filter((item) => item.action === "restore-early-ended-credits")) {
+    const offer = await one("select * from custom_offers where id = $1", [action.offerId]);
+    if (!offer || offer.credits_retained_at) continue;
+    const amount = Number(offer.granted_credits_expired_amount || 0);
+    if (amount <= 0) continue;
+    const claimed = await one(
+      `update custom_offers
+          set granted_credits_expired_amount = null,
+              granted_credits_expired_at = null,
+              credits_remaining = coalesce(credits_remaining, 0) + $2::numeric,
+              credits_retained_at = now(),
+              credits_retained_amount = $2::numeric,
+              ended_reason = 'operator',
+              updated_at = now()
+        where id = $1 and credits_retained_at is null
+        returning id`,
+      [offer.id, amount]
+    );
+    if (claimed) {
+      const after = await one(
+        `update subscriptions
+            set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric, updated_at = now()
+          where user_id = $1 returning credits_used, bonus_credits`,
+        [user.id, amount]
+      );
+      const { recordCreditTransaction } = await import("./plans.js");
+      await recordCreditTransaction(
+        user.id,
+        "purchased_add",
+        amount,
+        Number(after?.credits_used || 0) + Number(after?.bonus_credits || 0),
+        {
+          planId: sub?.plan_id || null,
+          note: `Agreement "${offer.name}" (offer ${offer.id}): ${amount.toLocaleString(
+            "en-GB"
+          )} paid-for credits restored because an operator ended the agreement before its term. Early end keeps credits.`,
+        }
+      );
+    }
+  }
+  if (actions.some((item) => item.action === "sync-carrier-period")) {
+    const { syncCarrierPeriods } = await import("./plan-expiry.js");
+    await syncCarrierPeriods();
   }
   if (free.length > 0) await clearFreeAccess(free);
   if (actions.some((item) => item.action === "expire-period")) {
@@ -440,7 +574,6 @@ export async function repairMissingCustomPlanSubscriptions() {
     );
 
     const { provisionCustomPlanSubscription, customOfferTerms } = await import("./payments.js");
-    const { subscriptionIsPaid } = await import("./plans.js");
 
     let created = 0;
     const kept = [];
@@ -472,20 +605,10 @@ export async function repairMissingCustomPlanSubscriptions() {
         continue;
       }
 
-      /* A standard plan that is still paid stays in force. The customer chose
-         it (or renewed it) after the agreement; replacing it here would change
-         a live paid entitlement without a payment behind it. */
-      const standardPlanActive =
-        offer.sub_user_id &&
-        !offer.sub_custom &&
-        offer.sub_status !== "unpaid" &&
-        offer.sub_status !== "expired" &&
-        (await subscriptionIsPaid({ status: offer.sub_status, current_period_end: offer.sub_period_end }));
-      if (standardPlanActive) {
-        kept.push({ ...offer, reason: "an active standard plan is in force" });
-        continue;
-      }
-
+      /* A paid standard plan stays in force. The agreement is applied
+         beside it, with its own term, seats and credit grant, because the
+         two run at the same time. provisionCustomPlanSubscription() keeps the
+         standard row untouched when it is paid. */
       await provisionCustomPlanSubscription(offer.user_id, offer, customOfferTerms(offer));
       created += 1;
     }

@@ -177,9 +177,10 @@ app.get("/api/health", (req, res) => {
       expirySweep: planExpiryStarted,
       /* Bumped when the expiry rules change, so a deploy can be confirmed
          from outside without reading the database. */
-      engine: "due-time-v5",
+      engine: "due-time-v6",
       customAgreementExpiry: true,
       legacyPlanRepair: true,
+      concurrentPlans: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */

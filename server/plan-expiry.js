@@ -151,6 +151,8 @@ export async function expireOneOffEngagementCredits() {
         where o.status = 'paid' and o.billing_period = 'one-off'
           and o.ended_at is not null
           and o.granted_credits_expired_amount is null
+          and o.credits_retained_at is null
+          and o.ended_reason = 'term'
           and coalesce(o.credits, 0) > 0`
     );
     let expired = 0;
@@ -180,6 +182,25 @@ export async function expireOneOffEngagementCredits() {
    A standard plan that is still paid is never replaced here; the caller only
    calls this when the ended agreement was the plan in force. */
 export async function promoteRemainingAgreement(userId) {
+  /* A paid standard plan is its own entitlement. Ending an agreement must
+     never move, shorten or replace it. */
+  const current = await one(
+    `select s.status, s.current_period_end, coalesce(p.custom, false) as custom,
+            coalesce(p.one_off_carrier, false) as one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  if (
+    current &&
+    !current.custom &&
+    !current.one_off_carrier &&
+    (current.status === "active" || current.status === "canceled") &&
+    current.current_period_end &&
+    new Date(current.current_period_end) > new Date()
+  ) {
+    return { planId: current.plan_id || null, kind: "standard", offerId: null };
+  }
   const recurring = await one(
     `select o.*, ${OFFER_END_SQL} as ends_at
        from custom_offers o join custom_requests r on r.id = o.request_id
@@ -276,8 +297,19 @@ async function putOfferInForce(userId, offer, endsAt) {
 }
 
 /* End ONE agreement. Ownership is checked against the request that owns the
-   offer. No other offer, payment, credit balance or service is touched. */
-export async function endAgreement(userId, offerId) {
+   offer. No other offer, payment, credit balance or service is touched.
+
+   The credit rule is explicit and depends on WHY it ended:
+
+     - reason "term": the agreement reached its own agreed end date, so the
+       unspent part of the grant it made is withdrawn;
+     - reason "operator": an administrator ended it early. The customer paid
+       for those credits, so they are kept; only the agreement's services
+       stop. They are marked retained so no later sweep can take them.
+
+   Either way only THIS agreement closes. A standard plan and other
+   agreements keep running on their own dates. */
+export async function endAgreement(userId, offerId, { reason = "operator" } = {}) {
   const offer = await one(
     `select o.*, r.user_id
        from custom_offers o join custom_requests r on r.id = o.request_id
@@ -288,26 +320,61 @@ export async function endAgreement(userId, offerId) {
     return { ok: false, code: "NOT_FOUND", message: "That agreement does not belong to this customer." };
   }
   if (offer.ended_at) {
-    return { ok: true, alreadyEnded: true, offer, withdrawn: 0, plan: null };
+    return {
+      ok: true,
+      alreadyEnded: true,
+      offer,
+      withdrawn: 0,
+      kept: Number(offer.credits_retained_amount || 0),
+      plan: null,
+    };
   }
+  const byTerm = reason === "term";
+  const endsAt = offer.term_ends_at
+    ? new Date(offer.term_ends_at)
+    : new Date(
+        new Date(offer.activated_at || offer.responded_at || offer.created_at).getTime() +
+          Math.max(1, Number(offer.term_days || 30)) * 24 * 60 * 60 * 1000
+      );
+  const endedEarly = endsAt.getTime() > Date.now();
   await query(
-    "update custom_offers set ended_at = now(), updated_at = now() where id = $1 and ended_at is null",
-    [offerId]
+    `update custom_offers
+        set ended_at = now(),
+            ended_reason = $2,
+            ended_early = $3::boolean,
+            credits_retained_at = case when $2 = 'operator' then coalesce(credits_retained_at, now()) else credits_retained_at end,
+            credits_retained_amount = case
+              when $2 = 'operator' then greatest(coalesce(credits_retained_amount, 0), coalesce(credits_remaining, 0))
+              else credits_retained_amount
+            end,
+            updated_at = now()
+      where id = $1 and ended_at is null`,
+    [offerId, byTerm ? "term" : "operator", endedEarly]
   );
+  /* A recurring agreement that was the plan in force took its credits from the
+     plan allowance, not from the extra-credit bucket, so it has no grant to
+     withdraw. Only a tracked grant (concurrent agreement or one-off) is
+     withdrawn. */
   const grant =
-    offer.billing_period === "one-off"
+    byTerm && (offer.credits_remaining != null || offer.billing_period === "one-off")
       ? await withdrawOfferGrant(offer)
       : { claimed: 0, withdrawn: 0 };
 
-  /* Only the agreement that is actually in force may change the subscription
-     row. A second, non-current agreement can be ended without touching the
-     plan the customer is using. */
+  /* Only the agreement that is actually the plan in force may change the
+     subscription row. A standard plan and a second agreement keep running. */
   const sub = await one("select * from subscriptions where user_id = $1", [userId]);
-  const inForce = Boolean(
-    sub && (sub.custom_offer_id === offer.id || sub.plan_id === planIdForOffer(offer.id))
-  );
+  const inForce = Boolean(sub && sub.plan_id === planIdForOffer(offer.id));
   const promoted = inForce ? await promoteRemainingAgreement(userId) : null;
-  return { ok: true, alreadyEnded: false, offer, withdrawn: grant.withdrawn, plan: promoted };
+  return {
+    ok: true,
+    alreadyEnded: false,
+    offer,
+    withdrawn: grant.withdrawn,
+    kept: byTerm ? 0 : Number(offer.credits_remaining || 0) + Number(offer.credits_retained_amount || 0),
+    endedEarly,
+    reason: byTerm ? "term" : "operator",
+    plan: promoted,
+  };
 }
 
 /* Re-open ONE agreement. Only this offer's own grant, status and plan come
@@ -338,6 +405,10 @@ export async function reactivateAgreement(userId, offerId) {
   await query(
     `update custom_offers
         set ended_at = null,
+            ended_reason = '',
+            ended_early = false,
+            credits_retained_at = null,
+            credits_retained_amount = 0,
             term_days = coalesce(term_days, $3),
             term_ends_at = $2::timestamptz,
             activated_at = coalesce(activated_at, now()),
@@ -350,7 +421,7 @@ export async function reactivateAgreement(userId, offerId) {
   const subRow = await one("select * from subscriptions where user_id = $1", [userId]);
 
   let restored = 0;
-  if (offer.billing_period === "one-off" && Number(offer.granted_credits_expired_amount || 0) > 0) {
+  if (Number(offer.granted_credits_expired_amount || 0) > 0) {
     const claimed = await one(
       `update custom_offers
           set granted_credits_expired_amount = null,
@@ -481,7 +552,7 @@ export async function expireEndedCustomAgreements() {
     );
     let count = 0;
     for (const row of ended) {
-      const result = await endAgreement(row.user_id, row.id);
+      const result = await endAgreement(row.user_id, row.id, { reason: "term" });
       if (result.ok) count += 1;
     }
     if (count > 0) {
@@ -524,6 +595,43 @@ export async function expireLapsedCustomSubscriptions() {
   }
 }
 
+/* A declined or withdrawn offer grants nothing. If an old grant is still in
+   the account's balance, take back only what is left of THAT grant. A refused
+   offer that never granted anything has no tracked remaining amount, so it is
+   never touched. This runs on every boot and every sweep, so a refused offer
+   cannot keep credits for long. */
+export async function expireDeclinedOfferGrants() {
+  try {
+    const rows = await query(
+      `select o.*, r.user_id
+         from custom_offers o join custom_requests r on r.id = o.request_id
+        where lower(o.status) in ('declined', 'rejected', 'withdrawn', 'cancelled', 'canceled')
+          and o.granted_credits_expired_at is null
+          and o.credits_retained_at is null
+          and coalesce(o.credits_remaining, 0) > 0`
+    );
+    let count = 0;
+    for (const offer of rows) {
+      await query(
+        `update custom_offers
+            set ended_at = coalesce(ended_at, now()), ended_reason = 'withdrawn',
+                ended_early = false, updated_at = now()
+          where id = $1`,
+        [offer.id]
+      );
+      const result = await withdrawOfferGrant(offer);
+      if (result.claimed) count += 1;
+    }
+    if (count > 0) {
+      console.log(`[plans] ${count} declined offer(s) had a grant that was still held withdrawn`);
+    }
+    return count;
+  } catch (error) {
+    console.error(`[plans] declined offer grant sweep failed: ${error.message}`);
+    return 0;
+  }
+}
+
 /* A paid one-off engagement ends at its own single paid term. Ending it closes
    only that offer, withdraws only its unspent grant, and promotes whatever
    agreement still has time. */
@@ -537,7 +645,7 @@ export async function expireEndedOneOffAgreements() {
     );
     let count = 0;
     for (const row of ended) {
-      const result = await endAgreement(row.user_id, row.id);
+      const result = await endAgreement(row.user_id, row.id, { reason: "term" });
       if (result.ok) count += 1;
     }
     if (count > 0) {
@@ -550,15 +658,58 @@ export async function expireEndedOneOffAgreements() {
   }
 }
 
+/* A one-off carrier row exists only to carry the latest live engagement's
+   term. Its due time must be the true latest live engagement end, never an
+   earlier purchase's date. When no engagement has time left the carrier is
+   closed by the lapsed sweep. This keeps one date on the screen. */
+export async function syncCarrierPeriods() {
+  try {
+    const rows = await query(
+      `select s.user_id, s.current_period_end,
+              (select max(${OFFER_END_SQL})
+                 from custom_offers o join custom_requests r on r.id = o.request_id
+                where r.user_id = s.user_id and o.status = 'paid'
+                  and o.billing_period = 'one-off' and o.ended_at is null) as latest_end
+         from subscriptions s join plans p on p.id = s.plan_id
+        where coalesce(p.one_off_carrier, false) = true
+          and s.status in ('active', 'canceled')`
+    );
+    let changed = 0;
+    for (const row of rows) {
+      const target = row.latest_end || new Date().toISOString();
+      const current = row.current_period_end ? new Date(row.current_period_end).getTime() : 0;
+      if (Math.abs(current - new Date(target).getTime()) < 1000) continue;
+      await query(
+        `update subscriptions
+            set current_period_end = $2::timestamptz,
+                custom_offer_expires_at = $2::timestamptz,
+                updated_at = now()
+          where user_id = $1`,
+        [row.user_id, target]
+      );
+      changed += 1;
+    }
+    if (changed > 0) {
+      console.log(`[plans] ${changed} one-off carrier period(s) set to the latest live engagement end`);
+    }
+    return changed;
+  } catch (error) {
+    console.error(`[plans] carrier period sync failed: ${error.message}`);
+    return 0;
+  }
+}
+
 /* Every expiry rule in one place, so boot and the timer run the same work in
    the same order. Agreements are closed first (that is what withdraws their
    seats and grants and promotes what remains), then any lapsed row is closed. */
 export async function runPlanExpirySweeps() {
   const custom = await expireEndedCustomAgreements();
   const oneOff = await expireEndedOneOffAgreements();
+  const declined = await expireDeclinedOfferGrants();
+  const aligned = await syncCarrierPeriods();
   const standard = await expireLapsedSubscriptions();
   const lapsedCustom = await expireLapsedCustomSubscriptions();
-  return { custom, oneOff, standard, lapsedCustom };
+  return { custom, oneOff, declined, carrier: aligned, standard, lapsedCustom };
 }
 
 /* Run the sweep every minute while the server is up, so an unused account's

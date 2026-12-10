@@ -279,11 +279,21 @@ try {
   check("dashboard shows the offer benefits", (activeOffer?.benefits || []).includes("Priority support"), JSON.stringify(activeOffer?.benefits));
 
   const customSub = await customer("/api/subscriptions");
-  check("custom plan is active in subscriptions", customSub.body.planId?.startsWith("custom-") && customSub.body.active === true, `${customSub.body.planId} ${customSub.body.status}`);
+  check(
+    "the custom agreement runs beside the paid standard plan",
+    customSub.body.planId === "professional" &&
+      customSub.body.active === true &&
+      (customSub.body.usage?.agreements || []).some((item) => item.name === "Custom Growth"),
+    `${customSub.body.planId} ${customSub.body.status} agreements=${(customSub.body.usage?.agreements || []).length}`
+  );
 
   const overview = await customer("/api/overview");
-  check("overview reports the custom credit allowance", overview.body.limits?.creditLimit === 40000, `${overview.body.limits?.creditLimit}`);
-  check("overview reports the remaining custom credits", overview.body.limits?.creditsRemaining === 40000, `${overview.body.limits?.creditsRemaining}`);
+  check(
+    "overview reports the union of the standard allowance and the agreement grant",
+    overview.body.limits?.creditLimit === 50000,
+    `${overview.body.limits?.creditLimit}`
+  );
+  check("overview reports the remaining union balance", overview.body.limits?.creditsRemaining === 50000, `${overview.body.limits?.creditsRemaining}`);
 
   /* Refresh and a fresh login must show the same active offer. */
   const beforeLogout = JSON.stringify(afterPayment.body.activeOffer);

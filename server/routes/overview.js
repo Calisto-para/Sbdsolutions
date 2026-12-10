@@ -2,6 +2,7 @@ import express from "express";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import {
+  accountHasPaidAccess,
   agentUsage,
   creditBreakdown,
   currentPlan,
@@ -64,14 +65,18 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
        plan kept reporting its full allowance here, so the dashboard showed the
        old limit as if the plan still ran. A lapsed account reports only the
        credits it actually owns (bought packs), never the plan's allowance. */
-    const planActive = await subscriptionIsPaid(planInfo.subscription);
+    /* A paid standard plan supplies its allowance. A live agreement supplies
+       its own grant through the extra-credit balance, and never the standard
+       plan's allowance while that plan is unpaid. */
+    const standardPaid = await subscriptionIsPaid(planInfo.subscription);
+    const planActive = await accountHasPaidAccess(req.user.id, planInfo.subscription);
     const purchasedCredits = Math.max(0, Number(planInfo.subscription?.bonus_credits || 0));
-    const creditLimit = planActive
+    const creditLimit = standardPaid
       ? totalCreditAllowance(planInfo.plan, planInfo.subscription)
       : purchasedCredits;
     const breakdown = creditBreakdown(planInfo.plan, planInfo.subscription);
     const creditsUsed = Number(planInfo.subscription?.credits_used || 0);
-    const creditsRemaining = planActive
+    const creditsRemaining = standardPaid
       ? breakdown.remaining
       : breakdown.purchasedRemaining;
 

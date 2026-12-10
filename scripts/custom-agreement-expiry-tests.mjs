@@ -352,9 +352,13 @@ try {
   check("ending the one-off succeeds", endOneOff.status === 200, `${endOneOff.status} ${endOneOff.body.error || endOneOff.body.message || ""}`);
   const mixedAfter = await admin(`/api/admin/subscriptions/${ids.mixed}/expiry`);
   const oneOffAfter = offerRow(mixedAfter, ids.oneOffOffer);
-  check("only the one-off's unspent 800 credits were withdrawn", mixedAfter.body.subscription?.bonusCredits === 700, `${mixedAfter.body.subscription?.bonusCredits}`);
+  check(
+    "an early operator end keeps the one-off's 800 credits",
+    mixedAfter.body.subscription?.bonusCredits === 1500,
+    `${mixedAfter.body.subscription?.bonusCredits}`
+  );
   check("the recurring custom plan stayed in force", mixedAfter.body.subscription?.planId === ids.mixedPlan && mixedAfter.body.subscription?.storedStatus === "active", `${mixedAfter.body.subscription?.planId} ${mixedAfter.body.subscription?.storedStatus}`);
-  check("the grant records the exact withdrawal", oneOffAfter?.grantedCreditsExpiredAmount === 800, `${oneOffAfter?.grantedCreditsExpiredAmount}`);
+  check("the grant records no withdrawal on an early operator end", oneOffAfter?.grantedCreditsExpiredAmount == null, `${oneOffAfter?.grantedCreditsExpiredAmount}`);
   check("no other agreement was ended", offerRow(mixedAfter, ids.mixedOffer)?.endedAt == null);
   check("the ended one-off is not live", oneOffAfter?.live === false);
   check("the recurring plan is still live", offerRow(mixedAfter, ids.mixedOffer)?.live === true);
@@ -365,7 +369,7 @@ try {
   });
   check("ending the same one-off twice withdraws nothing more", endAgain.status === 200 && endAgain.body.agreement?.alreadyEnded === true, `${endAgain.status}`);
   const afterTwice = await admin(`/api/admin/subscriptions/${ids.mixed}/expiry`);
-  check("purchased credits survive the repeated request", afterTwice.body.subscription?.bonusCredits === 700, `${afterTwice.body.subscription?.bonusCredits}`);
+  check("purchased credits survive the repeated request", afterTwice.body.subscription?.bonusCredits === 1500, `${afterTwice.body.subscription?.bonusCredits}`);
 
   /* Reactivating the one-off restores its withdrawn grant once, not twice. */
   const restoreOneOff = await admin(`/api/admin/subscriptions/${ids.mixed}`, {
@@ -401,8 +405,8 @@ try {
   });
   check("ending a historical grant succeeds", endLegacy.status === 200, `${endLegacy.status} ${endLegacy.body.error || ""}`);
   const legacyAfter = await admin(`/api/admin/subscriptions/${ids.legacy}/expiry`);
-  check("the historical grant is withdrawn once", offerRow(legacyAfter, ids.legacyOffer)?.grantedCreditsExpiredAmount === 1000, `${offerRow(legacyAfter, ids.legacyOffer)?.grantedCreditsExpiredAmount}`);
-  check("the 300 purchased credits are kept", legacyAfter.body.subscription?.bonusCredits === 300, `${legacyAfter.body.subscription?.bonusCredits}`);
+  check("the historical grant records no withdrawal on an operator end", offerRow(legacyAfter, ids.legacyOffer)?.grantedCreditsExpiredAmount == null, `${offerRow(legacyAfter, ids.legacyOffer)?.grantedCreditsExpiredAmount}`);
+  check("the historical grant and the 300 purchased credits are kept", legacyAfter.body.subscription?.bonusCredits === 1300, `${legacyAfter.body.subscription?.bonusCredits}`);
 
   /* ---------- ownership is enforced ---------- */
   const foreign = await admin(`/api/admin/subscriptions/${ids.two}`, {

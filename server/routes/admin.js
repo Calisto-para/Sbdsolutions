@@ -1648,7 +1648,7 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
 
     const now = new Date();
     const sub = await one(
-      `select s.*, p.name as plan_name, p.one_off_carrier, p.credit_limit, p.staff_limit\n         from subscriptions s left join plans p on p.id = s.plan_id\n        where s.user_id = $1`,
+      `select s.*, p.name as plan_name, p.one_off_carrier, p.credit_limit, p.staff_limit,\n              coalesce(p.custom, false) as custom_plan\n         from subscriptions s left join plans p on p.id = s.plan_id\n        where s.user_id = $1`,
       [userId]
     );
     const offers = await query(
@@ -1703,14 +1703,32 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
           endsAt.getTime() > now.getTime() &&
           (!oneOff || !grantClosed)
       );
+      const declined = ["declined", "rejected", "withdrawn", "cancelled", "canceled"].includes(
+        String(offer.status || "").toLowerCase()
+      );
+      const retained = offer.credits_retained_at != null;
       let grantState;
-      if (!offer.granted_credits_expired_at) {
+      if (declined) {
+        grantState = grantClosed
+          ? `not granted — this offer is ${offer.status}, and the ${Number(
+              offer.granted_credits_expired_amount || 0
+            ).toLocaleString("en-GB")} credits it wrongly held were withdrawn`
+          : "not granted — this offer is " +
+            offer.status +
+            ", so it grants no credits and no services";
+      } else if (offer.status !== "paid" || !offer.activated_at) {
+        grantState = `not granted — this offer is ${offer.status} and was never activated, so it grants nothing`;
+      } else if (retained) {
+        grantState = `kept — the agreement ended early by an operator, so its ${Number(
+          offer.credits_retained_amount || 0
+        ).toLocaleString("en-GB")} paid-for credits were kept (rule: early end keeps credits); its services stopped`;
+      } else if (!offer.granted_credits_expired_at) {
         grantState =
           Number(offer.credits || 0) > 0
             ? "granted — credits are still in the account's balance and have not been expired yet"
             : "no credits granted with this offer";
       } else if (Number(offer.granted_credits_expired_amount || 0) > 0) {
-        grantState = `expired — ${Number(offer.granted_credits_expired_amount).toLocaleString("en-GB")} unused granted credits were withdrawn at that moment`;
+        grantState = `expired — ${Number(offer.granted_credits_expired_amount).toLocaleString("en-GB")} unused granted credits were withdrawn because the agreement reached its agreed end date`;
       } else {
         grantState = "expired — nothing left to withdraw (the grant was fully spent)";
       }
@@ -1726,6 +1744,16 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
         termEndsAt: offer.term_ends_at || null,
         computedEnd: offer.computed_end || null,
         endedAt: offer.ended_at || null,
+        endedReason: offer.ended_reason || "",
+        endedEarly: Boolean(offer.ended_early),
+        daysEarly:
+          offer.ended_at && endsAt
+            ? Math.max(
+                0,
+                Math.round((endsAt.getTime() - new Date(offer.ended_at).getTime()) / (24 * 60 * 60 * 1000))
+              )
+            : 0,
+        creditsRetained: Number(offer.credits_retained_amount || 0),
         offerValidUntil: offer.expires_at || null,
         credits: Number(offer.credits || 0),
         creditsGranted: offer.credits_granted == null ? null : Number(offer.credits_granted),
@@ -1747,7 +1775,72 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
       );
     }
     for (const offer of offerViews.filter((item) => item.endedAt)) {
-      explain.push(`Engagement "${offer.name}" was closed by an operator (ended_at is set), so it can never re-open the plan.`);
+      if (offer.endedReason === "term") {
+        explain.push(
+          `Agreement "${offer.name}" reached its agreed end ${new Date(offer.computedEnd).toISOString()}. It ended by itself: its services stopped and its unspent grant expired under the stated rule.`
+        );
+      } else if (offer.endedEarly) {
+        explain.push(
+          `Agreement "${offer.name}" was ended by an operator on ${new Date(offer.endedAt).toISOString()}, ${offer.daysEarly} day(s) before its agreed term end ${new Date(offer.computedEnd).toISOString()}. The terms ended early: its services stopped early. ${offer.creditsRetained.toLocaleString("en-GB")} granted credits were kept, because the rule is that an early operator end keeps paid-for credits.`
+        );
+      } else {
+        explain.push(
+          `Agreement "${offer.name}" was closed by an operator (ended_at is set), so it can never re-open the plan.`
+        );
+      }
+    }
+
+    /* The one date that governs a one-off account. */
+    const liveEngagements = offerViews.filter(
+      (item) => item.billingPeriod === "one-off" && item.status === "paid" && !item.endedAt && item.computedEnd && new Date(item.computedEnd) > now
+    );
+    const latestLiveEnd = liveEngagements.length
+      ? liveEngagements.reduce(
+          (latest, item) => (new Date(item.computedEnd) > new Date(latest) ? item.computedEnd : latest),
+          liveEngagements[0].computedEnd
+        )
+      : null;
+    if (sub?.one_off_carrier) {
+      const carrierEnd = sub.current_period_end || null;
+      if (latestLiveEnd && carrierEnd && Math.abs(new Date(carrierEnd) - new Date(latestLiveEnd)) > 1000) {
+        explain.push(
+          `The one-off carrier row shows ${new Date(carrierEnd).toISOString()}, but the true latest live engagement ends ${new Date(latestLiveEnd).toISOString()}. The engagement end governs; run \"Check this account\" to align the row.`
+        );
+      } else if (latestLiveEnd) {
+        explain.push(
+          `The one-off carrier row ends ${new Date(latestLiveEnd).toISOString()}, the true latest live engagement end. That single date governs the row.`
+        );
+      } else {
+        explain.push("The one-off carrier row has no live engagement left, so it is closing.");
+      }
+    }
+
+    /* What the stored balance can pay for right now, said plainly. */
+    const standardPlanActive =
+      Boolean(sub) &&
+      paidStatus &&
+      periodOpen &&
+      !sub.custom_plan &&
+      !sub.one_off_carrier;
+    const liveAgreements = offerViews.filter((item) => item.live);
+    const monthlyRoom = standardPlanActive
+      ? Math.max(0, Number(sub.credit_limit || 0) - Math.max(0, Number(sub.credits_used || 0)))
+      : 0;
+    const bonus = Math.max(0, Number(sub?.bonus_credits || 0));
+    const carried = Math.max(0, Number(sub?.carried_forward_credits || 0));
+    const spendableNow = entitlement.ok === true ? monthlyRoom + bonus + carried : 0;
+    let creditsState;
+    if (entitlement.ok !== true) {
+      creditsState =
+        "Not spendable now. No standard plan and no custom agreement is active, so no AI credit can be spent. The balances are kept and become spendable again when a plan or agreement is paid for.";
+    } else if (standardPlanActive && liveAgreements.length) {
+      creditsState = `Spendable now on the standard plan "${sub.plan_name}" and on ${liveAgreements.length} live custom agreement(s). Each agreement's grant is spent separately, so ending one takes back only what that agreement has left.`;
+    } else if (standardPlanActive) {
+      creditsState = `Spendable now on the standard plan "${sub.plan_name}".`;
+    } else {
+      creditsState = `Spendable now on the live custom agreement(s): ${liveAgreements
+        .map((item) => `"${item.name}" (ends ${new Date(item.computedEnd).toISOString()})`)
+        .join(", ")}.`;
     }
 
     res.json({
@@ -1779,6 +1872,45 @@ router.get("/subscriptions/:userId/expiry", async (req, res, next) => {
         : null,
       aiAccess: entitlement.ok === true,
       accessReason: entitlement.ok === true ? "" : entitlement.code || "SUBSCRIPTION_INACTIVE",
+      /* The single date that governs a one-off carrier row, and whether the
+         row currently agrees with it. */
+      carrier: {
+        rowEnd: sub?.current_period_end || null,
+        latestLiveEnd,
+        aligned:
+          !latestLiveEnd ||
+          !sub?.current_period_end ||
+          Math.abs(new Date(latestLiveEnd) - new Date(sub.current_period_end)) <= 1000,
+      },
+      /* What the balance means right now, by source. */
+      credits: {
+        spendableNow,
+        state: creditsState,
+        standardPlanActive,
+        liveAgreementCount: liveAgreements.length,
+        sources: [
+          ...(standardPlanActive
+            ? [
+                {
+                  name: `Standard plan "${sub.plan_name}" — this period's unused allowance`,
+                  credits: monthlyRoom,
+                  spendable: entitlement.ok === true,
+                },
+              ]
+            : []),
+          ...liveAgreements.map((item) => ({
+            name: `Agreement "${item.name}" grant — spent only by this agreement`,
+            credits: Math.max(0, Number(item.creditsRemaining ?? item.credits ?? 0)),
+            spendable: entitlement.ok === true,
+          })),
+          { name: "Purchased credits (never expire while the account is kept)", credits: bonus, spendable: entitlement.ok === true },
+          {
+            name: "Carried-forward credits (only usable inside a paid plan)",
+            credits: carried,
+            spendable: entitlement.ok === true,
+          },
+        ],
+      },
       explain,
       offers: offerViews,
     });
@@ -1942,6 +2074,8 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
           name: result.offer?.name,
           billingPeriod: result.offer?.billing_period,
           alreadyEnded: result.alreadyEnded,
+          endedEarly: Boolean(result.endedEarly),
+          creditsKept: result.kept || 0,
           withdrawnCredits: result.withdrawn,
           replacedBy: result.plan,
           reason: body.reason || "",
@@ -1955,7 +2089,7 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
         aiAccess: access.ok === true,
         message: result.alreadyEnded
           ? `Agreement "${result.offer?.name}" was already ended. Nothing changed.`
-          : `Agreement "${result.offer?.name}" ended. ${result.withdrawn ? `${result.withdrawn.toLocaleString("en-GB")} unused credits from this agreement were withdrawn. ` : ""}Other agreements and purchased credits were not changed.`,
+          : `Agreement "${result.offer?.name}" ended${result.endedEarly ? " early by operator" : ""}. ${result.withdrawn ? `${result.withdrawn.toLocaleString("en-GB")} unused credits were withdrawn because the agreement reached its agreed end. ` : ""}${result.kept ? `${result.kept.toLocaleString("en-GB")} granted credits were kept, because an early operator end keeps paid-for credits. ` : ""}Its services stopped. The standard plan and other agreements were not changed.`,
       });
     }
     if (body.agreementId && body.status === "active") {

@@ -461,6 +461,12 @@ try {
         (message.to || []).some((entry) => entry.email === process.env.ADMIN_EMAIL)
     );
     check("the operator received exactly one payment email", mail.length === 1, `${mail.length}`);
+    const feed = (await admin("/api/admin/notifications")).body.notifications || [];
+    check(
+      "the admin notification page lists the payment once",
+      feed.filter((item) => item.title === "Payment received" && /SBD-WH-STANDARD/.test(item.detail || "")).length === 1,
+      `${feed.filter((item) => item.title === "Payment received" && /SBD-WH-STANDARD/.test(item.detail || "")).length}`
+    );
   }
 
   /* ---------- 3c. the Paystack webhook path, when configured ---------- */
@@ -519,6 +525,12 @@ try {
     );
     const requestMail = mailbox.filter((message) => /New custom plan request/i.test(message.subject || ""));
     check("the operator received the custom request email", requestMail.length === 1, `${requestMail.length}`);
+    const feed = (await admin("/api/admin/notifications")).body.notifications || [];
+    check(
+      "the admin notification page lists the custom request",
+      feed.filter((item) => item.title === "New custom plan request" && /Need a custom plan for our team/.test(item.detail || "")).length === 1,
+      `${feed.filter((item) => item.title === "New custom plan request" && /Need a custom plan for our team/.test(item.detail || "")).length}`
+    );
 
     const ticket = await customer("/api/support", {
       method: "POST",

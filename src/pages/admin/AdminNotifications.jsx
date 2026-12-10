@@ -52,7 +52,7 @@ export default function AdminNotifications() {
         <div className="panel-head panel-head--row">
           <div>
             <h2>Notifications</h2>
-            <p>{unread} unread. Generated from real activity: registrations, payments, enquiries and support tickets.</p>
+            <p>{unread} unread. Generated from real activity: registrations, payments, custom requests, enquiries and support tickets.</p>
           </div>
           <div className="admin-filters">
             <select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter notifications">

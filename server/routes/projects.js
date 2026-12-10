@@ -4,6 +4,7 @@ import { z } from "zod";
 import { one, query } from "../db.js";
 import { env } from "../env.js";
 import { sendProjectEnquiryEmail, sendProjectEnquiryAcknowledgementEmail } from "../mail.js";
+import { notifyAdministrators } from "../notify.js";
 import { SERVICES, findService, startingPrice } from "../../shared/project-services.js";
 
 /* Public project enquiries. A submission is written to the database first and
@@ -107,6 +108,20 @@ router.post("/", limiter, async (req, res, next) => {
         where id = $1`,
       [row.id, delivered ? "sent" : "failed", notificationError]
     );
+
+    /* The operator's inbox already received the full enquiry above. This is the
+       in-app alert, so the same event never arrives as a second email. */
+    await notifyAdministrators({
+      key: `project-enquiry:${row.id}`,
+      kind: "project_enquiry",
+      level: "info",
+      title: "New project enquiry",
+      body: `${row.full_name} · ${row.email} · ${service.name}`,
+      link: "/admin?tab=projects",
+      email: false,
+      pushBody: "A new project enquiry arrived.",
+      tag: `sbd-project-enquiry-${row.id}`,
+    });
 
     /* The customer's own confirmation is best-effort too: the enquiry is already
        stored and the owner already notified, so a mail failure here is only

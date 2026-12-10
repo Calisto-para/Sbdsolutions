@@ -207,15 +207,17 @@ export function integrationStatus() {
 }
 
 export async function notificationFeed(adminId) {
-  const [users, payments, projects, tickets, reads] = await Promise.all([
+  const [users, payments, projects, tickets, customRequests, reads] = await Promise.all([
     query(
       `select id, full_name, email, created_at from users
         where role <> 'admin' order by created_at desc limit 15`
     ),
     query(
-      `select p.id, p.amount, p.currency, p.status, p.created_at, p.reference, u.full_name, u.email
+      `select p.id, p.amount, p.currency, p.status, p.created_at, p.verified_at,
+              coalesce(p.verified_at, p.created_at) as activity_at,
+              p.reference, u.full_name, u.email
          from payments p join users u on u.id = p.user_id
-        order by p.created_at desc limit 20`
+        order by coalesce(p.verified_at, p.created_at) desc limit 20`
     ),
     query(
       `select id, full_name as name, email, created_at, status from project_enquiries
@@ -225,6 +227,11 @@ export async function notificationFeed(adminId) {
       `select t.id, t.subject, t.status, t.created_at, u.full_name, u.email
          from support_tickets t join users u on u.id = t.user_id
         order by t.created_at desc limit 10`
+    ),
+    query(
+      `select r.id, r.title, r.status, r.created_at, r.updated_at, u.full_name, u.email
+         from custom_requests r join users u on u.id = r.user_id
+        order by r.created_at desc limit 15`
     ),
     query("select key from admin_notification_reads where user_id = $1", [adminId]),
   ]);
@@ -249,8 +256,18 @@ export async function notificationFeed(adminId) {
       type: failed ? "payment_failed" : row.status === "pending" ? "payment_pending" : "payment_paid",
       title: failed ? "Payment rejected" : row.status === "pending" ? "Payment awaiting verification" : "Payment received",
       detail: `${row.full_name} · ${row.currency} ${Number(row.amount).toFixed(2)}${row.reference ? ` · ${row.reference}` : ""}`,
-      createdAt: row.created_at,
+      createdAt: row.activity_at || row.created_at,
       href: "/admin?tab=payments",
+    });
+  }
+  for (const row of customRequests) {
+    items.push({
+      key: `custom_request:${row.id}`,
+      type: "custom_request",
+      title: "New custom plan request",
+      detail: `${row.full_name} · ${row.title}`,
+      createdAt: row.created_at,
+      href: "/admin?tab=custom",
     });
   }
   for (const row of projects) {

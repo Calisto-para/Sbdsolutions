@@ -143,6 +143,13 @@ app.get("/api/health", (req, res) => {
     emailProvider: emailProviderName,
     emailProviders: emailProviders(),
     emailProviderRequested: env.mail.provider || "",
+    /* Whether operator alerts have an address and an account. Booleans and a
+       count only — never the address itself. */
+    adminAlerts: {
+      recipientsConfigured: env.adminEmails.length > 0,
+      recipientCount: env.adminEmails.length,
+      adminPasswordConfigured: Boolean(env.adminPassword),
+    },
     /* Why the last outgoing message failed, if any: reason code and a short
        provider message with every email address stripped out. */
     mailStatus: mailStatusSnapshot(),

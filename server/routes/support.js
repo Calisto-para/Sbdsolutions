@@ -2,9 +2,7 @@ import express from "express";
 import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
-import { createNotification } from "../notify.js";
-import { env } from "../env.js";
-import { sendNotificationEmail } from "../mail.js";
+import { notifyAdministrators } from "../notify.js";
 
 const router = express.Router();
 router.use(requireOwnerAuth);
@@ -38,22 +36,22 @@ async function customerTicket(userId, id) {
   return one("select * from support_tickets where id = $1 and user_id = $2", [id, userId]);
 }
 
-async function notifyOperators(ticket, body) {
-  const recipients = String(env.ADMIN_EMAILS || env.ADMIN_EMAIL || "")
-    .split(/[,;]/)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  if (!recipients.length) return;
-  for (const to of recipients) {
-    await sendNotificationEmail(
-      {
-        title: `Support ticket: ${ticket.subject}`,
-        text: `A customer opened a support ticket.\n\n${body}\n\nOpen the operations dashboard to reply.`,
-        link: "/admin",
-      },
-      to
-    ).catch((error) => console.error("[support] operator email failed:", error?.message || error));
-  }
+/* One shared operator alert for every support event. It uses the real admin
+   accounts and their addresses; the old code read variable names the server
+   never defines, so it silently sent nothing. */
+async function notifyOperators(ticket, body, key) {
+  await notifyAdministrators({
+    key: key || `support-ticket:${ticket.id}`,
+    kind: "support_ticket",
+    level: ticket.priority === "urgent" ? "warning" : "info",
+    title: `Support ticket: ${ticket.subject}`,
+    body: `${ticket.subject} — ${ticket.priority || "normal"} priority`,
+    link: "/admin?tab=support",
+    emailSubject: `Support ticket: ${ticket.subject}`,
+    emailText: `A customer opened or updated a support ticket.\n\n${body}\n\nOpen the operations dashboard to reply.`,
+    pushBody: `Support ticket: ${ticket.subject}`,
+    tag: `sbd-support-${ticket.id}`,
+  });
 }
 
 router.get("/", async (req, res, next) => {
@@ -87,7 +85,11 @@ router.post("/", async (req, res, next) => {
       `insert into support_messages (ticket_id, author_role, author_id, body) values ($1, 'customer', $2, $3)`,
       [ticket.id, req.user.id, input.message]
     );
-    notifyOperators(ticket, `${req.user.full_name} (${req.user.email})\n\n${input.subject}\n\n${input.message}`);
+    await notifyOperators(
+      ticket,
+      `${req.user.full_name} (${req.user.email})\n\n${input.subject}\n\n${input.message}`,
+      `support-ticket:${ticket.id}`
+    );
     res.status(201).json({ ticket: { ...ticketView({ ...ticket, message_count: 1, last_message: input.message, last_author: "customer" }) } });
   } catch (error) {
     if (error?.name === "ZodError") {
@@ -132,8 +134,8 @@ router.post("/:id/messages", async (req, res, next) => {
     const input = replySchema.parse(req.body || {});
     const ticket = await customerTicket(req.user.id, req.params.id);
     if (!ticket) return res.status(404).json({ error: "Ticket not found." });
-    await query(
-      `insert into support_messages (ticket_id, author_role, author_id, body) values ($1, 'customer', $2, $3)`,
+    const message = await one(
+      `insert into support_messages (ticket_id, author_role, author_id, body) values ($1, 'customer', $2, $3) returning id`,
       [ticket.id, req.user.id, input.message]
     );
     await query(
@@ -143,7 +145,11 @@ router.post("/:id/messages", async (req, res, next) => {
         where id = $1`,
       [ticket.id]
     );
-    notifyOperators(ticket, `${req.user.full_name} replied to "${ticket.subject}".`);
+    await notifyOperators(
+      ticket,
+      `${req.user.full_name} replied to "${ticket.subject}".`,
+      `support-message:${message.id}`
+    );
     res.status(201).json({ ok: true });
   } catch (error) {
     if (error?.name === "ZodError") {

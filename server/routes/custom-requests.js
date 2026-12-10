@@ -3,6 +3,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
+import { notifyAdministrators } from "../notify.js";
 import {
   assistantLimitFor,
   creditBreakdown,
@@ -299,6 +300,29 @@ router.post("/", async (req, res, next) => {
         input.budget, input.billingPreference,
       ]
     );
+    /* Tell the operator team at once. The request is already saved, and the
+       helper never throws, so a mail or push problem cannot fail it. */
+    await notifyAdministrators({
+      key: `custom-request:${created.id}`,
+      kind: "custom_request",
+      level: "info",
+      title: "New custom plan request",
+      body: `${req.user.full_name || req.user.email} asked for ${created.title}.`,
+      link: "/admin?tab=custom",
+      emailSubject: `New custom plan request — ${created.title}`,
+      emailText: [
+        `${req.user.full_name || "A customer"} (${req.user.email}) submitted a custom plan request.`,
+        "",
+        `Title: ${created.title}`,
+        `Kind: ${created.kind}`,
+        `Product: ${created.product || "General"}`,
+        `Budget: ${created.budget || "not stated"}`,
+        "Open the operations dashboard to review it and send an offer.",
+      ].join("\n"),
+      pushBody: "A customer sent a custom plan request.",
+      tag: `sbd-custom-request-${created.id}`,
+    });
+
     res.status(201).json({ request: { id: created.id, status: created.status } });
   } catch (error) {
     if (error?.name === "ZodError") {

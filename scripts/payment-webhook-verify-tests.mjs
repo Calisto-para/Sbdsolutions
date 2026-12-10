@@ -18,6 +18,7 @@
 
 import http from "node:http";
 import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
 
 process.env.PGLITE_DIR = process.env.PGLITE_DIR || `/tmp/sbd-payment-webhook-${Date.now()}`;
 process.env.NODE_ENV = "development";
@@ -46,8 +47,22 @@ const PAYSTACK_HASH = "test-paystack-webhook-secret";
 /* ---------- fake provider verify APIs ---------- */
 const verified = {};
 const paystackVerified = {};
-const fake = http.createServer((req, res) => {
+const mailbox = [];
+const fake = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "POST" && url.pathname === "/v3/smtp/email") {
+    let raw = "";
+    for await (const part of req) raw += String(part);
+    try {
+      mailbox.push(JSON.parse(raw));
+    } catch {
+      mailbox.push({ raw });
+    }
+    res.statusCode = 201;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ messageId: `mail-${mailbox.length}` }));
+    return;
+  }
   if (url.pathname.startsWith("/transaction/verify/")) {
     const reference = decodeURIComponent(url.pathname.split("/").pop() || "");
     const record = paystackVerified[reference];
@@ -103,6 +118,11 @@ process.env.FLUTTERWAVE_API_URL = `http://127.0.0.1:${fakePort}`;
 process.env.PAYSTACK_SECRET_KEY = "sk_test_paystack";
 process.env.PAYSTACK_WEBHOOK_SECRET = PAYSTACK_HASH;
 process.env.PAYSTACK_API_URL = `http://127.0.0.1:${fakePort}`;
+process.env.BREVO_API_KEY = "xkeysib-test";
+process.env.BREVO_API_URL = `http://127.0.0.1:${fakePort}/v3/smtp/email`;
+process.env.EMAIL_PROVIDER = "brevo";
+process.env.MAIL_FROM = "SBD Solutions <hello@sbd.test>";
+process.env.MAIL_REPLY_TO = "";
 const BASE = `http://127.0.0.1:${process.env.PORT}`;
 const WEBHOOK = `${BASE}/api/webhooks/flutterwave`;
 
@@ -117,10 +137,11 @@ async function seed(query, one) {
   await applySchema(query);
 
   const user = async (key, name) => {
+    const passwordHash = await bcrypt.hash("CustomerPass123", 4);
     const row = await one(
       `insert into users (full_name, business_name, email, password_hash, email_verified_at, role)
-       values ($1,$2,$3,'x',now(),'customer') returning *`,
-      [name, `${name} Ltd`, `${key}@webhook.test`]
+       values ($1,$2,$3,$4,now(),'customer') returning *`,
+      [name, `${name} Ltd`, `${key}@webhook.test`, passwordHash]
     );
     ids[key] = row.id;
     return row;
@@ -250,7 +271,45 @@ async function seed(query, one) {
     paystackVerified[pay.reference] = { status: "success", amount: 65 };
   }
 
-  /* 5. the provider says the payment failed. */
+  /* 5. a one-day engagement that starts on a chosen future date. */
+  await user("engagement", "Engagement Buyer");
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled) values ($1,'starter','unpaid',false)`,
+    [ids.engagement]
+  );
+  {
+    const req = await one(
+      `insert into custom_requests (user_id, kind, title, email, requirements, status)
+       values ($1,'service','One-day engagement','engagement@webhook.test','One day of work','approved') returning *`,
+      [ids.engagement]
+    );
+    const pay = await payment("engagement", ids.engagement, {
+      planId: "custom",
+      amount: 40,
+      reference: "SBD-WH-ENGAGEMENT",
+      kind: "custom",
+    });
+    const offer = await one(
+      `insert into custom_offers
+         (request_id, name, price, currency, billing_period, credits, customer_limit, website_limit,
+          assistant_limit, staff_allowance, included_features, status, payment_id, responded_at,
+          term_days, starts_on, expires_at)
+       values ($1,'One Day Plan',40,'USD','one-off',500,10,1,1,1,'One day delivery','accepted',$2,now(),
+               1,'2027-03-01','2027-04-01T23:59:59Z')
+       returning *`,
+      [req.id, pay.id]
+    );
+    ids.engagementOffer = offer.id;
+  }
+
+  /* 6. a customer who will submit a custom request and a support ticket. */
+  await user("requester", "Requesting Customer");
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled) values ($1,'starter','unpaid',false)`,
+    [ids.requester]
+  );
+
+  /* 7. the provider says the payment failed. */
   await user("failed", "Failed Buyer");
   await query(
     `insert into subscriptions (user_id, plan_id, status, ai_enabled) values ($1,'starter','unpaid',false)`,
@@ -390,7 +449,21 @@ try {
     );
   }
 
-  /* ---------- 3b. the Paystack webhook path, when configured ---------- */
+  /* ---------- 3b. the operator is told once about the real payment ---------- */
+  {
+    await sleep(400);
+    const rows = (await admin("/api/notifications?limit=100")).body.notifications || [];
+    const alerts = rows.filter((row) => row.title === "Payment received");
+    check("the operator has one in-app payment alert after a webhook, a replay and a manual verify", alerts.length === 1, `${alerts.length}`);
+    const mail = mailbox.filter(
+      (message) =>
+        /^Payment received/i.test(message.subject || "") &&
+        (message.to || []).some((entry) => entry.email === process.env.ADMIN_EMAIL)
+    );
+    check("the operator received exactly one payment email", mail.length === 1, `${mail.length}`);
+  }
+
+  /* ---------- 3c. the Paystack webhook path, when configured ---------- */
   {
     const body = JSON.stringify({ event: "charge.success", data: { reference: "SBD-PS-BUSINESS" } });
     const bad = await fetch(`${BASE}/api/webhooks/paystack`, {
@@ -414,6 +487,67 @@ try {
       await sleep(250);
     }
     check("the Paystack webhook marked its invoice paid", preview?.body?.status === "paid", preview?.body?.status);
+  }
+
+  /* ---------- 3d. a customer request and a support ticket alert the operator ---------- */
+  const customer = session();
+  {
+    const loginCustomer = await customer("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: "requester@webhook.test", password: "CustomerPass123" }),
+    });
+    check("the requesting customer signs in", loginCustomer.status === 200, `${loginCustomer.status}`);
+
+    const request = await customer("/api/custom-requests", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: "subscription",
+        product: "Website chatbot",
+        title: "Need a custom plan for our team",
+        email: "requester@webhook.test",
+        requirements: "We need a custom plan with ten seats and 5000 credits for our support team.",
+        employeeCount: 10,
+      }),
+    });
+    check("the customer creates a custom request", request.status === 201, `${request.status} ${request.body.error || ""}`);
+    await sleep(300);
+    let rows = (await admin("/api/notifications?limit=100")).body.notifications || [];
+    check(
+      "the operator has one in-app custom request alert",
+      rows.filter((row) => row.title === "New custom plan request").length === 1,
+      `${rows.filter((row) => row.title === "New custom plan request").length}`
+    );
+    const requestMail = mailbox.filter((message) => /New custom plan request/i.test(message.subject || ""));
+    check("the operator received the custom request email", requestMail.length === 1, `${requestMail.length}`);
+
+    const ticket = await customer("/api/support", {
+      method: "POST",
+      body: JSON.stringify({ subject: "Cannot connect my chatbot", message: "The chatbot widget is not loading on my website today." }),
+    });
+    check("the customer opens a support ticket", ticket.status === 201, `${ticket.status} ${ticket.body.error || ""}`);
+    await sleep(300);
+    rows = (await admin("/api/notifications?limit=100")).body.notifications || [];
+    check(
+      "the operator has an in-app support alert",
+      rows.some((row) => /Support ticket: Cannot connect my chatbot/.test(row.title || "")),
+      `${rows.filter((row) => /Support ticket/.test(row.title || "")).length}`
+    );
+    const supportMail = mailbox.filter((message) => /Support ticket: Cannot connect my chatbot/.test(message.subject || ""));
+    check("the operator received the support ticket email", supportMail.length === 1, `${supportMail.length}`);
+  }
+
+  /* ---------- 3e. a one-day engagement uses the chosen start date ---------- */
+  {
+    const preview = await admin(`/api/admin/payments/${ids.engagementPayment}/preview`);
+    check(
+      "the one-day preview starts on the chosen date and lasts one day",
+      preview.body.term?.days === 1 &&
+        String(preview.body.term?.startsAt).startsWith("2027-03-01") &&
+        String(preview.body.term?.endsAt).startsWith("2027-03-02"),
+      JSON.stringify(preview.body.term)
+    );
+    const verify = await admin(`/api/admin/payments/${ids.engagementPayment}/verify`, { method: "POST" });
+    check("the one-day engagement is verified", verify.status === 200, `${verify.status} ${verify.body.error || ""}`);
   }
 
   /* ---------- 4. manual verify of a pending custom agreement ---------- */
@@ -497,6 +631,32 @@ try {
   check("the custom plan is in force", String(customSub?.plan_id || "").startsWith("custom-") && customSub?.status === "active", `${customSub?.plan_id} ${customSub?.status}`);
   check("the custom plan carries the agreed credit allowance once", Number(customSub?.plan_id ? (await one("select credit_limit from plans where id = $1", [customSub.plan_id]))?.credit_limit : 0) === 4000);
   check("the custom term starts now and ends in 30 days", Math.abs(new Date(customOffer.term_ends_at) - new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)) < 120000);
+
+  const engagementOffer = await one("select * from custom_offers where id = $1", [ids.engagementOffer]);
+  const engagementSub = await one("select * from subscriptions where user_id = $1", [ids.engagement]);
+  check(
+    "the one-day agreement ends exactly one day after the chosen start",
+    new Date(engagementOffer.term_ends_at).toISOString() === "2027-03-02T00:00:00.000Z",
+    new Date(engagementOffer.term_ends_at).toISOString()
+  );
+  check(
+    "the stored start date is the one the operator chose",
+    new Date(engagementOffer.starts_on).toISOString().slice(0, 10) === "2027-03-01",
+    String(engagementOffer.starts_on)
+  );
+  check("the one-day agreement is in force", engagementSub.status === "active", engagementSub.status);
+
+  const events = await query("select key from notification_events");
+  check("the payment event is recorded once", events.filter((row) => row.key === `payment:${ids.standardPayment}`).length === 1);
+  check("the custom request event is recorded once", events.filter((row) => /^custom-request:/.test(row.key)).length === 1);
+  check("the support ticket event is recorded once", events.filter((row) => /^support-ticket:/.test(row.key)).length === 1);
+  const adminRows = await query("select title from notifications where user_id = (select id from users where role = 'admin' limit 1)");
+  const paymentEvents = events.filter((row) => /^payment:/.test(row.key)).length;
+  check(
+    "each paid invoice has exactly one admin notification row",
+    adminRows.filter((row) => row.title === "Payment received").length === paymentEvents,
+    `${adminRows.filter((row) => row.title === "Payment received").length} rows for ${paymentEvents} paid invoices`
+  );
 
   const bothSub = await one("select * from subscriptions where user_id = $1", [ids.both]);
   const bothOffer = await one("select * from custom_offers where id = $1", [ids.bothOffer]);

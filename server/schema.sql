@@ -431,6 +431,14 @@ create table if not exists notifications (
   created_at timestamptz not null default now()
 );
 create unique index if not exists notifications_dedupe_idx on notifications (user_id, dedupe_key);
+
+/* One operator alert per real event, shared by every admin account and by the
+   direct email fallback. A webhook replay, a second Verify click or a retried
+   request can never announce the same event twice. */
+create table if not exists notification_events (
+  key text primary key,
+  created_at timestamptz not null default now()
+);
 create index if not exists notifications_user_idx on notifications (user_id, created_at desc);
 create index if not exists notifications_unread_idx on notifications (user_id, read_at) where read_at is null;
 
@@ -922,6 +930,10 @@ alter table custom_offers add column if not exists staff_allowance integer;
 alter table custom_offers add column if not exists term_days integer;
 alter table custom_offers add column if not exists activated_at timestamptz;
 alter table custom_offers add column if not exists term_ends_at timestamptz;
+/* The start date the operator chose for an engagement. When it is set, the
+   agreed number of days is counted from that date, not from the minute the
+   payment happened. */
+alter table custom_offers add column if not exists starts_on date;
 /* Every one-off grant is tracked against the offer that granted it. The
    remaining figure is reduced by chargeAiUsage() as the grant's credits are
    spent, so an expiry withdraws only this offer's unspent part. */

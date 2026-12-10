@@ -41,6 +41,7 @@ export default function Admin() {
   const { user, status, logout } = useAuth();
   const [tab, setTab] = useState("overview");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
 
   useEffect(() => {
     const tag = document.createElement("meta");
@@ -52,6 +53,25 @@ export default function Admin() {
 
   useEffect(() => {
     if (user?.role === "admin") document.title = "Operations | SBD Solutions";
+  }, [user]);
+
+  /* The badge counts the same feed the Notifications page shows, so it never
+     disagrees with the list. */
+  useEffect(() => {
+    if (user?.role !== "admin") return undefined;
+    let live = true;
+    const load = () =>
+      api("/admin/notifications")
+        .then((data) => {
+          if (live) setUnread(Number(data.unread || 0));
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 60000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
   }, [user]);
 
   if (status === "loading") return <div className="dash-loading">Loading…</div>;
@@ -112,6 +132,14 @@ export default function Admin() {
             <h1 className="dash-title">{SECTIONS.find((section) => section.key === tab)?.label}</h1>
             <p className="dash-sub">{user.email}</p>
           </div>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm admin-bell"
+            aria-label={`Notifications${unread ? `, ${unread} unread` : ""}`}
+            onClick={() => go("notifications")}
+          >
+            Notifications{unread ? ` · ${unread}` : ""}
+          </button>
           <div className="dash-user">
             <span className="dash-avatar" aria-hidden="true">
               {(user.fullName || "S").trim().charAt(0).toUpperCase()}

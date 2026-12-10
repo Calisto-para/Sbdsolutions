@@ -9,7 +9,7 @@ import { mailDiagnostics } from "../mail-check.js";
 import { sendTestEmail } from "../mail.js";
 import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
-import { activatePayment, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
+import { activatePayment, customEngagementTerm, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
 import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
@@ -508,16 +508,25 @@ router.get("/payments/:id/preview", async (req, res, next) => {
     );
 
     const kind = payment.kind || "plan";
-    const termDays =
-      kind === "custom" && offer
+    /* A one-off engagement uses the same term function as activation, so the
+       preview cannot promise different dates from the ones the customer gets. */
+    const agreedTerm =
+      kind === "custom" && offer && offer.billing_period === "one-off"
+        ? customEngagementTerm(offer)
+        : null;
+    const termDays = agreedTerm
+      ? agreedTerm.days
+      : kind === "custom" && offer
         ? Math.max(1, Number(offer.term_days || (offer.billing_period === "annual" ? 365 : 30)))
         : kind === "credits"
           ? 0
           : 30;
-    const termStart = new Date();
-    const termEnd = termDays
-      ? new Date(termStart.getTime() + termDays * 24 * 60 * 60 * 1000)
-      : null;
+    const termStart = agreedTerm?.startsAt || new Date();
+    const termEnd = agreedTerm
+      ? agreedTerm.endsAt
+      : termDays
+        ? new Date(termStart.getTime() + termDays * 24 * 60 * 60 * 1000)
+        : null;
     const creditsToGrant =
       kind === "credits"
         ? Number(payment.credit_amount || 0)
@@ -553,6 +562,7 @@ router.get("/payments/:id/preview", async (req, res, next) => {
             name: offer.name,
             billingPeriod: offer.billing_period,
             termDays,
+            startsOn: offer.starts_on || null,
             assistants: offer.assistant_limit ?? offer.website_limit ?? null,
             staff: offer.staff_allowance ?? null,
             features: String(offer.included_features || "")
@@ -2493,6 +2503,7 @@ router.get("/custom-requests/:id", async (req, res, next) => {
         assistantLimit: offer.assistant_limit == null ? null : Number(offer.assistant_limit),
         staffAllowance: offer.staff_allowance == null ? null : Number(offer.staff_allowance),
         termDays: offer.term_days, termEndsAt: offer.term_ends_at, activatedAt: offer.activated_at,
+        startsOn: offer.starts_on || null,
         includedFeatures: offer.included_features, conditions: offer.conditions, status: offer.status,
         revisionNote: offer.revision_note, paymentId: offer.payment_id, expiresAt: offer.expires_at,
         createdAt: offer.created_at,
@@ -2555,6 +2566,10 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
       /* How long a paid one-off engagement runs. "For a day" is 1; left empty
          the 30-day default applies when the offer is paid. */
       termDays: z.coerce.number().int().min(1).max(3650).optional(),
+      /* The operator picks the engagement start date and the last day the
+         customer may accept. The two never cut each other short. */
+      startDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the engagement start date.").optional(),
+      validUntil: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the date the offer is valid until.").optional(),
       expiresInDays: z.coerce.number().int().min(1).max(120).default(14),
       send: z.boolean().default(true),
     }).parse(req.body || {});
@@ -2573,15 +2588,19 @@ router.post("/custom-requests/:id/offers", async (req, res, next) => {
       `insert into custom_offers
          (request_id, name, description, price, currency, billing_period, credits, customer_limit,
           website_limit, assistant_limit, staff_allowance, zero_cost, included_features, conditions,
-          term_days, expires_at, status)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now() + ($16 || ' days')::interval, $17)
+          term_days, starts_on, expires_at, status)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::date,
+               case when $17::text = '' then now() + ($18 || ' days')::interval
+                    else ($17::text || 'T23:59:59.999Z')::timestamptz end,
+               $19)
        returning *`,
       [request.id, body.name, body.description, body.price, body.currency, body.billingPeriod,
        body.credits ?? null, body.customerLimit ?? null, body.websiteLimit ?? null,
        body.assistantLimit ?? null, staffAllowance, body.zeroCost,
        body.includedFeatures, body.conditions,
        body.billingPeriod === "one-off" ? body.termDays ?? null : null,
-       String(body.expiresInDays), body.send ? "sent" : "draft"]
+       body.billingPeriod === "one-off" ? body.startDate ?? null : null,
+       body.validUntil ?? "", String(body.expiresInDays), body.send ? "sent" : "draft"]
     );
     if (body.send) {
       await query("update custom_requests set status = 'offer_sent', updated_at = now() where id = $1", [request.id]);

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
-import { createNotification } from "./notify.js";
+import { createNotification, notifyAdministrators } from "./notify.js";
 import { recordCreditTransaction, subscriptionIsPaid } from "./plans.js";
 import { unblockService } from "./cancellation.js";
 
@@ -556,11 +556,33 @@ export function oneOffTermEnd(from = new Date(), days = ONE_OFF_TERM_DAYS) {
   return new Date(new Date(from).getTime() + length * 24 * 60 * 60 * 1000);
 }
 
+/* The agreed term of a one-off engagement. The operator may choose the start
+   date; the agreed number of days is counted from that date. When the date is
+   today or already past, the term starts at activation. The offer's "valid
+   until" date only limits when the customer may accept — it never shortens a
+   term the customer has already paid for. */
+export function customEngagementTerm(offer, from = new Date()) {
+  const termDays = Math.max(
+    1,
+    Number(offer?.term_days || (offer?.billing_period === "annual" ? 365 : 30))
+  );
+  const raw = offer?.starts_on;
+  const startOfDay = raw
+    ? raw instanceof Date
+      ? new Date(raw)
+      : new Date(`${String(raw).slice(0, 10)}T00:00:00.000Z`)
+    : null;
+  const validStart = startOfDay && !Number.isNaN(startOfDay.getTime());
+  const startsAt =
+    validStart && startOfDay.getTime() > new Date(from).getTime()
+      ? startOfDay
+      : new Date(from);
+  return { days: termDays, startsAt, endsAt: oneOffTermEnd(startsAt, termDays) };
+}
+
 /* When an offer's "valid until" date stops an engagement. The date the
-   customer is shown is a whole day, so the offer runs until that day ends
-   (UTC) — "valid until 6 Dec" ends when 7 Dec begins. It must never cut the
-   agreed term back to midnight: a plan granted at 09:00 for one day ends at
-   09:00 the next day, and that term end is used because it comes first. */
+   customer is shown is a whole day, so the offer ends when that day ends
+   (UTC) — "valid until 6 Dec" ends when 7 Dec begins. */
 export function offerEndDeadline(expiresAt) {
   if (!expiresAt) return null;
   const end = new Date(expiresAt);
@@ -663,19 +685,13 @@ async function applyOneOffOffer(payment, offer, terms) {
   const credits = Math.max(0, Number(offer.credits || 0));
   const grantedAt = new Date().toISOString();
   /* The operator may agree a shorter or longer run than the 30-day default
-     ("for a day" is one day). The term is stamped on the offer itself so each
-     engagement keeps its own end, independent of any later purchase. */
-  const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
-  const termEnd = oneOffTermEnd(new Date(grantedAt), termDays);
-  /* The engagement can never outlive the offer the customer accepted: its
-     "Offer valid until" day is a hard end, whichever is sooner. The term keeps
-     the clock time it was granted at, so a plan bought at 09:00 for one day
-     ends at 09:00 the next day rather than at midnight. */
-  const offerDeadline = offerEndDeadline(offer.expires_at);
-  const expiresAt =
-    offerDeadline && offerDeadline > new Date(grantedAt) && offerDeadline < termEnd
-      ? offerDeadline.toISOString()
-      : termEnd.toISOString();
+     ("for a day" is one day) and may choose the start date. The term is
+     stamped on the offer itself so each engagement keeps its own end,
+     independent of any later purchase. The offer's acceptance deadline does
+     not shorten the paid term. */
+  const term = customEngagementTerm(offer);
+  const termDays = term.days;
+  const expiresAt = term.endsAt.toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row
      has to exist before its terms can be recorded. */
@@ -1510,18 +1526,36 @@ export async function repairPaidPayment(payment, options = {}) {
 /* One confirmation to the customer and one to every administrator, after the
    payment has been independently verified. Deduplicated in the database. */
 async function notifyPaymentConfirmed({ payment, kind }) {
+  const plan = await one("select name from plans where id = $1", [
+    payment.target_plan_id || payment.plan_id,
+  ]).catch(() => null);
+  const planName = plan?.name || payment.plan_id || "your plan";
+  const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
+
+  /* The operator alert goes through the shared helper, so a webhook and the
+     admin Verify button behave the same and a replay is silent. */
+  await notifyAdministrators({
+    key: `payment:${payment.id}`,
+    kind: "payment",
+    level: "success",
+    title: "Payment received",
+    body: `${amount} confirmed for ${planName}.`,
+    link: "/admin?tab=payments",
+    emailSubject: `Payment received — ${amount}`,
+    emailText: `A verified payment of ${amount} was received for ${planName}. Reference: ${payment.reference || payment.id}.`,
+    pushBody: `Payment received: ${amount}.`,
+    tag: `sbd-admin-payment-${payment.id}`,
+  });
+
+  /* The customer confirmation is separate: a failure here must not stop the
+     operator alert above. */
   try {
-    const plan = await one("select name from plans where id = $1", [
-      payment.target_plan_id || payment.plan_id,
-    ]);
-    const planName = plan?.name || payment.plan_id || "your plan";
     const what =
       kind === "credits"
         ? `${Number(payment.credit_amount || 0).toLocaleString("en-GB")} additional SBD AI credits`
         : kind === "upgrade"
           ? `your upgrade to the ${planName} plan`
           : `the ${planName} plan`;
-    const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
     /* The confirmation belongs to the paying customer, so it goes to their
        registered account address — never the business support inbox, which is
        where the operator's own alerts go. */
@@ -1550,25 +1584,8 @@ async function notifyPaymentConfirmed({ payment, kind }) {
       pushBody: `Payment confirmed: ${amount}.`,
       tag: `sbd-payment-${payment.id}`,
     });
-
-    const admins = await query("select id from users where role = 'admin'");
-    for (const admin of admins) {
-      await createNotification({
-        userId: admin.id,
-        kind: "payment",
-        level: "success",
-        title: "Payment received",
-        body: `${amount} confirmed for ${planName}.`,
-        link: "/admin?tab=payments",
-        dedupeKey: `admin-payment:${payment.id}:${admin.id}`,
-        emailSubject: `Payment received — ${amount}`,
-        emailText: `A verified payment of ${amount} was received for ${planName}.`,
-        pushBody: `Payment received: ${amount}.`,
-        tag: `sbd-admin-payment-${payment.id}`,
-      });
-    }
   } catch (error) {
-    console.error(`[payments] confirmation notification failed: ${error.message}`);
+    console.error(`[payments] customer confirmation failed: ${error.message}`);
   }
 }
 

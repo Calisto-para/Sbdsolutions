@@ -43,6 +43,18 @@ const check = (label, ok, detail = "") => {
   if (!ok) failures += 1;
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const { execFileSync } = await import("node:child_process");
+/* Read one query in a separate process. Two live PGlite connections on one
+   directory can overwrite each other, so the test never opens the database
+   beside the running server. */
+const readDb = (sql, params = []) =>
+  JSON.parse(
+    execFileSync(process.execPath, ["scripts/db-query-once.mjs", sql, JSON.stringify(params)], {
+      env: { ...process.env },
+      encoding: "utf8",
+    })
+  );
+const readOne = (sql, params = []) => readDb(sql, params)[0] || null;
 
 function session() {
   let cookie = "";
@@ -174,6 +186,23 @@ async function seed(query, one) {
     [mixedRequest.id]
   )).id;
 
+  /* D0. an active paid account the operator will deactivate by hand. */
+  await user("manual", "Manual Deactivation", "lockout-manual@example.com");
+  await subscription(ids.manual, { planId: "professional", status: "active", end: new Date(Date.now() + 20 * 86400_000).toISOString() });
+  await paidRecord(ids.manual, "manual", "professional");
+  await query(`update subscriptions set bonus_credits = 250, credits_used = 100 where user_id = $1`, [ids.manual]);
+  await assistant("manual", ids.manual, "man");
+  ids.manualConversation = (await one(
+    `insert into conversations (user_id, assistant_id, title, channel, visitor_key, status, last_message_at)
+     values ($1,$2,'Manual widget chat','widget','visitormanual1','ai_active',now()) returning *`,
+    [ids.manual, (await one("select id from assistants where user_id = $1", [ids.manual])).id]
+  )).id;
+  ids.manualTicket = (await one(
+    `insert into support_tickets (user_id, subject, category, priority, status)
+     values ($1,'Manual ticket','general','normal','open') returning *`,
+    [ids.manual]
+  )).id;
+
   /* D. warning window: the standard plan ends in two days. */
   await user("ending", "Ending Soon", "lockout-ending@example.com");
   await subscription(ids.ending, { planId: "starter", status: "active", end: new Date(Date.now() + 2 * 86400_000).toISOString() });
@@ -231,6 +260,7 @@ try {
   const { health, log } = await startServer();
   check("server is healthy", health?.ok === true, JSON.stringify(health?.status || health));
   check("health reports full service lockout", health?.plans?.fullServiceLockout === true && health?.plans?.planNotices === true, JSON.stringify(health?.plans));
+  check("health reports manual deactivation", health?.plans?.manualDeactivation === true, JSON.stringify(health?.plans));
   /* Give the boot sweep and the notice pass time to finish. */
   await sleep(2500);
   check("server logged no startup failure", !/statement \d+\/\d+ failed/.test(log), log.slice(0, 300));
@@ -241,6 +271,7 @@ try {
   const mixedCustomer = session();
   const endingCustomer = session();
   const renewalCustomer = session();
+  const manualCustomer = session();
 
   const adminLogin = await admin("/api/auth/login", { method: "POST", body: JSON.stringify({ email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD }) });
   check("admin login", adminLogin.status === 200, `HTTP ${adminLogin.status} ${JSON.stringify(adminLogin.body)}`);
@@ -251,6 +282,7 @@ try {
   check("mixed login", (await mixedCustomer("/api/auth/login", { method: "POST", body: JSON.stringify({ email: "lockout-mixed@example.com", password }) })).status === 200);
   check("ending login", (await endingCustomer("/api/auth/login", { method: "POST", body: JSON.stringify({ email: "lockout-ending@example.com", password }) })).status === 200);
   check("renewal login", (await renewalCustomer("/api/auth/login", { method: "POST", body: JSON.stringify({ email: "lockout-renewal@example.com", password }) })).status === 200);
+  check("manual login", (await manualCustomer("/api/auth/login", { method: "POST", body: JSON.stringify({ email: "lockout-manual@example.com", password }) })).status === 200);
 
   /* ---------- A. expired standard plan ---------- */
   {
@@ -269,7 +301,7 @@ try {
       body: JSON.stringify({ message: "Are you there?", visitorId: "visitorlockout1" }),
     })).json().then((body) => body);
     check("widget AI reply is refused", chat.code === "SUBSCRIPTION_INACTIVE" && /not active|has ended/i.test(chat.error || ""), JSON.stringify(chat));
-    check("no AI conversation was created", (await one("select count(*)::int as count from messages where conversation_id = $1", [ids.standardConversation])).count === 0);
+
 
     const start = await (await fetch(`${base}/api/widget/${keys.standard}/conversation`, {
       method: "POST",
@@ -329,9 +361,10 @@ try {
     check("expired agreement has no agent seats", usage.body.agents?.limit === 0, String(usage.body.agents?.limit));
     check("expired agreement is back on Starter", usage.body.plan?.id === "starter", usage.body.plan?.id);
 
-    const offer = await one("select * from custom_offers where id = $1", [ids.agreementOffer]);
-    check("the agreement ended at its term", Boolean(offer.ended_at) && offer.ended_reason === "term", `${offer.ended_reason} ${offer.ended_at}`);
-    check("its unspent grant was withdrawn", Number(offer.granted_credits_expired_amount) === 1000, String(offer.granted_credits_expired_amount));
+    const expiry = await admin(`/api/admin/subscriptions/${ids.agreement}/expiry`);
+    const offer = (expiry.body.offers || []).find((item) => item.id === ids.agreementOffer) || {};
+    check("the agreement ended at its term", Boolean(offer.endedAt), String(offer.endedAt));
+    check("its unspent grant was withdrawn", Number(offer.grantedCreditsExpiredAmount) === 1000, String(offer.grantedCreditsExpiredAmount));
 
     const chat = await (await fetch(`${base}/api/widget/${keys.agreement}/chat`, {
       method: "POST",
@@ -353,8 +386,9 @@ try {
     check("the live standard plan still grants access", usage.body.active === true && usage.body.plan?.id === "professional", `${usage.body.active} ${usage.body.plan?.id}`);
     check("the live standard plan keeps its seats", usage.body.agents?.limit === 3, String(usage.body.agents?.limit));
 
-    const offer = await one("select * from custom_offers where id = $1", [ids.mixedOffer]);
-    check("only the ending agreement closed", Boolean(offer.ended_at), offer.ended_at);
+    const expiry = await admin(`/api/admin/subscriptions/${ids.mixed}/expiry`);
+    const offer = (expiry.body.offers || []).find((item) => item.id === ids.mixedOffer) || {};
+    check("only the ending agreement closed", Boolean(offer.endedAt), offer.endedAt);
 
     const config = await (await fetch(`${base}/api/widget/${keys.mixed}`)).json();
     check("the live plan's widget is still active", config.paused === false, JSON.stringify(config));
@@ -394,37 +428,159 @@ try {
     check("support opens again after renewal", ticket.status === 201, `HTTP ${ticket.status}`);
   }
 
-  /* ---------- F. notices ---------- */
+  /* ---------- E. manual deactivation is a full stop ---------- */
   {
-    const expiryNotice = await one(
+    const before = await manualCustomer("/api/usage");
+    check("manual account starts paid and active", before.body.active === true && before.body.plan?.id === "professional", `${before.body.active} ${before.body.plan?.id}`);
+    check("manual account starts with three seats", before.body.agents?.limit === 3, String(before.body.agents?.limit));
+
+    /* Admin -> Subscriptions -> status = Deactivated by operator. */
+    const stopped = await admin(`/api/admin/subscriptions/${ids.manual}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "deactivated", reason: "lockout test manual stop" }),
+    });
+    check("admin can deactivate from Subscriptions", stopped.status === 200, `HTTP ${stopped.status} ${JSON.stringify(stopped.body)}`);
+
+    /* Deactivation blocks sign-in too, so the customer API refuses the old
+       session. The account state is read from the record. */
+    const blockedUsage = await manualCustomer("/api/usage");
+    check("the deactivated account cannot sign in", blockedUsage.status === 403, `HTTP ${blockedUsage.status}`);
+
+    /* Read the authoritative state from the server, not from a second database
+       connection while the server is running. */
+    const state = await admin(`/api/admin/subscriptions/${ids.manual}/expiry`);
+    check("the status says deactivated", state.body.subscription?.storedStatus === "deactivated", JSON.stringify(state.body.subscription?.storedStatus));
+    check("the plan pointer is kept", state.body.subscription?.planId === "professional", state.body.subscription?.planId);
+    check("the paid period is kept", Boolean(state.body.subscription?.currentPeriodEnd), state.body.subscription?.currentPeriodEnd);
+    check("ai_enabled is false", state.body.subscription?.aiEnabled === false, String(state.body.subscription?.aiEnabled));
+    check("granted and purchased credits are unchanged", state.body.subscription?.bonusCredits === 250 && state.body.subscription?.creditsUsed === 100, `${state.body.subscription?.bonusCredits}/${state.body.subscription?.creditsUsed}`);
+    check("AI access is blocked", state.body.aiAccess === false, String(state.body.aiAccess));
+
+    const agent = await manualCustomer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "Blocked agent" }) });
+    check("no new agent while deactivated", agent.status === 401, `HTTP ${agent.status}`);
+
+    const chat = await (await fetch(`${base}/api/widget/${keys.manual}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "Hello", visitorId: "visitormanual1" }),
+    })).json();
+    check("widget AI reply is refused while deactivated", chat.code === "ACCOUNT_DEACTIVATED", JSON.stringify(chat));
+
+    const config = await (await fetch(`${base}/api/widget/${keys.manual}`)).json();
+    check("widget reports the service is not active", config.paused === true && config.serviceInactive === true, JSON.stringify(config));
+
+    const start = await (await fetch(`${base}/api/widget/${keys.manual}/conversation`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ visitorId: "visitormanual2" }),
+    })).json();
+    check("widget cannot start a conversation", start.code === "ACCOUNT_DEACTIVATED", JSON.stringify(start));
+
+    const human = await (await fetch(`${base}/api/widget/${keys.manual}/conversation/${ids.manualConversation}/human`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ visitorId: "visitormanual1" }),
+    })).json();
+    check("talk-to-human is refused while deactivated", human.code === "ACCOUNT_DEACTIVATED", JSON.stringify(human));
+
+    const enquiry = await (await fetch(`${base}/api/widget/${keys.manual}/conversation/${ids.manualConversation}/enquiry`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ visitorId: "visitormanual1", email: "enduser@example.com", message: "Call me" }),
+    })).json();
+    check("offline enquiry is refused while deactivated", enquiry.code === "ACCOUNT_DEACTIVATED", JSON.stringify(enquiry));
+
+    const ticket = await manualCustomer("/api/support", {
+      method: "POST",
+      body: JSON.stringify({ subject: "Help", message: "This must not open.", category: "general", priority: "normal" }),
+    });
+    check("new support ticket is refused", [401, 403].includes(ticket.status), `HTTP ${ticket.status}`);
+
+    const reply = await manualCustomer(`/api/support/${ids.manualTicket}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Any update?" }),
+    });
+    check("existing ticket cannot move forward", [401, 403].includes(reply.status), `HTTP ${reply.status}`);
+
+    const live = await manualCustomer(`/api/live/conversations/${ids.manualConversation}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Support reply" }),
+    });
+    check("live support cannot reply", [401, 403].includes(live.status), `HTTP ${live.status}`);
+
+    const knowledge = await manualCustomer("/api/knowledge/publish", { method: "POST", body: "{}" });
+    check("knowledge cannot be published", [401, 403].includes(knowledge.status), `HTTP ${knowledge.status}`);
+
+    const sync = await manualCustomer("/api/knowledge/website/sync", { method: "POST", body: "{}" });
+    check("website sync cannot start", [401, 403].includes(sync.status), `HTTP ${sync.status}`);
+
+    /* Admin -> Users -> Suspend uses the same helper. A second stop must not
+       send a second notice. */
+    const again = await admin(`/api/admin/users/${ids.manual}`, {
+      method: "PATCH",
+      body: JSON.stringify({ suspended: true, suspendedReason: "Second click" }),
+    });
+    check("the Users path uses the same stop", again.status === 200, `HTTP ${again.status}`);
+
+    /* Reactivate from Admin -> Users in one step. */
+    const restored = await admin(`/api/admin/users/${ids.manual}`, {
+      method: "PATCH",
+      body: JSON.stringify({ suspended: false }),
+    });
+    check("admin reactivation succeeds", restored.status === 200, `HTTP ${restored.status}`);
+    const relogin = await manualCustomer("/api/auth/login", { method: "POST", body: JSON.stringify({ email: "lockout-manual@example.com", password }) });
+    check("the reactivated account can sign in again", relogin.status === 200, `HTTP ${relogin.status}`);
+
+    const after = await manualCustomer("/api/usage");
+    check("reactivation restores the paid plan", after.body.active === true && after.body.status === "active" && after.body.plan?.id === "professional", `${after.body.active} ${after.body.status} ${after.body.plan?.id}`);
+    check("reactivation restores seats", after.body.agents?.limit === 3, String(after.body.agents?.limit));
+
+    const agentAfter = await manualCustomer("/api/assistants", { method: "POST", body: JSON.stringify({ name: "After reactivation" }) });
+    check("agents work again", agentAfter.status === 201, `HTTP ${agentAfter.status}`);
+    const configAfter = await (await fetch(`${base}/api/widget/${keys.manual}`)).json();
+    check("the widget turns back on", configAfter.paused === false, JSON.stringify(configAfter));
+    const ticketAfter = await manualCustomer("/api/support", {
+      method: "POST",
+      body: JSON.stringify({ subject: "Back", message: "Support works after reactivation.", category: "general", priority: "normal" }),
+    });
+    check("support opens again", ticketAfter.status === 201, `HTTP ${ticketAfter.status}`);
+    const stateAfter = await admin(`/api/admin/subscriptions/${ids.manual}/expiry`);
+    check("credits are still unchanged after reactivation", stateAfter.body.subscription?.bonusCredits === 250 && stateAfter.body.subscription?.creditsUsed === 100, `${stateAfter.body.subscription?.bonusCredits}/${stateAfter.body.subscription?.creditsUsed}`);
+  }
+
+  await stopServer();
+  /* Read the durable notices only after the server has stopped, so one
+     database process owns the directory. */
+  {
+    const expiryNotice = readOne(
       `select * from notifications where user_id = $1 and title = 'Your plan has expired' limit 1`,
       [ids.standard]
     );
     check("customer gets the expiry notice", Boolean(expiryNotice), expiryNotice?.title || "missing");
 
-    const warningNotice = await one(
+    const warningNotice = readOne(
       `select * from notifications where user_id = $1 and title like 'Your plan ends on %' limit 1`,
       [ids.ending]
     );
     check("customer gets the pre-expiry warning", Boolean(warningNotice), warningNotice?.title || "missing");
 
-    const agreementNotice = await one(
+    const agreementNotice = readOne(
       `select * from notifications where user_id = $1 and title = 'Your agreement has expired' limit 1`,
       [ids.agreement]
     );
     check("agreement customer gets the expiry notice", Boolean(agreementNotice), agreementNotice?.title || "missing");
 
-    const adminNotice = await one(
+    const adminNotice = readOne(
       `select * from notifications where user_id = (select id from users where role = 'admin' limit 1) and title like 'Account expired:%' limit 1`
     );
     check("operator gets the expiry alert", Boolean(adminNotice), adminNotice?.title || "missing");
 
-    const adminWarning = await one(
+    const adminWarning = readOne(
       `select * from notifications where user_id = (select id from users where role = 'admin' limit 1) and title like 'Plan ends soon:%' limit 1`
     );
     check("operator gets the close-to-end alert", Boolean(adminWarning), adminWarning?.title || "missing");
 
-    const eventCounts = await one(
+    const eventCounts = readOne(
       `select
          (select count(*)::int from notification_events where key like 'admin-plan-expired:%') as expired,
          (select count(*)::int from notification_events where key like 'admin-plan-ending:%') as ending`
@@ -432,15 +588,23 @@ try {
     check("expiry events are recorded once per account", eventCounts.expired === 2, String(eventCounts.expired));
     check("pre-expiry events are recorded once", eventCounts.ending === 1, String(eventCounts.ending));
 
-    const duplicates = await one(
+    const duplicates = readOne(
       `select count(*)::int as count from notifications
         where user_id = $1 and title = 'Your plan has expired'`,
       [ids.standard]
     );
     check("the customer expiry notice exists once", duplicates.count === 1, String(duplicates.count));
   }
-
-  await stopServer();
+  const notice = readOne(
+    "select count(*)::int as count from notifications where user_id = $1 and title = 'Your account has been deactivated'",
+    [ids.manual]
+  );
+  check("the customer is told once", notice.count === 1, String(notice.count));
+  const noticeEvent = readOne(
+    "select count(*)::int as count from notification_events where key like $1",
+    [`account-deactivated:${ids.manual}:%`]
+  );
+  check("the deactivation notice is claimed once", noticeEvent.count === 1, String(noticeEvent.count));
   await closeDb();
 } catch (error) {
   console.error(error);

@@ -13,6 +13,7 @@ import { activatePayment, customEngagementTerm, paymentEntitlementMissing, payme
 import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
+import { deactivateAccount, reactivateAccount } from "../account-deactivation.js";
 
 /* Operator area. Every route is admin-only and answers 404 to anyone else, so
    the area is invisible to clients. */
@@ -358,6 +359,16 @@ router.patch("/users/:id", async (req, res, next) => {
       return res.status(400).json({ error: "You cannot change your own account." });
     }
 
+    /* Suspend/Reactivate in Admin -> Users is the same full stop as the
+       Subscriptions status action. One helper owns both paths. */
+    let accountAction = null;
+    if (body.suspended !== undefined) {
+      accountAction = body.suspended
+        ? await deactivateAccount(id, { reason: body.suspendedReason || "Suspended by operator" })
+        : await reactivateAccount(id);
+      if (!accountAction.ok) return res.status(404).json({ error: accountAction.message });
+    }
+
     const updated = await one(
       `update users
           set role = coalesce($2, role),
@@ -399,6 +410,7 @@ router.patch("/users/:id", async (req, res, next) => {
       meta: {
         role: body.role ?? null,
         suspended: body.suspended ?? null,
+        fullServiceStop: body.suspended ?? null,
         agentAllowance: body.agentAllowance ?? null,
         staffAllowance: body.staffAllowance ?? null,
       },
@@ -419,9 +431,9 @@ router.patch("/users/:id", async (req, res, next) => {
             ? "Enterprise agent allowance cleared."
             : `${updated.full_name} can now create up to ${body.agentAllowance} AI agents.`
           : body.suspended === true
-            ? `${updated.full_name} can no longer sign in.`
+            ? `${updated.full_name} is now deactivated. All paid services are stopped; the plan, credits and data are kept.`
             : body.suspended === false
-              ? `${updated.full_name} can sign in again.`
+              ? `${updated.full_name} is reactivated. The plan, seats and services are back on.`
               : "Account updated.",
     });
   } catch (error) {
@@ -2152,7 +2164,7 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
   try {
     const body = z
       .object({
-        status: z.enum(["active", "past_due", "expired"]).optional(),
+        status: z.enum(["active", "past_due", "expired", "deactivated"]).optional(),
         planId: z.string().trim().min(1).max(60).optional(),
         /* Enterprise staff allowance is agreed per account; no number is
            invented by the platform. null clears it. */
@@ -2178,6 +2190,46 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
     const nextPlanId = body.planId || existing.plan_id;
     const plan = await one("select * from plans where id = $1", [nextPlanId]);
     if (!plan) return res.status(400).json({ error: "That plan does not exist." });
+    const account = await one("select suspended_at from users where id = $1", [userId]);
+
+    /* Manual deactivation from Admin -> Subscriptions is the same full stop as
+       Admin -> Users. It is not expiry: no agreement is ended and no credit is
+       withdrawn. */
+    if (body.status === "deactivated" && !body.agreementId) {
+      const result = await deactivateAccount(userId, { reason: body.reason || "Deactivated by operator" });
+      if (!result.ok) return res.status(404).json({ error: result.message });
+      await logAudit({
+        actorId: req.user.id,
+        action: "account.deactivate",
+        target: userId,
+        meta: { reason: body.reason || "", already: Boolean(result.already), source: "subscriptions" },
+      });
+      return res.json({
+        ok: true,
+        subscription: { userId, status: "deactivated", aiAccess: false },
+        already: Boolean(result.already),
+        noticeSent: Boolean(result.noticeSent),
+        message: result.message,
+      });
+    }
+
+    /* Active on a deactivated account restores it in one step, with no second
+       repair. */
+    if (body.status === "active" && !body.agreementId && (existing.status === "deactivated" || account?.suspended_at)) {
+      const result = await reactivateAccount(userId);
+      await logAudit({
+        actorId: req.user.id,
+        action: "account.reactivate",
+        target: userId,
+        meta: { reason: body.reason || "", source: "subscriptions" },
+      });
+      const access = await subscriptionEntitlement(userId, "website_ai");
+      return res.json({
+        ok: true,
+        subscription: { userId, status: "active", aiAccess: access.ok === true },
+        message: `${result.message} Website AI access is ${access.ok ? "enabled" : `blocked (${access.code})`}.`,
+      });
+    }
 
     /* A selected agreement is ended or restored on its own. No other
        agreement, plan, credit balance or service is changed. */

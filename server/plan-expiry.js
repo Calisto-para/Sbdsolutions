@@ -46,7 +46,7 @@ export async function expireLapsedSubscriptions() {
               ai_enabled = false,
               cancel_at_period_end = false,
               updated_at = now()
-        where status not in ('expired', 'unpaid', 'pending')
+        where status not in ('expired', 'unpaid', 'pending', 'deactivated')
           and current_period_end is not null
           and current_period_end <= now()
           and coalesce((select p.custom from plans p where p.id = subscriptions.plan_id), false) = false
@@ -548,8 +548,11 @@ export async function expireEndedCustomAgreements() {
   try {
     const ended = await query(
       `select o.id, r.user_id
-         from custom_offers o join custom_requests r on r.id = o.request_id
+         from custom_offers o
+         join custom_requests r on r.id = o.request_id
+         join users u on u.id = r.user_id
         where o.status = 'paid' and o.billing_period <> 'one-off'
+          and u.suspended_at is null
           and o.ended_at is null and ${OFFER_END_SQL} <= now()`
     );
     let count = 0;
@@ -641,8 +644,11 @@ export async function expireEndedOneOffAgreements() {
   try {
     const ended = await query(
       `select o.id, r.user_id
-         from custom_offers o join custom_requests r on r.id = o.request_id
+         from custom_offers o
+         join custom_requests r on r.id = o.request_id
+         join users u on u.id = r.user_id
         where o.status = 'paid' and o.billing_period = 'one-off'
+          and u.suspended_at is null
           and o.ended_at is null and ${OFFER_END_SQL} <= now()`
     );
     let count = 0;

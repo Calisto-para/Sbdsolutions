@@ -8,7 +8,7 @@ const when = (value) =>
     ? new Date(value).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })
     : "—";
 
-const STATUS_LABEL = { active: "Active", past_due: "Past due", expired: "Expired", canceled: "Cancelled" };
+const STATUS_LABEL = { active: "Active", past_due: "Past due", expired: "Expired", canceled: "Cancelled", deactivated: "Deactivated by operator" };
 
 function CancelModal({ row, onCancel, onClose }) {
   const [mode, setMode] = useState("end_of_period");
@@ -480,6 +480,14 @@ function StatusChangeModal({ row, nextStatus, onApply, onCancel }) {
               credits; reaching its agreed end date withdraws the unspent part.
             </p>
           ) : null}
+          {nextStatus === "deactivated" ? (
+            <p className="form-alert form-alert--warning">
+              Deactivating stops every paid service on this account now: the AI
+              agent, the public widget, human support, new agents and seats,
+              knowledge publishing and website sync. The plan, credits and data
+              are kept, and nothing is withdrawn. Reactivate later in one step.
+            </p>
+          ) : null}
           {nextStatus === "active" ? (
             <p className="form-alert form-alert--warning">
               Activating restores the paid period and the plan's agent,
@@ -549,11 +557,14 @@ export default function AdminSubscriptions() {
       setActivationModal(row);
       return;
     }
-    /* A custom plan or one-off carrier holds agreements. The request names
-       the agreement that is in force, never the customer id alone. */
-    if (row.customPlan && !row.customOffer?.id) {
-      setError("Open Expiry data and choose the agreement to change. This plan has no agreement id to target.");
-      return;
+    /* Deactivation is account-wide, so it never names one agreement. */
+    if (nextStatus !== "deactivated") {
+      /* A custom plan or one-off carrier holds agreements. The request names
+         the agreement that is in force, never the customer id alone. */
+      if (row.customPlan && !row.customOffer?.id) {
+        setError("Open Expiry data and choose the agreement to change. This plan has no agreement id to target.");
+        return;
+      }
     }
     setStatusConfirm({ row, nextStatus });
   };
@@ -561,8 +572,8 @@ export default function AdminSubscriptions() {
   const applyStatusChange = async (row, nextStatus) => {
     const ok = await change(row, {
       status: nextStatus,
-      agreementId: row.customPlan ? row.customOffer?.id : undefined,
-      reason: nextStatus === "active" ? "Verified payment on file" : "",
+      agreementId: nextStatus === "deactivated" ? undefined : row.customPlan ? row.customOffer?.id : undefined,
+      reason: nextStatus === "active" ? "Verified payment on file" : nextStatus === "deactivated" ? "Deactivated by operator" : "",
     });
     if (ok) setStatusConfirm(null);
   };
@@ -595,7 +606,7 @@ export default function AdminSubscriptions() {
           </div>
           <div className="admin-filters">
             <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
-              {["", "active", "canceled", "past_due", "expired"].map((value) => (
+              {["", "active", "canceled", "past_due", "expired", "deactivated"].map((value) => (
                 <option key={value || "all"} value={value}>{value ? STATUS_LABEL[value] || value : "All statuses"}</option>
               ))}
             </select>
@@ -655,7 +666,7 @@ export default function AdminSubscriptions() {
                       onChange={(event) => changeStatus(row, event.target.value)}
                       aria-label={`Status for ${row.customer.name}`}
                     >
-                      {["active", "past_due", "expired"].map((value) => (
+                      {["active", "past_due", "expired", "deactivated"].map((value) => (
                         <option key={value} value={value}>{STATUS_LABEL[value]}</option>
                       ))}
                       {status === "canceled" ? <option value="canceled">Cancelled</option> : null}
@@ -669,11 +680,13 @@ export default function AdminSubscriptions() {
                       <small className="ticket-meta">
                         {status === "canceled"
                           ? "Cancelled — no current paid period"
-                          : status === "past_due"
-                            ? "Past due"
-                            : status === "expired"
-                              ? "Expired"
-                              : "No active paid period"}
+                          : status === "deactivated"
+                            ? "Deactivated by operator — all services stopped"
+                            : status === "past_due"
+                              ? "Past due"
+                              : status === "expired"
+                                ? "Expired"
+                                : "No active paid period"}
                       </small>
                     )}
                   </td>
@@ -755,8 +768,9 @@ export default function AdminSubscriptions() {
         </div>
         <p className="ticket-meta">
           “Active” needs a verified plan payment on record, or a recorded reason for a complimentary/manual activation.
-          “Past due” and “Expired” block AI immediately. Cancel-at-period-end and renewal dates are preserved; changing a
-          plan does not reset the customer's used or purchased credits.
+          “Past due” and “Expired” block AI immediately. “Deactivated by operator” stops every paid service, keeps the plan,
+          credits and data, and never runs the expiry credit clawback. Cancel-at-period-end and renewal dates are preserved;
+          changing a plan does not reset the customer's used or purchased credits.
         </p>
 
       {statusConfirm ? (

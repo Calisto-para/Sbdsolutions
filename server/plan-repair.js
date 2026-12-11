@@ -369,7 +369,7 @@ export async function repairUnpaidStarterAccess() {
     const removed = await query(
       `delete from subscriptions s
         where s.plan_id = 'starter'
-          and s.status not in ('active', 'canceled')
+          and s.status not in ('active', 'canceled', 'deactivated')
           and not ${VERIFIED_PLAN_PAYMENT}
         returning s.user_id`
     );
@@ -551,9 +551,11 @@ export async function repairMissingCustomPlanSubscriptions() {
               sp.one_off_carrier as sub_one_off_carrier
          from custom_offers o
          join custom_requests r on r.id = o.request_id
+         join users u on u.id = r.user_id
          left join subscriptions s on s.user_id = r.user_id
          left join plans sp on sp.id = s.plan_id
-        where o.billing_period <> 'one-off'
+        where u.suspended_at is null
+          and o.billing_period <> 'one-off'
           and o.ended_at is null
           /* An agreement whose agreed term has passed is over. This pass runs
              on every boot, so without this check a restart would put an

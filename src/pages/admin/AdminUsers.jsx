@@ -87,14 +87,14 @@ export default function AdminUsers() {
   };
 
   const setSuspended = async (suspended) => {
-    const verb = suspended ? "Suspend" : "Reactivate";
-    if (!window.confirm(`${verb} ${detail.user.fullName}'s account?`)) return;
+    const verb = suspended ? "Deactivate" : "Reactivate";
+    if (!window.confirm(`${verb} ${detail.user.fullName}'s account? ${suspended ? "All paid services stop now. The plan, credits and data are kept." : "The plan, seats and services come back on."}`)) return;
     setSaving(true);
     setDetailError("");
     try {
       const result = await api(`/admin/users/${detail.user.id}`, {
         method: "PATCH",
-        body: { suspended, suspendedReason: suspended ? "Suspended by operator" : "" },
+        body: { suspended, suspendedReason: suspended ? "Deactivated by operator" : "" },
       });
       setDetail({
         ...detail,
@@ -277,7 +277,7 @@ export default function AdminUsers() {
                     disabled={saving}
                     onClick={() => setSuspended(!detail.user.suspended)}
                   >
-                    {detail.user.suspended ? "Reactivate account" : "Suspend account"}
+                    {detail.user.suspended ? "Reactivate account" : "Deactivate account"}
                   </button>
                 )}
                 {detail.user.id === me?.id ? (
@@ -460,7 +460,7 @@ export default function AdminUsers() {
 
               {detail.user.suspended ? (
                 <p className="form-alert form-alert--error">
-                  This account is suspended: sign-in is blocked and the API refuses its session.
+                  This account is deactivated: every paid service is stopped, sign-in is blocked, and the plan, credits and data are kept.
                 </p>
               ) : null}
 

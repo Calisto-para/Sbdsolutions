@@ -214,6 +214,11 @@ export async function concurrentAgreementTotals(userId, subscription) {
    row, or one live custom agreement. A standard plan and agreements are
    independent; either one alone is enough. */
 export async function accountHasPaidAccess(userId, subscription = null) {
+  if (!userId) return false;
+  /* An operator deactivation is a full stop, including agreements that still
+     have time. The row and credits stay; services do not. */
+  const account = await one("select suspended_at from users where id = $1", [userId]);
+  if (account?.suspended_at) return false;
   const sub = subscription || (await one("select * from subscriptions where user_id = $1", [userId]));
   if (await subscriptionIsPaid(sub)) return true;
   return (await liveCustomOffers(userId)).length > 0;
@@ -556,7 +561,17 @@ export async function subscriptionEntitlement(userId, service = "website_ai") {
     return {
       ok: false,
       code: "SUBSCRIPTION_INACTIVE",
-      message: "An active subscription is required to use the AI service. Choose a plan in Subscription to get started.",
+      message: "This service is not active. An active subscription is required to use the AI service. Choose a plan in Subscription to get started.",
+    };
+  }
+  /* Deactivation stops everything, even a live custom agreement. */
+  const account = await one("select suspended_at from users where id = $1", [userId]);
+  if (account?.suspended_at) {
+    return {
+      ok: false,
+      code: "ACCOUNT_DEACTIVATED",
+      message:
+        "This service is not active because the account has been deactivated by the operator. The owner can reactivate it from the admin panel.",
     };
   }
   if (service && (await isServiceBlocked(userId, service))) {
@@ -710,11 +725,14 @@ export async function currentPlan(userId) {
      minute sweep. Every plan-aware route goes through this function. A custom
      agreement is judged by the same due time, so a lapsed agreement cannot
      keep its allowances because nobody opened a page. */
+  const account = await one("select suspended_at from users where id = $1", [userId]);
+  const deactivated = Boolean(account?.suspended_at) || subscription?.status === "deactivated";
   const periodEnded =
     Boolean(subscription?.current_period_end) &&
     new Date(subscription.current_period_end) <= new Date();
   if (
     subscription &&
+    !deactivated &&
     (subscription.status === "active" || subscription.status === "canceled") &&
     periodEnded
   ) {
@@ -738,7 +756,7 @@ export async function currentPlan(userId) {
      Newly created subscriptions default to false; the first verified payment
      sets it to true. This keeps older accounts working without a separate
      migration pass. */
-  if (subscription && !subscription.ai_enabled) {
+  if (subscription && !subscription.ai_enabled && !deactivated) {
     const paid =
       subscription.status === "paid"
         ? true
@@ -760,7 +778,8 @@ export async function currentPlan(userId) {
      of currentPlan() sees the standard fallback plan, so no allowance can leak
      past the paid period. The stored custom plan is kept for history. */
   const customActive = Boolean(
-    storedPlan?.custom &&
+    !deactivated &&
+      storedPlan?.custom &&
       storedPlan.custom_request_id &&
       (await subscriptionIsPaid(subscription))
   );
@@ -768,13 +787,15 @@ export async function currentPlan(userId) {
      the usage screen show the unpaid Starter state, while `storedPlan` keeps
      the old row for history. Nothing from Starter is granted: access is still
      refused by subscriptionIsPaid() and accountHasPaidAccess(). */
-  const paidNow = await subscriptionIsPaid(subscription);
+  const paidNow = !deactivated && (await subscriptionIsPaid(subscription));
   const plan =
-    storedPlan?.custom && storedPlan.custom_request_id && !customActive
+    deactivated
       ? fallback
-      : paidNow || customActive
-        ? storedPlan || fallback
-        : fallback;
+      : storedPlan?.custom && storedPlan.custom_request_id && !customActive
+        ? fallback
+        : paidNow || customActive
+          ? storedPlan || fallback
+          : fallback;
   return { subscription, plan, storedPlan, customActive };
 }
 

@@ -5,7 +5,7 @@ import { query, one } from "../db.js";
 import { buildSystemPrompt, complete, recordAiCost } from "../ai.js";
 import { loadKnowledgeBase } from "../knowledge.js";
 import { requireActiveAiAccount, subscriptionEntitlement } from "../plans.js";
-import { ACCOUNT_INACTIVE_MESSAGE, accountServiceState } from "../access.js";
+import { ACCOUNT_INACTIVE_MESSAGE, accountBlockedBody, accountServiceState } from "../access.js";
 import { env } from "../env.js";
 import {
   sendChatLeadAcknowledgementEmail,
@@ -896,7 +896,7 @@ router.post("/:key/conversation", limiter, async (req, res, next) => {
        no AI reply. The visitor gets one clear message. */
     const service = await accountServiceState(assistant.user_id);
     if (!service.access) {
-      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+      return res.status(403).json(accountBlockedBody(service));
     }
     const body = z
       .object({ visitorId: z.string().trim().regex(/^[a-zA-Z0-9-]{8,64}$/) })
@@ -949,7 +949,7 @@ router.post("/:key/conversation/:id/human", limiter, async (req, res, next) => {
        request is refused before any queue state or notification is written. */
     const service = await accountServiceState(assistant.user_id);
     if (!service.access) {
-      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+      return res.status(403).json(accountBlockedBody(service));
     }
 
     const body = z
@@ -1112,7 +1112,7 @@ router.post("/:key/conversation/:id/enquiry", limiter, async (req, res, next) =>
        account cannot receive one. */
     const service = await accountServiceState(assistant.user_id);
     if (!service.access) {
-      return res.status(403).json({ error: ACCOUNT_INACTIVE_MESSAGE, code: "SUBSCRIPTION_INACTIVE" });
+      return res.status(403).json(accountBlockedBody(service));
     }
 
     const body = z

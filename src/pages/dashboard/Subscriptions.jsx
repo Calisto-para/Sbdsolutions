@@ -459,6 +459,7 @@ export default function Subscriptions() {
             Renews on {dateFormat.format(new Date(data.currentPeriodEnd))}.
             {data.autoRenew ? " Automatic renewal is on." : " Automatic renewal is off."} Plans are billed by the SBD
             team; every payment is recorded below. Website visitors are unlimited — SBD AI credits control usage.
+            Unused plan credits end with the plan. Purchased credits stay.
           </p>
         ) : null}
       </section>
@@ -535,6 +536,7 @@ export default function Subscriptions() {
                 This is the exact amount sent to the payment provider. If the rate changes before you pay, open the
                 invoice again to see and confirm the new amount.
               </p>
+              <p className="panel-note">Unused plan credits end with the plan. Purchased credits stay.</p>
             </div>
           ) : null}
 
@@ -642,6 +644,7 @@ export default function Subscriptions() {
             <p>
               Prices are in USD. You pay in your local currency where card payments support it — the exact amount is
               shown before you confirm. Upgrading adds the full new plan allowance to your existing credit balance.
+              Unused plan credits end with the plan. Purchased credits stay.
             </p>
           </div>
           <div className="field field--inline">
@@ -807,7 +810,7 @@ export default function Subscriptions() {
       <section className="panel">
         <div className="panel-head">
           <h2>Payment history</h2>
-          <p>Invoices, payments and their verification.</p>
+          <p>Invoices, payments and their verification. Unused plan credits end with the plan. Purchased credits stay.</p>
         </div>
         {data.payments.length ? (
           <div className="admin-table-wrap">

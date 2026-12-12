@@ -1579,6 +1579,7 @@ async function notifyPaymentConfirmed({ payment, kind }) {
         `Payment date: ${paidOn}`,
         `Payment status: Paid`,
         `${what.charAt(0).toUpperCase() + what.slice(1)} is active now.`,
+        "Unused plan credits end with the plan. Purchased credits stay.",
         "You can open the receipt and your balances in the dashboard.",
       ].join("\n"),
       pushBody: `Payment confirmed: ${amount}.`,

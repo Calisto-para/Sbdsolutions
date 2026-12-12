@@ -588,6 +588,17 @@ export async function expireLapsedCustomSubscriptions() {
           and s.status in ('active', 'canceled')
           and s.current_period_end is not null
           and s.current_period_end <= now()
+          /* The row is judged by the agreement's own term. A live agreement
+             keeps its plan even when the stored billing date has passed,
+             because the agreement itself still has time; only a row with no
+             live agreement behind it is closed here. */
+          and not exists (
+            select 1 from custom_offers o
+             where o.id = s.custom_offer_id
+               and o.ended_at is null
+               and o.status = 'paid'
+               and ${OFFER_END_SQL} > now()
+          )
         returning s.user_id`
     );
     if (rows.length > 0) {

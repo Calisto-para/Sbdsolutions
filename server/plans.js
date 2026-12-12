@@ -690,7 +690,15 @@ export async function subscriptionIsPaid(subscription) {
     subscription.status === "active" || subscription.status === "canceled";
   if (!paidStatus) return false;
   if (!subscription.current_period_end) return false;
-  return new Date(subscription.current_period_end) > new Date();
+  if (new Date(subscription.current_period_end) > new Date()) return true;
+  /* A row that sits on a custom agreement is judged by that agreement's own
+     term. While the agreement still has time, its plan, credits and seats
+     stay in force; the agreement sweep ends it at its agreed date. */
+  const planRow = subscription.plan_id
+    ? await one("select custom, custom_request_id from plans where id = $1", [subscription.plan_id])
+    : null;
+  if (!(planRow?.custom || planRow?.custom_request_id)) return false;
+  return (await liveCustomOffers(subscription.user_id)).length > 0;
 }
 
 /* Whether the subscription row sits on a custom plan. Used to tell the two
@@ -727,12 +735,27 @@ export async function currentPlan(userId) {
      keep its allowances because nobody opened a page. */
   const account = await one("select suspended_at from users where id = $1", [userId]);
   const deactivated = Boolean(account?.suspended_at) || subscription?.status === "deactivated";
+  /* A row that sits on a custom agreement is judged by that agreement's own
+     term, not by the billing-period column. The agreement sweeps end it at its
+     agreed date (or when an operator ends it), so a period date alone must not
+     end it early. `agreementLive` says the agreement still has time. */
+  let agreementRow = false;
+  let agreementLive = false;
+  if (subscription?.plan_id) {
+    const planFlag = await one(
+      "select custom, custom_request_id from plans where id = $1",
+      [subscription.plan_id]
+    );
+    agreementRow = Boolean(planFlag?.custom || planFlag?.custom_request_id);
+    agreementLive = agreementRow && (await liveCustomOffers(userId)).length > 0;
+  }
   const periodEnded =
     Boolean(subscription?.current_period_end) &&
     new Date(subscription.current_period_end) <= new Date();
   if (
     subscription &&
     !deactivated &&
+    !agreementRow &&
     (subscription.status === "active" || subscription.status === "canceled") &&
     periodEnded
   ) {
@@ -781,7 +804,7 @@ export async function currentPlan(userId) {
     !deactivated &&
       storedPlan?.custom &&
       storedPlan.custom_request_id &&
-      (await subscriptionIsPaid(subscription))
+      ((await subscriptionIsPaid(subscription)) || agreementLive)
   );
   /* A lapsed standard plan is not the plan in force any more. The report and
      the usage screen show the unpaid Starter state, while `storedPlan` keeps

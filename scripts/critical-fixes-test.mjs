@@ -75,6 +75,22 @@ const seed = {};
   seed.a = await makeBusiness("a", "Alpha");
   seed.b = await makeBusiness("b", "Beta");
 
+  /* Both businesses are on a paid Starter plan. Human support and the AI agent
+     are paid services, and the boot repair keeps a standard plan only when a
+     verified plan payment exists. */
+  for (const [key, entry] of Object.entries(seed)) {
+    await query(
+      `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+       values ($1, 'starter', 'active', true, now() + interval '30 days')`,
+      [entry.user.id]
+    );
+    await query(
+      `insert into payments (user_id, plan_id, amount, currency, status, method, kind, reference, verified_at)
+       values ($1,'starter',15,'USD','paid','card','plan',$2, now())`,
+      [entry.user.id, `critical-pay-${key}-${stamp}`]
+    );
+  }
+
   /* An active support representative of business A. */
   const staffUser = await one(
     `insert into users (full_name, business_name, email, phone, country, password_hash, role, email_verified_at)

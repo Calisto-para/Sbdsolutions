@@ -186,22 +186,9 @@ async function main() {
   const userId = login.body.user?.id;
   check("T1: userId from login", !!userId, userId);
 
-  // Create assistant
-  const created = await customer.request("/api/assistants", {
-    method: "POST",
-    body: JSON.stringify({ name: "Sched Cancel Bot", greeting: "Hi! How can I help?" }),
-  });
-  check("T1: create assistant", created.status === 201, JSON.stringify(created.body).slice(0, 80));
-  const publicKey = created.body.assistant?.publicKey || created.body.assistant?.public_key;
-  check("T1: assistant has public key", /^[a-f0-9]{16,64}$/.test(publicKey), publicKey);
-  // The widget returns welcomeMessage from the assistant's greeting field
-  const originalConfig = {
-    name: created.body.assistant?.name,
-    welcomeMessage: created.body.assistant?.greeting || created.body.assistant?.welcomeMessage,
-  };
-
-  /* Registration is unpaid by design. Activate the subscription the way a
-     verified payment (or an operator) does before testing billing periods. */
+  /* Registration is unpaid by design, and a new unpaid account has no plan
+     access. Activate the subscription the way a verified payment (or an
+     operator) does before the account creates an agent or tests billing. */
   const admin = makeClient();
   const adminLogin = await admin.request("/api/auth/login", {
     method: "POST",
@@ -214,6 +201,20 @@ async function main() {
     body: JSON.stringify({ status: "active", reason: "test fixture: paid subscription set up by operations" }),
   });
   check("T1: paid subscription activated", activated.status === 200, JSON.stringify(activated.body).slice(0, 100));
+
+  // Create assistant (the account now has a paid plan)
+  const created = await customer.request("/api/assistants", {
+    method: "POST",
+    body: JSON.stringify({ name: "Sched Cancel Bot", greeting: "Hi! How can I help?" }),
+  });
+  check("T1: create assistant", created.status === 201, JSON.stringify(created.body).slice(0, 80));
+  const publicKey = created.body.assistant?.publicKey || created.body.assistant?.public_key;
+  check("T1: assistant has public key", /^[a-f0-9]{16,64}$/.test(publicKey), publicKey);
+  // The widget returns welcomeMessage from the assistant's greeting field
+  const originalConfig = {
+    name: created.body.assistant?.name,
+    welcomeMessage: created.body.assistant?.greeting || created.body.assistant?.welcomeMessage,
+  };
 
   // Active subscription -> widget works
   const activeConfig = await customer.request(`/api/widget/${publicKey}`);
@@ -306,6 +307,14 @@ async function main() {
   check("T4: immediate customer login", immLogin.status === 200, JSON.stringify(immLogin.body).slice(0, 80));
   const immUserId = immLogin.body.user?.id;
   check("T4: immediate userId", !!immUserId, immUserId);
+
+  /* Same rule as T1: the fresh account is unpaid, so it has no plan access.
+     Activate it before it creates an agent. */
+  const immActivated = await admin.request(`/api/admin/subscriptions/${immUserId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "active", reason: "test fixture: paid subscription set up by operations" }),
+  });
+  check("T4: paid subscription activated", immActivated.status === 200, JSON.stringify(immActivated.body).slice(0, 100));
 
   const immCreated = await immediateCustomer.request("/api/assistants", {
     method: "POST",

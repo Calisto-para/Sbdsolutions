@@ -62,6 +62,13 @@ const seedBusiness = async (user, name) => {
      values ($1, 'starter', 'active', now(), now() + interval '30 days')`,
     [user.id]
   );
+  /* A real active plan has a verified payment behind it, so the boot-time
+     repair never clears the fixture's paid seat allowance. */
+  await query(
+    `insert into payments (user_id, plan_id, amount, currency, status, method, kind, reference, verified_at)
+     values ($1,'starter',15,'USD','paid','card','plan',$2, now())`,
+    [user.id, `p6-pay-${String(user.id).slice(0, 8)}-${stamp}`]
+  );
   const publicKey = `p6${String(user.id).slice(0, 8)}${stamp}`.padEnd(32, "0").slice(0, 32);
   return one(
     `insert into assistants (user_id, name, business_description, greeting, public_key, is_active)

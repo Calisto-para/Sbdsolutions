@@ -1,6 +1,16 @@
-import { spawn } from "node:child_process";
-import bcrypt from "bcryptjs";
-import { one } from "../server/db.js";
+/* Own throwaway database, created and migrated here, so this suite never
+   depends on a database another suite left behind. */
+process.env.PGLITE_DIR = process.env.PGLITE_DIR || `/tmp/sbd-custom-entitlement-${Date.now()}`;
+
+const { spawn } = await import("node:child_process");
+const bcrypt = (await import("bcryptjs")).default;
+const fs = (await import("node:fs")).default;
+const { one, query, closeDb } = await import("../server/db.js");
+
+const schema = fs.readFileSync("server/schema.sql", "utf8");
+for (const statement of schema.split(/;\s*\n/).map((part) => part.trim()).filter(Boolean)) {
+  await query(statement);
+}
 
 const base = "http://127.0.0.1:3112";
 const stamp = Date.now();
@@ -20,6 +30,8 @@ for (const [email, name, role] of [
     [name, email, hash, role]
   );
 }
+
+await closeDb();
 
 let child;
 /* The next test binds another port but shares the database file, so the

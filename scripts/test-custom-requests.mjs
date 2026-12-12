@@ -119,14 +119,24 @@ async function main() {
     }
     pass("server started");
 
-    /* /health answers before the schema is ready, so wait for a real
-       database-backed request instead of racing the migration. */
-    let admin = { status: 0, cookie: "" };
+    /* /health answers before the schema is ready. Wait for dbReady first:
+       hammering the auth routes during the migration would spend the auth
+       rate limit and make the later sign-in attempts fail. */
     const waitStarted = Date.now();
     while (Date.now() - waitStarted < 120000) {
-      admin = await call("/auth/login", { method: "POST", body: ADMIN });
-      if (admin.status !== 503) break;
+      try {
+        const probe = await fetch(`${BASE}/health`);
+        const state = await probe.json();
+        if (state.dbReady) break;
+      } catch {
+        /* not ready */
+      }
       await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    let admin = await call("/auth/login", { method: "POST", body: ADMIN });
+    for (let attempt = 0; admin.status === 503 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      admin = await call("/auth/login", { method: "POST", body: ADMIN });
     }
     check("operator signed in", admin.status === 200, `HTTP ${admin.status}`);
     if (admin.status !== 200) return;
@@ -276,28 +286,39 @@ async function main() {
     check("custom payment verified", customVerify.status === 200 && customVerify.data.ok === true, `HTTP ${customVerify.status} ${JSON.stringify(customVerify.data)}`);
 
     summary = await call("/subscriptions", { cookie: customer.cookie });
-    check("custom plan is active", summary.data.customActive === true && summary.data.plan?.custom === true);
-    check("employee allowance applied to the account", Number(summary.data.usage.staffLimit) === 12, String(summary.data.usage.staffLimit));
-    check("custom credits applied", Number(summary.data.usage.monthlyCreditsRemaining) === 40000, String(summary.data.usage.monthlyCreditsRemaining));
+    /* A standard plan and a custom agreement run side by side: the paid
+       Professional plan stays the plan in force, the agreement is reported as
+       active, its 12 seats add to the plan's 10, and its 40,000 credits are
+       granted into the extra-credit bucket so they survive a plan change. */
+    check(
+      "the live custom agreement is listed on the account",
+      (summary.data.usage.agreements || []).some((row) => row.id === offerId && row.staff === 12),
+      JSON.stringify(summary.data.usage.agreements || [])
+    );
+    check("standard plan is still the plan in force", summary.data.planId === "professional", summary.data.planId);
+    check("agreement seats add to the plan's 10", Number(summary.data.usage.staffLimit) === 22, String(summary.data.usage.staffLimit));
+    check("agreement credits granted once", Number(summary.data.usage.purchasedCreditsRemaining) === 40000, String(summary.data.usage.purchasedCreditsRemaining));
+    check("the plan's own credits are unchanged", Number(summary.data.usage.monthlyCreditsRemaining) === 10000, String(summary.data.usage.monthlyCreditsRemaining));
     check("activation date recorded", Boolean(summary.data.startedAt));
 
     const approved = await call("/custom-requests", { cookie: customer.cookie });
     check("request is approved for the customer", approved.data.requests?.find((row) => row.id === requestId)?.status === "approved");
 
-    for (let index = 1; index <= 12; index += 1) {
+    /* 22 seats = the agreement's 12 plus the Professional plan's 10. */
+    for (let index = 1; index <= 22; index += 1) {
       const invite = await call("/staff/invite", {
         method: "POST",
         cookie: customer.cookie,
         body: { email: `seat${index}@example.com`, fullName: `Seat ${index}`, role: "agent" },
       });
-      check(`seat ${index} of 12 allowed`, invite.status === 201, `HTTP ${invite.status} ${invite.data.error || ""}`);
+      check(`seat ${index} of 22 allowed`, invite.status === 201, `HTTP ${invite.status} ${invite.data.error || ""}`);
     }
-    const thirteenth = await call("/staff/invite", {
+    const beyond = await call("/staff/invite", {
       method: "POST",
       cookie: customer.cookie,
-      body: { email: "seat13@example.com", fullName: "Seat 13", role: "agent" },
+      body: { email: "seat23@example.com", fullName: "Seat 23", role: "agent" },
     });
-    check("allowance is enforced by the system", thirteenth.status >= 400 && /support staff/i.test(thirteenth.data.error || ""), `HTTP ${thirteenth.status} ${thirteenth.data.error}`);
+    check("allowance is enforced by the system", beyond.status >= 400 && /support staff/i.test(beyond.data.error || ""), `HTTP ${beyond.status} ${beyond.data.error}`);
 
     /* ---------- 4. Isolation ---------- */
     console.log("\n4. Customer isolation");

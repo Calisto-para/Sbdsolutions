@@ -33,10 +33,16 @@ export async function accountServiceState(userId) {
 
 /* Express middleware for routes that must not move an expired account forward.
    Reads are not blocked by this helper; each router decides which methods to
-   guard, so a customer can still see their account and payment history. */
+   guard, so a customer can still see their account and payment history.
+
+   A support representative works under the business owner's plan, not their
+   own account. `resolveSupportActor` has already checked that plan and set
+   `req.tenantOwnerId`, so the guard reads the business state for a staff
+   member. Without this, a representative whose own account has no plan could
+   not accept or answer a request even while the business is paid. */
 export async function requireActiveAccount(req, res, next) {
   try {
-    const state = await accountServiceState(req.user?.id);
+    const state = await accountServiceState(req.tenantOwnerId || req.user?.id);
     if (!state.access) {
       return res.status(403).json(accountBlockedBody(state));
     }

@@ -1,5 +1,15 @@
-import { spawn } from "node:child_process";
-import { query, one } from "/workspace/chats/21938d94d4d10cfd2777471b/server/db.js";
+/* Own throwaway database, created and migrated here, so this suite never
+   depends on a database another suite left behind. */
+process.env.PGLITE_DIR = process.env.PGLITE_DIR || `/tmp/sbd-phase5-${Date.now()}`;
+
+const { spawn } = await import("node:child_process");
+const fs = (await import("node:fs")).default;
+const { query, one, closeDb } = await import("../server/db.js");
+
+const schema = fs.readFileSync("server/schema.sql", "utf8");
+for (const statement of schema.split(/;\s*\n/).map((part) => part.trim()).filter(Boolean)) {
+  await query(statement);
+}
 
 const base = "http://127.0.0.1:3111";
 const email = `phase5-${Date.now()}@example.com`;
@@ -42,9 +52,15 @@ try {
   );
   check("seeded verified admin", Boolean(user?.id), email);
 
-  child = spawn("node", ["server/index.js"], { cwd: "/workspace/chats/21938d94d4d10cfd2777471b", env: { ...process.env, PORT: "3111" }, stdio: "ignore" });
-  for (let i = 0; i < 60; i++) {
-    try { await fetch(base + "/api/health"); break; } catch { await new Promise((r) => setTimeout(r, 500)); }
+  await closeDb();
+  child = spawn("node", ["server/index.js"], { cwd: process.cwd(), env: { ...process.env, PORT: "3111" }, stdio: "ignore" });
+  /* /api/health answers before the schema is ready, so wait for dbReady. */
+  for (let i = 0; i < 120; i++) {
+    try {
+      const probe = await (await fetch(base + "/api/health")).json();
+      if (probe.dbReady) break;
+    } catch { /* starting */ }
+    await new Promise((r) => setTimeout(r, 500));
   }
 
   const login = await call("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password: "Str0ngPass!23" }) }, "");

@@ -33,10 +33,8 @@ import staffRoutes from "./routes/staff.js";
 import { pushConfigured, pushPublicConfig } from "./push.js";
 import { startSupportQueueSweeper } from "./support-settings.js";
 import { startAutoRenewSweeper } from "./renewals.js";
-import {
-  expireLapsedSubscriptions,
-  startPlanExpirySweeper,
-} from "./plan-expiry.js";
+import { runPlanExpirySweeps, startPlanExpirySweeper } from "./plan-expiry.js";
+import { loadMailStatus } from "./mail.js";
 import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
@@ -148,6 +146,13 @@ app.get("/api/health", (req, res) => {
     emailProvider: emailProviderName,
     emailProviders: emailProviders(),
     emailProviderRequested: env.mail.provider || "",
+    /* Whether operator alerts have an address and an account. Booleans and a
+       count only — never the address itself. */
+    adminAlerts: {
+      recipientsConfigured: env.adminEmails.length > 0,
+      recipientCount: env.adminEmails.length,
+      adminPasswordConfigured: Boolean(env.adminPassword),
+    },
     /* Why the last outgoing message failed, if any: reason code and a short
        provider message with every email address stripped out. */
     mailStatus: mailStatusSnapshot(),
@@ -180,7 +185,18 @@ app.get("/api/health", (req, res) => {
        the running server carries. Lets a deploy be confirmed from outside. */
     plans: {
       expirySweep: planExpiryStarted,
-      engine: "due-time-v3",
+      /* Bumped when the expiry rules change, so a deploy can be confirmed
+         from outside without reading the database. */
+      engine: "due-time-v8",
+      customAgreementExpiry: true,
+      legacyPlanRepair: true,
+      concurrentPlans: true,
+      /* Expiry now stops every paid service, not only credits, and sends the
+         pre-expiry and expiry notices. */
+      fullServiceLockout: true,
+      planNotices: true,
+      /* Admin deactivation uses the same full stop, with no credit clawback. */
+      manualDeactivation: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
        is configured. No address, no tenant data. */
@@ -552,15 +568,24 @@ async function connectDatabase(attempt = 1) {
       repairPaidInvoiceEntitlements,
       repairUnpaidStarterAccess,
       repairMissingCustomPlanSubscriptions,
+      repairLegacyPlanAccess,
     } = await import("./plan-repair.js");
     await repairUnpaidStarterAccess();
     await repairMissingCustomPlanSubscriptions();
+    /* Accounts the old code left wrong: an agreement past its agreed end is
+       ended with its services, and a standard plan labelled paid without a
+       verified payment returns to unpaid. Safe to run on every boot; every
+       row it changes is logged first. */
+    await repairLegacyPlanAccess();
 
-    /* Every account whose paid period has already ended is marked expired
-       before it can be read as active again. This also corrects existing rows
-       left `active` by the old behaviour, and repeats every minute while the
-       server runs, so a period end is applied the moment it passes. */
-    await expireLapsedSubscriptions();
+    /* Every agreement and account whose paid period has already ended is
+       closed before it can be read as active again. This also corrects
+       existing rows left `active` by the old behaviour, and repeats every
+       minute while the server runs, so an agreed end date is applied at that
+       moment with no page load. Agreements are closed before the row sweep so
+       their seats and grants are withdrawn in the same pass. */
+    await runPlanExpirySweeps();
+    await loadMailStatus();
 
     dbState.ready = true;
     dbState.error = null;

@@ -1,6 +1,12 @@
 import { query, one } from "./db.js";
 import { env } from "./env.js";
-import { activeOneOffTotals, currentPlan, subscriptionIsPaid } from "./plans.js";
+import {
+  accountHasPaidAccess,
+  activeOneOffTotals,
+  concurrentAgreementTotals,
+  currentPlan,
+  subscriptionIsPaid,
+} from "./plans.js";
 import { randomToken, hashToken, hashPassword, checkPassword } from "./auth.js";
 import { sendNotificationEmail } from "./mail.js";
 import { createNotification } from "./notify.js";
@@ -100,10 +106,17 @@ export async function staffSeatInfo(ownerId) {
   const { subscription, plan, customActive } = await currentPlan(ownerId);
   /* A lapsed or unpaid subscription has no seat allowance: staff features are
      part of a paid plan. Existing staff records are still listed and kept. */
-  const paid = await subscriptionIsPaid(subscription);
-  /* Active one-off engagements add their agreed support seats to the plan. */
+  const paid = await accountHasPaidAccess(ownerId, subscription);
+  const standardPaid = await subscriptionIsPaid(subscription);
+  /* Active engagements and custom agreements add their agreed support seats.
+     The standard plan's own seats count only while its paid period is open. */
   const extras = paid ? await activeOneOffTotals(ownerId) : { agents: 0, staff: 0, count: 0 };
-  const limit = paid ? staffLimitFor(plan, subscription) + extras.staff : 0;
+  const concurrent = paid
+    ? await concurrentAgreementTotals(ownerId, subscription)
+    : { agents: 0, staff: 0, count: 0 };
+  const limit = paid
+    ? (standardPaid ? staffLimitFor(plan, subscription) : 0) + extras.staff + concurrent.staff
+    : 0;
   const used = await seatCount(ownerId);
   return {
     used,

@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { env } from "./env.js";
+import { one, query } from "./db.js";
 
 const REQUEST_TIMEOUT_MS = 15000;
 
@@ -35,7 +36,56 @@ const cleanReplyTo = (value) => firstEmail(value) || firstEmail(env.mail.replyTo
 
 /* Kept in memory so /api/health can say why the last send failed without
    exposing keys, addresses or message bodies. */
-const mailState = { lastSuccessAt: null, lastSuccessProvider: "", lastFailure: null };
+const mailState = {
+  lastSuccessAt: null,
+  lastSuccessProvider: "",
+  lastFailure: null,
+  lastAttemptAt: null,
+};
+
+/* A send result is kept in the database as well as in memory. Health then
+   still shows the last success after Render restarts the service, which is the
+   question an empty lastSuccessAt always raises. Logging is best-effort: it
+   must never stop a message. */
+async function recordMailEvent(status, provider, reason = "", detail = "") {
+  mailState.lastAttemptAt = new Date().toISOString();
+  try {
+    await query(
+      `insert into mail_events (provider, status, reason, detail) values ($1, $2, $3, $4)`,
+      [String(provider || "").slice(0, 40), status, String(reason || "").slice(0, 80), String(detail || "").slice(0, 300)]
+    );
+  } catch {
+    /* The database may not be ready yet (a verification email at boot). */
+  }
+}
+
+/* Load the recorded history once the schema is ready, so health is not blank
+   after every deploy. */
+export async function loadMailStatus() {
+  try {
+    const sent = await one(
+      `select provider, created_at from mail_events where status = 'sent' order by created_at desc limit 1`
+    );
+    if (sent) {
+      mailState.lastSuccessAt = sent.created_at;
+      mailState.lastSuccessProvider = sent.provider || "";
+    }
+    const failed = await one(
+      `select provider, reason, detail, created_at from mail_events
+        where status = 'failed' order by created_at desc limit 1`
+    );
+    if (failed) {
+      mailState.lastFailure = {
+        at: failed.created_at,
+        provider: failed.provider || "",
+        reason: failed.reason || "provider_error",
+        detail: failed.detail || "",
+      };
+    }
+  } catch (error) {
+    console.error(`[mail] could not load the recorded send history: ${error.message}`);
+  }
+}
 
 const reasonFor = (message) => {
   const text = String(message || "");
@@ -58,6 +108,7 @@ export function mailStatusSnapshot() {
     lastSuccessAt: mailState.lastSuccessAt,
     lastSuccessProvider: mailState.lastSuccessProvider,
     lastFailure: mailState.lastFailure,
+    lastAttemptAt: mailState.lastAttemptAt,
   };
 }
 
@@ -162,6 +213,7 @@ async function send({ to, subject, text, html, link, replyTo }) {
   if (!order.length) {
     console.log(`[mail] No email provider configured. ${subject} -> ${to}`);
     console.log(`[mail] link: ${link}`);
+    await recordMailEvent("failed", "none", "no_provider", "No email provider is configured.");
     return { delivered: false, previewUrl: link };
   }
 
@@ -171,6 +223,7 @@ async function send({ to, subject, text, html, link, replyTo }) {
   const recipients = [...new Set(toList(to).map(firstEmail).filter(Boolean))];
   if (!recipients.length) {
     console.error(`[mail] "${subject}" has no valid recipient — not sent.`);
+    await recordMailEvent("failed", order[0], "no_recipient", "No valid recipient address.");
     return { delivered: false, previewUrl: link, failures: ["no valid recipient address"] };
   }
   for (const name of order) {
@@ -187,6 +240,7 @@ async function send({ to, subject, text, html, link, replyTo }) {
       mailState.lastSuccessAt = new Date().toISOString();
       mailState.lastSuccessProvider = name;
       mailState.lastFailure = null;
+      await recordMailEvent("sent", name);
       return { delivered: true, provider: name };
     } catch (error) {
       failures.push(`${name}: ${error.message}`);
@@ -201,6 +255,13 @@ async function send({ to, subject, text, html, link, replyTo }) {
   }
 
   console.error(`[mail] every provider failed for ${to} — ${failures.join(" | ")}`);
+  const last = mailState.lastFailure || {};
+  await recordMailEvent(
+    "failed",
+    last.provider || order[0],
+    last.reason || "provider_error",
+    last.detail || String(failures[0] || "").slice(0, 300)
+  );
   return { delivered: false, previewUrl: link, failures };
 }
 

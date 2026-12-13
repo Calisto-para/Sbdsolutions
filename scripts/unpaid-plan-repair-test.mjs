@@ -55,11 +55,11 @@ const setSubscription = (user, planId, status, { aiEnabled = false, future = tru
     [user.id, planId, status, aiEnabled, future]
   );
 
-const addPayment = (user, status) =>
+const addPayment = (user, status, planId = "starter", amount = 15) =>
   one(
     `insert into payments (user_id, plan_id, amount, currency, status, reference)
-     values ($1, 'starter', 15, 'USD', $2, $3) returning *`,
-    [user.id, status, `SBD-${String(user.id).slice(0, 8)}-${stamp}-${Math.random().toString(36).slice(2, 6)}`]
+     values ($1, $2, $3, 'USD', $4, $5) returning *`,
+    [user.id, planId, amount, status, `SBD-${user.id.slice(0, 8)}-${stamp}-${Math.random().toString(36).slice(2, 6)}`]
   );
 
 /* ---------- accounts that reproduce the bug ---------- */
@@ -80,6 +80,9 @@ const starterPayment = await addPayment(paidStarter, "paid");
 
 const paidProfessional = await seedUser("Paid Professional", `repair-paid-pro-${stamp}@example.com`);
 await setSubscription(paidProfessional, "professional", "active", { aiEnabled: true });
+/* A paid plan is only provably paid when its own verified payment exists; the
+   fixture states it, as a real purchase would. */
+await addPayment(paidProfessional, "paid", "professional", 35);
 const paidBefore = await one("select * from subscriptions where user_id = $1", [paidStarter.id]);
 const proBefore = await one("select * from subscriptions where user_id = $1", [paidProfessional.id]);
 await closeDb();

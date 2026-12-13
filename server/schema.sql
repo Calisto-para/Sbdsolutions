@@ -172,18 +172,26 @@ on conflict (id) do update
       token_price_hidden = excluded.token_price_hidden,
       underlying_cost = excluded.underlying_cost;
 
+/* A subscription row is unpaid and closed when it is created. Only a verified
+   payment (or an operator's explicit activation) may open a paid period. The
+   old defaults were status 'active' and a period ending 30 days ahead, so any
+   INSERT that named only a plan id handed out a free month of paid access. */
 create table if not exists subscriptions (
   user_id uuid primary key references users(id) on delete cascade,
   plan_id text not null references plans(id) default 'starter',
-  status text not null default 'active',
+  status text not null default 'unpaid',
   cancel_at_period_end boolean not null default false,
   started_at timestamptz not null default now(),
-  current_period_end timestamptz not null default now() + interval '30 days',
+  current_period_end timestamptz not null default now(),
   tokens_used integer not null default 0,
   credits_used numeric not null default 0,
   spending_used numeric not null default 0,
   updated_at timestamptz not null default now()
 );
+/* Existing rows keep their values; only the defaults change, so no real paid
+   period or balance is touched. */
+alter table subscriptions alter column status set default 'unpaid';
+alter table subscriptions alter column current_period_end set default now();
 alter table subscriptions add column if not exists tokens_used integer not null default 0;
 alter table subscriptions add column if not exists credits_used numeric not null default 0;
 alter table subscriptions add column if not exists spending_used numeric not null default 0;
@@ -423,6 +431,24 @@ create table if not exists notifications (
   created_at timestamptz not null default now()
 );
 create unique index if not exists notifications_dedupe_idx on notifications (user_id, dedupe_key);
+
+/* One operator alert per real event, shared by every admin account and by the
+   direct email fallback. A webhook replay, a second Verify click or a retried
+   request can never announce the same event twice. */
+create table if not exists mail_events (
+  id bigserial primary key,
+  provider text not null default '',
+  status text not null default '',
+  reason text not null default '',
+  detail text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists mail_events_created_idx on mail_events (created_at desc);
+
+create table if not exists notification_events (
+  key text primary key,
+  created_at timestamptz not null default now()
+);
 create index if not exists notifications_user_idx on notifications (user_id, created_at desc);
 create index if not exists notifications_unread_idx on notifications (user_id, read_at) where read_at is null;
 
@@ -447,6 +473,14 @@ create index if not exists push_devices_user_idx on push_devices (user_id, last_
    reset by a renewal. */
 alter table subscriptions add column if not exists bonus_credits numeric(18, 2) not null default 0;
 alter table subscriptions add column if not exists monthly_credits_used numeric(18, 6) not null default 0;
+/* Unused monthly credits carried forward by an upgrade. They used to be stored
+   as a negative credits_used, which made usage reports read like negative use.
+   The balance is unchanged: the old negative value is moved here once. */
+alter table subscriptions add column if not exists carried_forward_credits numeric(18, 6) not null default 0;
+update subscriptions
+   set carried_forward_credits = coalesce(carried_forward_credits, 0) + (-credits_used),
+       credits_used = 0
+ where credits_used < 0;
 alter table subscriptions add column if not exists migration_held boolean not null default false;
 alter table subscriptions add column if not exists blocked_services jsonb not null default '[]'::jsonb;
 alter table payments add column if not exists kind text not null default 'plan';
@@ -638,6 +672,22 @@ alter table subscriptions add column if not exists custom_offer_terms jsonb not 
 alter table subscriptions add column if not exists custom_offer_activated_at timestamptz;
 alter table subscriptions add column if not exists custom_offer_expires_at timestamptz;
 
+/* A standard plan and custom agreements now run side by side. The
+   subscriptions row is the standard plan only. Every custom agreement keeps
+   its own term, credits and services on its custom_offers row. How an
+   agreement ended decides what happens to the credits it granted:
+     - 'term'     reached its agreed end date, so its unspent grant expires
+     - 'operator' an administrator ended it early, so the granted credits are
+                  kept (they were paid for) and the services stop
+     - 'withdrawn' the offer was declined or withdrawn before it granted
+                  anything.
+   A retained grant is marked so no later sweep can withdraw it. */
+alter table custom_offers add column if not exists ended_reason text not null default '';
+alter table custom_offers add column if not exists ended_early boolean not null default false;
+alter table custom_offers add column if not exists credits_retained_at timestamptz;
+alter table custom_offers add column if not exists credits_retained_amount numeric not null default 0;
+
+
 /* ---------- automatic website knowledge synchronisation ---------- */
 
 /* One configuration per tenant. next_sync_at + locked_at make the schedule
@@ -802,13 +852,19 @@ alter table subscriptions add column if not exists staff_allowance integer;
    treated as having AI enabled. */
 alter table subscriptions add column if not exists ai_enabled boolean not null default false;
 
-/* Backfill: existing paid/active subscriptions keep Website AI enabled. Newly
-   registered (unpaid) accounts stay disabled until their first verified payment. */
-update subscriptions
+/* Backfill: an existing paid/active subscription keeps Website AI enabled, but
+   only when a verified plan payment backs it. A row that is merely labelled
+   active stays switched off, so the backfill can never hand out free AI. */
+update subscriptions s
    set ai_enabled = true
- where ai_enabled = false
-   and status in ('active', 'canceled', 'paid')
-   and (current_period_end is null or current_period_end > now());
+ where s.ai_enabled = false
+   and s.status in ('active', 'canceled', 'paid')
+   and (s.current_period_end is null or s.current_period_end > now())
+   and exists (
+     select 1 from payments p
+      where p.user_id = s.user_id and p.status = 'paid'
+        and coalesce(p.kind, 'plan') <> 'credits'
+   );
 
 /* One row per invited or active support representative. A staff member is a
    real user account (individual credentials), linked to exactly one business.
@@ -884,6 +940,18 @@ alter table custom_offers add column if not exists staff_allowance integer;
 alter table custom_offers add column if not exists term_days integer;
 alter table custom_offers add column if not exists activated_at timestamptz;
 alter table custom_offers add column if not exists term_ends_at timestamptz;
+/* The start date the operator chose for an engagement. When it is set, the
+   agreed number of days is counted from that date, not from the minute the
+   payment happened. */
+alter table custom_offers add column if not exists starts_on date;
+/* Every one-off grant is tracked against the offer that granted it. The
+   remaining figure is reduced by chargeAiUsage() as the grant's credits are
+   spent, so an expiry withdraws only this offer's unspent part. */
+alter table custom_offers add column if not exists credits_granted numeric(18, 6);
+alter table custom_offers add column if not exists credits_remaining numeric(18, 6);
+update custom_offers set credits_granted = credits
+ where billing_period = 'one-off' and status = 'paid'
+   and credits_granted is null and coalesce(credits, 0) > 0;
 
 update custom_offers o
    set activated_at = coalesce(o.activated_at, o.responded_at, o.created_at)
@@ -902,6 +970,16 @@ update plans p
         and p.id = 'custom-' || substr(replace(o.id::text, '-', ''), 1, 12)
    );
 
+/* Plan rows created before the `custom` flag existed kept its default false,
+   so their subscriptions looked like standard plans: the expiry sweep ended
+   them at their term date and Admin showed them as expired. The agreement is
+   the entitlement, so mark them custom once and for all. One-off carriers keep
+   their own rule and are not touched. */
+update plans
+   set custom = true
+ where custom_request_id is not null
+   and one_off_carrier = false;
+
 /* Granted engagement credits end with the engagement. A paid one-off offer's
    credits are added to the extra-credit bucket; this records when that grant
    was withdrawn so the expiry sweep never deducts the same grant twice.
@@ -916,6 +994,12 @@ alter table custom_offers add column if not exists granted_credits_expired_amoun
 /* ended_at records an engagement an operator closed before its term ran out.
    It is the durable mark that no later boot-time correction may undo. */
 alter table custom_offers add column if not exists ended_at timestamptz;
+/* Offers already ended by hand under the old rule keep their credits. They
+   were never marked, so the new sweep must not take a balance nobody agreed
+   to take. An offer that already settled its grant is left as recorded. */
+update custom_offers set ended_reason = 'operator'
+ where ended_at is not null and ended_reason = ''
+   and granted_credits_expired_amount is null;
 
 
 /* ---------- Conversation retention (90 days after resolution) ---------- */

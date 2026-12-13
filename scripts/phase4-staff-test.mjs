@@ -69,6 +69,13 @@ for (const key of ["a", "b"]) {
        current_period_end = now() + interval '30 days'`,
     [user.id]
   );
+  /* A real active plan has a verified payment behind it, so the boot-time
+     repair never clears the fixture's paid seat allowance. */
+  await query(
+    `insert into payments (user_id, plan_id, amount, currency, status, method, kind, reference, verified_at)
+     values ($1,'starter',15,'USD','paid','card','plan',$2, now())`,
+    [user.id, `p4-${key}-${stamp}`]
+  );
   const publicKey = `p4${key}${stamp}`.padEnd(32, "0").slice(0, 32);
   const assistant = await one(
     `insert into assistants (user_id, name, business_description, greeting, public_key, is_active)

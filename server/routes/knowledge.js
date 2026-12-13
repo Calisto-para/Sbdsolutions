@@ -8,6 +8,7 @@ import {
   addTokenUsage,
   requireActiveAiAccount,
 } from "../plans.js";
+import { guardWritesOnActiveAccount } from "../access.js";
 import {
   extractDocument,
   isSupportedDocument,
@@ -38,6 +39,10 @@ import {
    another business's information. */
 
 const router = express.Router();
+router.use(requireOwnerAuth);
+/* An expired account cannot publish knowledge, add documents or run a website
+   sync. Reading the knowledge base stays available. */
+router.use(guardWritesOnActiveAccount);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES } });
 
 const text = (max, message) => z.string().trim().max(max, message).optional().default("");

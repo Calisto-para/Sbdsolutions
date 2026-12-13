@@ -25,6 +25,14 @@ const OFFER_LABELS = {
   withdrawn: "Withdrawn",
 };
 const statusClass = (status) => `req-status req-status--${String(status || "").replace(/_/g, "-")}`;
+const day = (offset = 0) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+/* The same rule as the server: a future start date is used, a past or today
+   start begins at activation. One day means one calendar day. */
+const endsOn = (start, days) => {
+  const chosen = start ? new Date(`${start}T00:00:00.000Z`) : null;
+  const from = chosen && chosen > new Date() ? chosen : new Date();
+  return new Date(from.getTime() + Math.max(1, Number(days) || 1) * 86400000).toISOString().slice(0, 10);
+};
 
 const blankOffer = {
   name: "",
@@ -39,7 +47,8 @@ const blankOffer = {
   staffAllowance: "",
   includedFeatures: "",
   conditions: "",
-  expiresInDays: 14,
+  validUntil: day(14),
+  startDate: day(0),
   termDays: 30,
   zeroCost: false,
 };
@@ -116,6 +125,10 @@ export default function AdminCustomRequests() {
       const body = { ...offer, send };
       for (const key of ["credits", "customerLimit", "websiteLimit", "assistantLimit", "staffAllowance"]) {
         if (body[key] === "" || body[key] == null) delete body[key];
+      }
+      if (body.billingPeriod !== "one-off") {
+        delete body.startDate;
+        delete body.termDays;
       }
       await api(`/admin/custom-requests/${detail.request.id}/offers`, { method: "POST", body });
       setNotice(send ? "Offer sent to the customer." : "Draft saved.");
@@ -344,7 +357,13 @@ export default function AdminCustomRequests() {
                         <h4>{row.name}</h4>
                         <p className="req-meta">
                           <span>{row.billingPeriod === "one-off" ? "One-off" : `Billed ${row.billingPeriod}`}</span>
-                          <span>Expires {when(row.expiresAt)}</span>
+                          <span>Offer valid until {when(row.expiresAt)}</span>
+                          {row.billingPeriod === "one-off" && row.termDays ? (
+                            <span>
+                              {row.startsOn ? `Starts ${when(row.startsOn)} · ` : ""}
+                              {row.termDays} day(s) · ends {when(row.termEndsAt || endsOn(row.startsOn, row.termDays))}
+                            </span>
+                          ) : null}
                           {row.zeroCost ? <span>Zero-cost</span> : null}
                         </p>
                       </div>
@@ -508,29 +527,41 @@ export default function AdminCustomRequests() {
                 <span className="req-hint">Leave empty for unlimited.</span>
               </label>
               <label>
-                Valid for (days)
+                Offer valid until
                 <input
-                  type="number"
-                  min="1"
-                  max="120"
-                  value={offer.expiresInDays}
-                  onChange={(e) => setOffer({ ...offer, expiresInDays: e.target.value })}
+                  type="date"
+                  min={day(0)}
+                  value={offer.validUntil}
+                  onChange={(e) => setOffer({ ...offer, validUntil: e.target.value })}
                 />
+                <span className="req-hint">The last day the customer can accept. It does not shorten the engagement.</span>
               </label>
               {offer.billingPeriod === "one-off" ? (
-                <label>
-                  Engagement length (days)
-                  <input
-                    type="number"
-                    min="1"
-                    max="3650"
-                    value={offer.termDays}
-                    onChange={(e) => setOffer({ ...offer, termDays: e.target.value })}
-                  />
-                  <span className="req-hint">
-                    How long the paid engagement runs after payment. Use 1 for a one-day engagement.
-                  </span>
-                </label>
+                <>
+                  <label>
+                    Engagement starts
+                    <input
+                      type="date"
+                      value={offer.startDate}
+                      onChange={(e) => setOffer({ ...offer, startDate: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Engagement length (days)
+                    <input
+                      type="number"
+                      min="1"
+                      max="3650"
+                      value={offer.termDays}
+                      onChange={(e) => setOffer({ ...offer, termDays: e.target.value })}
+                    />
+                    <span className="req-hint">Use 1 for a one-day engagement.</span>
+                  </label>
+                  <p className="req-hint form-grid__full">
+                    The paid agreement ends on <strong>{endsOn(offer.startDate, offer.termDays)}</strong>.
+                    {' '}Today or a past start begins at payment; a future start runs from the chosen date.
+                  </p>
+                </>
               ) : null}
               <label className="form-grid__full">
                 Description

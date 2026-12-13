@@ -6,6 +6,25 @@ const FREE_MAILBOX = /@(gmail|googlemail|yahoo|yahoo\.co|hotmail|outlook|live|ic
 
 const isFreeMailbox = () => FREE_MAILBOX.test(senderAddress());
 
+/* The business mailbox the owner uses. It is the last fallback for any
+   customer-facing contact address, so it is written here once. */
+const BUSINESS_CONTACT = "sbdiam.solutions@gmail.com";
+const EMAIL_PATTERN = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+
+/* Public contact address for receipts and other customer-facing pages: the
+   configured reply-to address, then the sender address, then the business
+   mailbox. A display-name form such as `Name <a@b.com>` is reduced to the
+   address itself. */
+export function contactAddress() {
+  for (const raw of [env.mail.replyTo, env.mail.from]) {
+    const first = String(raw || "").split(",")[0].trim();
+    const match = first.match(/<([^>]+)>/);
+    const candidate = (match ? match[1] : first).trim();
+    if (EMAIL_PATTERN.test(candidate)) return candidate;
+  }
+  return BUSINESS_CONTACT;
+}
+
 export function senderAddress() {
   const raw = String(env.mail.from || "").trim();
   const match = raw.match(/<([^>]+)>/);

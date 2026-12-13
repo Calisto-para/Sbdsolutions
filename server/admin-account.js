@@ -33,8 +33,8 @@ export async function ensureEnvAdmin() {
       [env.adminName || "Administrator", email, await hashPassword(password)]
     );
     await query(
-      `insert into subscriptions (user_id, plan_id, status, ai_enabled)
-       values ($1, 'starter', 'active', true)
+      `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+       values ($1, 'starter', 'active', true, now() + interval '30 days')
        on conflict (user_id) do nothing`,
       [created.id]
     );
@@ -53,12 +53,18 @@ export async function ensureEnvAdmin() {
       returning *`,
     [existing.id, samePassword ? existing.password_hash : await hashPassword(password)]
   );
-  /* Operators are not billed for their own platform access. */
+  /* Operators are not billed for their own platform access. The period is
+     set explicitly because the table default is now a closed period: only a
+     verified payment may open one for a customer. */
   await query(
-    `insert into subscriptions (user_id, plan_id, status, ai_enabled)
-     values ($1, 'starter', 'active', true)
-     on conflict (user_id) do update set status = 'active', ai_enabled = true, updated_at = now()
-      where subscriptions.status = 'unpaid'`,
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, 'starter', 'active', true, now() + interval '30 days')
+     on conflict (user_id) do update
+        set status = 'active', ai_enabled = true,
+            current_period_end = greatest(subscriptions.current_period_end, now() + interval '30 days'),
+            updated_at = now()
+      where subscriptions.status = 'unpaid'
+         or subscriptions.current_period_end <= now()`,
     [updated.id]
   );
 

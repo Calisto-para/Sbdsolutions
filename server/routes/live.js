@@ -26,6 +26,7 @@ import {
 import { permissionDenied, recordStaffActivity, resolveSupportActor } from "../staff.js";
 import { eraseConversationData } from "../retention.js";
 import { createNotification } from "../notify.js";
+import { guardWritesOnActiveAccount } from "../access.js";
 
 /* Live Chat inbox. Every query is scoped to the resolved tenant (the owner's
    id for an owner, the inviting business for an active staff member), so one
@@ -46,6 +47,9 @@ router.use(requireAuth);
    staff member gets the business that invited them, never an id from the
    browser. */
 router.use(resolveSupportActor);
+/* Human support stops when the account has no paid plan or live agreement.
+   Reading the inbox is kept; accepting, replying and changing state are not. */
+router.use(guardWritesOnActiveAccount);
 
 /* The queue views required by the support flow. Waiting excludes requests whose
    expected time elapsed (they move to missed), and missed is never resolved. */

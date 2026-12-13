@@ -121,12 +121,21 @@ export const env = {
     /* Flutterwave is the preferred online provider when its key is present;
        otherwise Paystack is used. The key is only ever read on the server. */
     flutterwave: {
-      secretKey: process.env.FLUTTERWAVE_SECRET_KEY || process.env.FLW_SECRET_KEY || "",
+      secretKey: String(process.env.FLUTTERWAVE_SECRET_KEY || process.env.FLW_SECRET_KEY || "").trim(),
       apiUrl: (process.env.FLUTTERWAVE_API_URL || "https://api.flutterwave.com/v3").replace(/\/$/, ""),
-      publicKey: process.env.FLUTTERWAVE_PUBLIC_KEY || process.env.FLW_PUBLIC_KEY || "",
-      /* Webhook hash (v3) or signing secret (v4). Server-only. */
-      webhookSecret:
-        process.env.FLUTTERWAVE_WEBHOOK_SECRET || process.env.FLW_WEBHOOK_SECRET || "",
+      publicKey: String(process.env.FLUTTERWAVE_PUBLIC_KEY || process.env.FLW_PUBLIC_KEY || "").trim(),
+      /* Flutterwave calls the v3 webhook value a "secret hash". The dashboard
+         field is labelled Secret hash, so the environment variable most people
+         set is FLUTTERWAVE_WEBHOOK_HASH. The server used to read only
+         *_WEBHOOK_SECRET, so a correctly configured account still reported the
+         webhook as missing. Both names are accepted, hash first. Server-only. */
+      webhookSecret: String(
+        process.env.FLUTTERWAVE_WEBHOOK_HASH ||
+          process.env.FLW_WEBHOOK_HASH ||
+          process.env.FLUTTERWAVE_WEBHOOK_SECRET ||
+          process.env.FLW_WEBHOOK_SECRET ||
+          ""
+      ).trim(),
     },
     /* Public account details shown on the checkout screen. */
     bank: {

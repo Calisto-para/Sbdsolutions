@@ -13,6 +13,8 @@ export default function AdminPayments() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [previewBusy, setPreviewBusy] = useState("");
 
   const load = (nextStatus = status, search = query) => {
     setError("");
@@ -44,6 +46,21 @@ export default function AdminPayments() {
     }
   }
 
+  /* Show exactly what this invoice will do before it is applied: account,
+     plan or agreement, money, term, end date and credits. The activation is
+     the same one a signed webhook runs. */
+  async function openPreview(id) {
+    setPreviewBusy(id);
+    setError("");
+    try {
+      setPreview(await api(`/admin/payments/${id}/preview`));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPreviewBusy("");
+    }
+  }
+
   async function verify(id) {
     const row = data?.payments?.find((payment) => payment.id === id);
     const alreadyPaid = row?.status === "paid";
@@ -60,6 +77,7 @@ export default function AdminPayments() {
          success: the money is confirmed and the customer's plan is active. */
       const result = await api(`/admin/payments/${id}/verify`, { method: "POST" });
       setNotice(result.message || "Payment verified.");
+      setPreview(null);
       await load(status, query);
     } catch (err) {
       setError(err.message);
@@ -202,6 +220,15 @@ export default function AdminPayments() {
                         <div className="panel-actions">
                           <button
                             type="button"
+                            className="btn btn--ghost btn--sm"
+                            disabled={previewBusy === payment.id}
+                            onClick={() => openPreview(payment.id)}
+                            title="See the account, plan or agreement, amount, term and credits before verifying"
+                          >
+                            {previewBusy === payment.id ? "Reading…" : "Review"}
+                          </button>
+                          <button
+                            type="button"
                             className="btn btn--primary btn--sm"
                             disabled={busy === payment.id}
                             onClick={() => verify(payment.id)}
@@ -219,6 +246,16 @@ export default function AdminPayments() {
                         </div>
                       ) : payment.status === "paid" ? (
                         <div className="panel-actions">
+                          {payment.entitlementsApplied === false ? (
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm"
+                              disabled={previewBusy === payment.id}
+                              onClick={() => openPreview(payment.id)}
+                            >
+                              {previewBusy === payment.id ? "Reading…" : "Review"}
+                            </button>
+                          ) : null}
                           {payment.entitlementsApplied === false ? (
                             <button
                               type="button"
@@ -252,6 +289,83 @@ export default function AdminPayments() {
           <div className="empty">No payments in this view.</div>
         )}
       </section>
+
+      {preview ? (
+        <div className="modal-overlay" onClick={() => setPreview(null)}>
+          <div className="modal modal--wide" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-head">
+              <h3>What verifying this payment will do</h3>
+              <button type="button" className="modal-close" onClick={() => setPreview(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <p className="modal-customer">
+                {preview.account.name} — {preview.account.email}
+                {preview.account.businessName ? ` · ${preview.account.businessName}` : ""}
+              </p>
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <tbody>
+                    <tr><td>Action</td><td><strong>{preview.action}</strong></td></tr>
+                    <tr><td>Plan / agreement</td><td>{preview.planName}{preview.agreement ? ` · ${preview.agreement.billingPeriod}` : ""}</td></tr>
+                    <tr><td>Amount</td><td>{money(preview.amount, preview.currency)}</td></tr>
+                    {preview.localAmount != null ? (
+                      <tr><td>Charged</td><td>{money(preview.localAmount, preview.paymentCurrency)}</td></tr>
+                    ) : null}
+                    <tr><td>Reference</td><td>{preview.reference || "—"}</td></tr>
+                    <tr>
+                      <td>Term</td>
+                      <td>
+                        {preview.term
+                          ? `${preview.term.days} day(s) · ${shortDate(preview.term.startsAt)} to ${shortDate(preview.term.endsAt)}`
+                          : "No term — credits are added once"}
+                      </td>
+                    </tr>
+                    <tr><td>Credits to grant</td><td>{Number(preview.creditsToGrant || 0).toLocaleString("en-GB")}</td></tr>
+                    {preview.agreement ? (
+                      <tr>
+                        <td>Agreement services</td>
+                        <td>
+                          {preview.agreement.assistants != null ? `${preview.agreement.assistants} AI agent(s)` : ""}
+                          {preview.agreement.staff != null ? ` · ${preview.agreement.staff} staff seat(s)` : ""}
+                          {preview.agreement.features?.length ? ` · ${preview.agreement.features.join(", ")}` : ""}
+                        </td>
+                      </tr>
+                    ) : null}
+                    <tr>
+                      <td>Account now</td>
+                      <td>
+                        {preview.currentState.planId || "no plan"} · {preview.currentState.status || "—"}
+                        {preview.currentState.liveAgreements?.length ? (
+                          <span>
+                            {preview.currentState.liveAgreements.map((item) => ` · ${item.name} ends ${shortDate(item.endsAt)}`).join("")}
+                          </span>
+                        ) : null}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              {preview.currentState.note ? <p className="ticket-meta">{preview.currentState.note}</p> : null}
+              {preview.alreadyPaid ? (
+                <div className="form-alert">
+                  This payment is already marked paid. Verifying again only re-applies a missing plan or grant; it never adds a second term or second credits.
+                </div>
+              ) : null}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn btn--outline" onClick={() => setPreview(null)}>Close</button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={busy === preview.paymentId}
+                onClick={() => verify(preview.paymentId)}
+              >
+                {busy === preview.paymentId ? "Verifying…" : preview.alreadyPaid ? "Re-apply plan" : "Verify and activate"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

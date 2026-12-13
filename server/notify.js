@@ -94,6 +94,9 @@ export async function createNotification({
   /* Explicit recipient for messages that belong to the account's own address
      rather than the business support inbox (payment confirmations). */
   emailTo = "",
+  /* A route that already sent its own, richer email sets this to false so the
+     operator does not receive the same event twice. */
+  sendEmail = true,
   forcePush = false,
   requireInteraction = false,
   /* These are user-visible alerts: high priority keeps Android from batching
@@ -131,7 +134,7 @@ export async function createNotification({
       : `${String(env.appUrl || "").replace(/\/$/, "")}${link}`
     : "";
 
-  if (notify && prefs.email) {
+  if (notify && prefs.email && sendEmail) {
     try {
       /* Payment confirmations must reach the paying customer's registered
          address. The support inbox is a different, business-level address and
@@ -258,6 +261,95 @@ export async function createNotification({
   });
 
   return { inserted: true, notification: shape(row), emailStatus, pushStatus };
+}
+
+/* One shared path for every operator alert: a real payment (webhook or the
+   admin Verify button), a custom plan request, a support ticket or a project
+   enquiry. It writes the in-app row for every admin account and sends the
+   email to that admin address. The event key is claimed in the database first,
+   so a replay or a second click alerts nobody twice.
+
+   Every failure is caught here. A notification problem must never fail a
+   payment or a customer's request. */
+export async function notifyAdministrators({
+  key,
+  kind = "admin",
+  level = "info",
+  title,
+  body = "",
+  link = "/admin",
+  emailSubject = "",
+  emailText = "",
+  pushBody = "",
+  tag = "",
+  email = true,
+}) {
+  const eventKey = String(key || "").trim();
+  if (!eventKey || !title) return { alerts: 0, duplicate: false };
+  try {
+    const claimed = await one(
+      `insert into notification_events (key) values ($1)
+       on conflict (key) do nothing returning key`,
+      [eventKey]
+    );
+    if (!claimed) return { alerts: 0, duplicate: true };
+  } catch (error) {
+    console.error(`[notify] could not claim admin event ${eventKey}: ${error.message}`);
+    return { alerts: 0, duplicate: false };
+  }
+
+  let alerts = 0;
+  const emailed = new Set();
+  try {
+    const admins = await query("select id, email from users where role = 'admin'");
+    for (const admin of admins) {
+      const address = String(admin.email || "").trim().toLowerCase();
+      if (address) emailed.add(address);
+      const result = await createNotification({
+        userId: admin.id,
+        kind,
+        level,
+        title,
+        body,
+        link,
+        dedupeKey: `admin-event:${eventKey}`,
+        emailTo: address,
+        sendEmail: email,
+        emailSubject: emailSubject || title,
+        emailText: emailText || body,
+        pushBody,
+        tag: tag || `sbd-admin-${eventKey}`,
+      }).catch((error) => {
+        console.error(`[notify] admin notification failed for ${admin.id}: ${error.message}`);
+        return { inserted: false };
+      });
+      if (result?.inserted) alerts += 1;
+    }
+  } catch (error) {
+    console.error(`[notify] admin notification list failed: ${error.message}`);
+  }
+
+  /* ADMIN_EMAIL can be set before the operator account exists. Email those
+     addresses directly so an alert is never lost while the account is being
+     created. */
+  if (email) {
+    const absoluteLink = /^https?:\/\//i.test(link)
+      ? link
+      : `${String(env.appUrl || "").replace(/\/$/, "")}${link}`;
+    for (const address of env.adminEmails) {
+      if (emailed.has(address)) continue;
+      try {
+        await sendNotificationEmail(
+          { title, text: emailText || body, link: absoluteLink },
+          address
+        );
+      } catch (error) {
+        console.error(`[notify] admin email failed: ${error.message}`);
+      }
+    }
+  }
+
+  return { alerts, duplicate: false };
 }
 
 /* Server-side trail for every push attempt, used by the diagnostics view. A

@@ -2,9 +2,12 @@ import crypto from "node:crypto";
 import { query, one } from "./db.js";
 import { env } from "./env.js";
 import { toMinorUnits } from "../shared/currencies.js";
-import { createNotification } from "./notify.js";
+import { createNotification, notifyAdministrators } from "./notify.js";
 import { recordCreditTransaction, subscriptionIsPaid } from "./plans.js";
 import { unblockService } from "./cancellation.js";
+
+/* The end of one agreement, kept in step with plan-expiry.js. */
+const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
 
 /* Plan payments. A plan change never applies on its own: it creates an invoice,
    and the subscription moves only when that invoice is verified — instantly by
@@ -440,6 +443,96 @@ export async function activatePaymentFromWebhook(payment, provider, data) {
   return { activated: true, payment: activated, message: `Payment received — ${what}.` };
 }
 
+/* Confirm a signed webhook with the provider itself, then activate.
+
+   A valid signature proves the request came from the provider. It does not
+   prove the money is there: the transaction could be failed, reversed or for
+   another amount. The server therefore asks the provider API with its secret
+   key and compares the status, currency and amount to the invoice. Only then
+   does it activate, with the same code path an operator's Verify button uses.
+
+   This is safe to call twice: an already paid invoice returns at once, and the
+   activation itself is idempotent. */
+export async function confirmWebhookPayment(payment, provider) {
+  if (!payment) return { activated: false, payment, message: "No invoice matches this transaction." };
+  if (payment.status === "paid") return { activated: false, payment, message: "Already verified." };
+
+  let verified;
+  try {
+    if (provider === "flutterwave") {
+      verified = await verifyFlutterwave(payment.reference);
+    } else {
+      const data = await verifyPaystack(payment.reference);
+      verified = {
+        status: data.status,
+        /* Paystack verify reports minor units already. */
+        amount: Number(data.amount),
+        currency: String(data.currency || "").toUpperCase(),
+        reference: data.reference || payment.reference,
+        providerReference: data.reference || "",
+        authorizationCode: data.authorization?.authorization_code || "",
+      };
+    }
+  } catch (error) {
+    return {
+      activated: false,
+      payment,
+      message: `The provider could not confirm this payment: ${error.message}`,
+    };
+  }
+
+  if (!providerSaysPaid({ status: verified.status })) {
+    return { activated: false, payment, message: "The provider does not report this payment as paid." };
+  }
+
+  const expectedCurrency = String(payment.payment_currency || payment.currency || "USD").toUpperCase();
+  if (verified.currency && verified.currency !== expectedCurrency) {
+    return {
+      activated: false,
+      payment,
+      message: `The provider charged ${verified.currency} but this invoice is in ${expectedCurrency}. Nothing was activated.`,
+    };
+  }
+  const expectedMinor = toMinorUnits(payment.local_amount ?? payment.amount, expectedCurrency);
+  if (!Number.isFinite(Number(verified.amount)) || Math.abs(Number(verified.amount) - expectedMinor) > 1) {
+    return { activated: false, payment, message: "The provider amount does not match this invoice. Nothing was activated." };
+  }
+
+  if (verified.providerReference) {
+    const used = await one(
+      "select id, reference from payments where provider = $1 and provider_reference = $2 and id <> $3 limit 1",
+      [provider, verified.providerReference, payment.id]
+    );
+    if (used) {
+      return {
+        activated: false,
+        payment,
+        message: `This ${provider} transaction already paid invoice ${used.reference}. Nothing was activated.`,
+      };
+    }
+  }
+  await query(
+    `update payments set provider = $2, provider_reference = $3 where id = $1`,
+    [payment.id, provider, verified.providerReference || ""]
+  ).catch((error) => console.error(`[payments] could not record the provider reference: ${error.message}`));
+  try {
+    await saveRenewalAuthorization(payment.user_id, provider, verified.authorizationCode);
+  } catch (error) {
+    console.error(`[payments] could not save renewal authorisation: ${error.message}`);
+  }
+
+  const activated = await activatePayment(payment, { method: provider });
+  const what =
+    (payment.kind || "plan") === "credits"
+      ? "your extra credits have been added"
+      : (payment.kind || "plan") === "upgrade"
+        ? "your upgrade is active now"
+        : (payment.kind || "plan") === "custom"
+          ? "your custom agreement is active now"
+          : "the plan is active now";
+  return { activated: true, payment: activated, message: `Payment received — ${what}.` };
+}
+
 /* Create the paying account's subscription row if it is missing, without
    disturbing an existing row (one row per user). The verification then updates
    that row to the purchased plan, so a new account is always associated with
@@ -463,11 +556,33 @@ export function oneOffTermEnd(from = new Date(), days = ONE_OFF_TERM_DAYS) {
   return new Date(new Date(from).getTime() + length * 24 * 60 * 60 * 1000);
 }
 
+/* The agreed term of a one-off engagement. The operator may choose the start
+   date; the agreed number of days is counted from that date. When the date is
+   today or already past, the term starts at activation. The offer's "valid
+   until" date only limits when the customer may accept — it never shortens a
+   term the customer has already paid for. */
+export function customEngagementTerm(offer, from = new Date()) {
+  const termDays = Math.max(
+    1,
+    Number(offer?.term_days || (offer?.billing_period === "annual" ? 365 : 30))
+  );
+  const raw = offer?.starts_on;
+  const startOfDay = raw
+    ? raw instanceof Date
+      ? new Date(raw)
+      : new Date(`${String(raw).slice(0, 10)}T00:00:00.000Z`)
+    : null;
+  const validStart = startOfDay && !Number.isNaN(startOfDay.getTime());
+  const startsAt =
+    validStart && startOfDay.getTime() > new Date(from).getTime()
+      ? startOfDay
+      : new Date(from);
+  return { days: termDays, startsAt, endsAt: oneOffTermEnd(startsAt, termDays) };
+}
+
 /* When an offer's "valid until" date stops an engagement. The date the
-   customer is shown is a whole day, so the offer runs until that day ends
-   (UTC) — "valid until 6 Dec" ends when 7 Dec begins. It must never cut the
-   agreed term back to midnight: a plan granted at 09:00 for one day ends at
-   09:00 the next day, and that term end is used because it comes first. */
+   customer is shown is a whole day, so the offer ends when that day ends
+   (UTC) — "valid until 6 Dec" ends when 7 Dec begins. */
 export function offerEndDeadline(expiresAt) {
   if (!expiresAt) return null;
   const end = new Date(expiresAt);
@@ -519,8 +634,25 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
     ]
   );
 
-  /* The paid period runs to the latest engagement end. greatest() keeps a
-     longer term already recorded; it never shortens an active period. */
+  /* The carrier period is the TRUE latest end of every live engagement, not
+     "the later of the old row value and this one". The old rule kept an early
+     purchase's longer-looking date even after the real latest engagement ended
+     sooner, so the screen showed two different end dates. */
+  const before = await one(
+    `select s.current_period_end, coalesce(p.one_off_carrier, false) as one_off_carrier
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  const continuesCarrier = Boolean(before?.one_off_carrier);
+  const live = await one(
+    `select max(${OFFER_END_SQL}) as ends_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.status = 'paid' and o.billing_period = 'one-off'
+        and o.ended_at is null and ${OFFER_END_SQL} > now()`,
+    [userId]
+  );
+  const targetEnd = live?.ends_at || expiresAt;
   await query(
     `update subscriptions
         set plan_id = $2,
@@ -530,14 +662,14 @@ export async function provisionOneOffEngagementPlan(userId, offer, expiresAt) {
             custom_activated_at = coalesce(custom_activated_at, now()),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
             period_start_at = case
-              when current_period_end is null or current_period_end <= now() then now()
-              else period_start_at
+              when $4::boolean then coalesce(period_start_at, now())
+              else now()
             end,
-            current_period_end = greatest(coalesce(current_period_end, now()), $3::timestamptz),
-            custom_offer_expires_at = greatest(coalesce(custom_offer_expires_at, now()), $3::timestamptz),
+            current_period_end = $3::timestamptz,
+            custom_offer_expires_at = $3::timestamptz,
             updated_at = now()
       where user_id = $1`,
-    [userId, planId, expiresAt]
+    [userId, planId, targetEnd, continuesCarrier]
   );
 
   return planId;
@@ -553,19 +685,13 @@ async function applyOneOffOffer(payment, offer, terms) {
   const credits = Math.max(0, Number(offer.credits || 0));
   const grantedAt = new Date().toISOString();
   /* The operator may agree a shorter or longer run than the 30-day default
-     ("for a day" is one day). The term is stamped on the offer itself so each
-     engagement keeps its own end, independent of any later purchase. */
-  const termDays = Math.max(1, Number(offer.term_days || ONE_OFF_TERM_DAYS));
-  const termEnd = oneOffTermEnd(new Date(grantedAt), termDays);
-  /* The engagement can never outlive the offer the customer accepted: its
-     "Offer valid until" day is a hard end, whichever is sooner. The term keeps
-     the clock time it was granted at, so a plan bought at 09:00 for one day
-     ends at 09:00 the next day rather than at midnight. */
-  const offerDeadline = offerEndDeadline(offer.expires_at);
-  const expiresAt =
-    offerDeadline && offerDeadline > new Date(grantedAt) && offerDeadline < termEnd
-      ? offerDeadline.toISOString()
-      : termEnd.toISOString();
+     ("for a day" is one day) and may choose the start date. The term is
+     stamped on the offer itself so each engagement keeps its own end,
+     independent of any later purchase. The offer's acceptance deadline does
+     not shorten the paid term. */
+  const term = customEngagementTerm(offer);
+  const termDays = term.days;
+  const expiresAt = term.endsAt.toISOString();
 
   /* The account may never have opened the dashboard, so the subscription row
      has to exist before its terms can be recorded. */
@@ -584,21 +710,32 @@ async function applyOneOffOffer(payment, offer, terms) {
     paymentId: payment.id,
   };
 
-  /* The conditional update is the lock: an engagement is granted once, even
-     when a retried webhook, a second click or an operator repair calls this
-     again. A grant that finds the offer already on the account adds nothing. */
-  const granted = await one(
-    `update subscriptions
-        set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
-            custom_offer_id = $3,
-            custom_offer_terms = $4::jsonb,
-            custom_offer_activated_at = now(),
-            custom_offer_expires_at = $5::timestamptz,
-            updated_at = now()
-      where user_id = $1 and custom_offer_id is distinct from $3::uuid
-      returning credits_used, bonus_credits`,
-    [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
+  /* The offer's own credits_granted is the lock: an engagement is granted
+     once, even when a retried webhook, a second click or an operator repair
+     calls this again. It also lets several agreements grant credits without
+     one overwriting the other's marker. */
+  const claimed = await one(
+    `update custom_offers
+        set credits_granted = coalesce(credits_granted, $2::numeric),
+            credits_remaining = coalesce(credits_remaining, $2::numeric)
+      where id = $1 and credits_granted is null
+      returning id`,
+    [offer.id, credits]
   );
+  const granted = claimed
+    ? await one(
+        `update subscriptions
+            set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+                custom_offer_id = $3,
+                custom_offer_terms = $4::jsonb,
+                custom_offer_activated_at = now(),
+                custom_offer_expires_at = $5::timestamptz,
+                updated_at = now()
+          where user_id = $1
+          returning credits_used, bonus_credits`,
+        [payment.user_id, credits, offer.id, JSON.stringify(snapshot), expiresAt]
+      )
+    : null;
 
   /* The consumption figure is kept with the grant, so when the term ends the
      expiry sweep knows exactly what was spent after the credits arrived and
@@ -608,12 +745,14 @@ async function applyOneOffOffer(payment, offer, terms) {
         set activated_at = coalesce(activated_at, $2::timestamptz),
             term_days = coalesce(term_days, $3),
             term_ends_at = coalesce(term_ends_at, $4::timestamptz),
+            credits_granted = coalesce(credits_granted, $6::numeric),
+            credits_remaining = coalesce(credits_remaining, $6::numeric),
             credits_used_at_grant = coalesce(
               credits_used_at_grant,
               (select credits_used from subscriptions where user_id = $5)
             )
       where id = $1`,
-    [offer.id, grantedAt, termDays, expiresAt, payment.user_id]
+    [offer.id, grantedAt, termDays, expiresAt, payment.user_id, credits]
   );
 
   if (granted && credits > 0) {
@@ -727,14 +866,95 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
   );
 
   const interval = offer.billing_period === "annual" ? "365 days" : "30 days";
-  /* The account may never have opened the dashboard, so the subscription
-     row has to be created here as well as updated. A renewal extends
-     from the current period end; a fresh activation starts today.
+  /* A first custom agreement starts today. Registration gives every account
+     a free Starter row whose current_period_end is already 30 days ahead;
+     extending that date would charge one month and hand over two. Only a
+     plan that is already paid keeps its running period and extends it.
      Consumed credits and purchased credits are kept, so usage history is
      never wiped by a plan change. */
+  const running = await one(
+    `select s.status, s.current_period_end, s.period_start_at,
+            coalesce(p.one_off_carrier, false) as one_off_carrier,
+            coalesce(p.custom, false) as custom_plan
+       from subscriptions s left join plans p on p.id = s.plan_id
+      where s.user_id = $1`,
+    [userId]
+  );
+  const standardPaid = Boolean(
+    running &&
+      !running.one_off_carrier &&
+      !running.custom_plan &&
+      (await subscriptionIsPaid(running))
+  );
+
+  /* A standard plan and a custom agreement run at the same time.
+
+     The subscriptions row belongs to the standard plan. When it is paid, the
+     agreement must not take the row over: it keeps its own plan row, its own
+     term on custom_offers, its own seats (summed by the account reads) and
+     its own credit grant in the extra-credit bucket. The grant is tracked on
+     the offer, so ending this agreement withdraws only what is left of it and
+     never touches the standard plan, another agreement or purchased credits.
+
+     Each agreement is granted once: the offer's own credits_granted is the
+     lock, so a retried webhook or an operator repair cannot add it twice. */
+  if (standardPaid) {
+    const grant = await one(
+      `update custom_offers
+          set activated_at = coalesce(activated_at, now()),
+              term_days = coalesce(term_days, $2),
+              term_ends_at = coalesce(term_ends_at, coalesce(activated_at, now()) + ($2 || ' days')::interval),
+              credits_granted = case when $3::numeric > 0 then coalesce(credits_granted, $3::numeric) else credits_granted end,
+              credits_remaining = case when $3::numeric > 0 then coalesce(credits_remaining, $3::numeric) else credits_remaining end,
+              updated_at = now()
+        where id = $1 and credits_granted is null
+        returning credits_granted`,
+      [offer.id, offer.billing_period === "annual" ? 365 : 30, credits]
+    );
+    if (grant && credits > 0) {
+      const before = await one(
+        `update subscriptions
+            set bonus_credits = coalesce(bonus_credits, 0) + $2::numeric,
+                updated_at = now()
+          where user_id = $1
+          returning credits_used, bonus_credits`,
+        [userId, credits]
+      );
+      await recordCreditTransaction(
+        userId,
+        "purchased_add",
+        credits,
+        Number(before?.credits_used || 0) + Number(before?.bonus_credits || 0),
+        {
+          planId,
+          note: `Custom agreement "${offer.name}" (offer ${offer.id}) granted ${credits.toLocaleString(
+            "en-GB"
+          )} credits for its own term. The standard plan and its credits were not changed.`,
+        }
+      );
+    }
+    /* The marker records the latest agreement for the dashboards. It never
+       changes the standard plan, its period or its AI access. */
+    await query(
+      `update subscriptions
+          set custom_offer_id = $2,
+              custom_offer_terms = $3::jsonb,
+              custom_offer_activated_at = now(),
+              custom_offer_expires_at = (select term_ends_at from custom_offers where id = $2),
+              updated_at = now()
+        where user_id = $1`,
+      [userId, offer.id, JSON.stringify(offerTerms)]
+    );
+    return;
+  }
+
+  const extendsPaidPeriod = Boolean(
+    running && !running.one_off_carrier && (await subscriptionIsPaid(running))
+  );
+  const periodBase = extendsPaidPeriod ? "greatest(current_period_end, now())" : "now()";
   await query(
-    `insert into subscriptions (user_id, plan_id, status, current_period_end)
-     values ($1, $2, 'active', now())
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, $2, 'active', true, now())
      on conflict (user_id) do nothing`,
     [userId, planId]
   );
@@ -749,22 +969,23 @@ export async function provisionCustomPlanSubscription(userId, offer, offerTerms)
     `update subscriptions
         set plan_id = $2,
             status = 'active',
+            ai_enabled = true,
             cancel_at_period_end = false,
             custom_activated_at = now(),
             custom_previous_plan_id = coalesce(custom_previous_plan_id, plan_id),
             period_start_at = case
-              when current_period_end is null or current_period_end <= now() then now()
-              else current_period_end
+              when $6::boolean then coalesce(period_start_at, now())
+              else now()
             end,
-            current_period_end = greatest(current_period_end, now()) + interval '${interval}',
+            current_period_end = ${periodBase} + interval '${interval}',
             custom_offer_id = $3,
             custom_offer_terms = $4::jsonb,
             custom_offer_activated_at = now(),
-            custom_offer_expires_at = greatest(current_period_end, now()) + interval '${interval}',
+            custom_offer_expires_at = ${periodBase} + interval '${interval}',
             staff_allowance = coalesce($5::integer, staff_allowance),
             updated_at = now()
       where user_id = $1 and custom_offer_id is distinct from $3::uuid`,
-    [userId, planId, offer.id, JSON.stringify(offerTerms), staffAllowance]
+    [userId, planId, offer.id, JSON.stringify(offerTerms), staffAllowance, extendsPaidPeriod]
   );
 
   /* The agreement's own due time is stamped on the offer from the period
@@ -918,7 +1139,12 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
     // new_credits_used + bonus), we set new_credits_used = credits_used - old_allowance.
     // A negative credits_used represents unused monthly credits carried forward
     // from the old plan. monthly_credits_used resets to 0 for the new plan.
-    const newCreditsUsed = creditsUsed - oldAllowance;
+    /* The unused part of the old allowance becomes explicit carried-forward
+       balance instead of a negative usage counter, so reports never show
+       negative use. The available balance is exactly the same. */
+    const positiveUsed = Math.max(0, creditsUsed);
+    const unusedOldAllowance = oldAllowance > 0 ? Math.max(0, oldAllowance - positiveUsed) : 0;
+    const newCreditsUsed = Math.max(0, positiveUsed - oldAllowance);
 
     /* Only the invoice that actually moves the account performs the upgrade.
        Repairing an upgrade that was already applied finds the plan in place
@@ -941,12 +1167,14 @@ async function applyPaidInvoice(payment, { verifiedBy = null, method = "", repai
                   then now() + interval '30 days'
                 else greatest(current_period_end, now() + interval '1 day')
               end,
-              credits_used = $3::numeric,
+                            credits_used = $3::numeric,
+              carried_forward_credits = coalesce(carried_forward_credits, 0) + $4::numeric,
               monthly_credits_used = 0,
               updated_at = now()
         where user_id = $1 and plan_id is distinct from $2
         returning credits_used, monthly_credits_used, bonus_credits`,
-      [payment.user_id, plan.id, newCreditsUsed]
+
+      [payment.user_id, plan.id, newCreditsUsed, unusedOldAllowance]
     );
 
     // Record the upgrade allocation as a monthly_allocation transaction.
@@ -1298,18 +1526,36 @@ export async function repairPaidPayment(payment, options = {}) {
 /* One confirmation to the customer and one to every administrator, after the
    payment has been independently verified. Deduplicated in the database. */
 async function notifyPaymentConfirmed({ payment, kind }) {
+  const plan = await one("select name from plans where id = $1", [
+    payment.target_plan_id || payment.plan_id,
+  ]).catch(() => null);
+  const planName = plan?.name || payment.plan_id || "your plan";
+  const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
+
+  /* The operator alert goes through the shared helper, so a webhook and the
+     admin Verify button behave the same and a replay is silent. */
+  await notifyAdministrators({
+    key: `payment:${payment.id}`,
+    kind: "payment",
+    level: "success",
+    title: "Payment received",
+    body: `${amount} confirmed for ${planName}.`,
+    link: "/admin?tab=payments",
+    emailSubject: `Payment received — ${amount}`,
+    emailText: `A verified payment of ${amount} was received for ${planName}. Reference: ${payment.reference || payment.id}.`,
+    pushBody: `Payment received: ${amount}.`,
+    tag: `sbd-admin-payment-${payment.id}`,
+  });
+
+  /* The customer confirmation is separate: a failure here must not stop the
+     operator alert above. */
   try {
-    const plan = await one("select name from plans where id = $1", [
-      payment.target_plan_id || payment.plan_id,
-    ]);
-    const planName = plan?.name || payment.plan_id || "your plan";
     const what =
       kind === "credits"
         ? `${Number(payment.credit_amount || 0).toLocaleString("en-GB")} additional SBD AI credits`
         : kind === "upgrade"
           ? `your upgrade to the ${planName} plan`
           : `the ${planName} plan`;
-    const amount = `${payment.currency || "USD"} ${Number(payment.amount || 0).toFixed(2)}`;
     /* The confirmation belongs to the paying customer, so it goes to their
        registered account address — never the business support inbox, which is
        where the operator's own alerts go. */
@@ -1333,30 +1579,14 @@ async function notifyPaymentConfirmed({ payment, kind }) {
         `Payment date: ${paidOn}`,
         `Payment status: Paid`,
         `${what.charAt(0).toUpperCase() + what.slice(1)} is active now.`,
+        "Unused plan credits end with the plan. Purchased credits stay.",
         "You can open the receipt and your balances in the dashboard.",
       ].join("\n"),
       pushBody: `Payment confirmed: ${amount}.`,
       tag: `sbd-payment-${payment.id}`,
     });
-
-    const admins = await query("select id from users where role = 'admin'");
-    for (const admin of admins) {
-      await createNotification({
-        userId: admin.id,
-        kind: "payment",
-        level: "success",
-        title: "Payment received",
-        body: `${amount} confirmed for ${planName}.`,
-        link: "/admin?tab=payments",
-        dedupeKey: `admin-payment:${payment.id}:${admin.id}`,
-        emailSubject: `Payment received — ${amount}`,
-        emailText: `A verified payment of ${amount} was received for ${planName}.`,
-        pushBody: `Payment received: ${amount}.`,
-        tag: `sbd-admin-payment-${payment.id}`,
-      });
-    }
   } catch (error) {
-    console.error(`[payments] confirmation notification failed: ${error.message}`);
+    console.error(`[payments] customer confirmation failed: ${error.message}`);
   }
 }
 

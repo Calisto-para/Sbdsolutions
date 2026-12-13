@@ -289,7 +289,7 @@ try {
   });
   check(
     "no active plan: dashboard AI refused",
-    unpaidDashboardChat.status === 402 && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidDashboardChat.body.code),
+    [402, 403].includes(unpaidDashboardChat.status) && ["SUBSCRIPTION_INACTIVE", "AI_DISABLED"].includes(unpaidDashboardChat.body.code),
     `HTTP ${unpaidDashboardChat.status} ${unpaidDashboardChat.body.code || ""}`
   );
 
@@ -343,7 +343,11 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 300));
   const repeatCount = emailsTo(customerEmail).filter((mail) => /payment confirmed/i.test(mail.subject || "")).length;
   const afterRepeat = await customer.request("/api/usage");
-  check("repeated verification is refused", repeat.status === 409, `HTTP ${repeat.status}`);
+  check(
+    "repeated verification is idempotent and reports the plan is up to date",
+    repeat.status === 200 && /already verified|up to date/i.test(repeat.body?.message || ""),
+    `HTTP ${repeat.status} ${repeat.body?.message || ""}`
+  );
   check("repeated verification sends no second confirmation", repeatCount === 1, `${repeatCount} message(s)`);
   check(
     "repeated verification does not change the credit balance",
@@ -379,6 +383,16 @@ try {
   check("receipt shows the paid status", /Status:\s*paid/i.test(receiptHtml));
   check("receipt shows the plan", /Professional/i.test(receiptHtml));
   check("receipt shows the customer's own business", receiptHtml.includes("Paying Business"));
+  check(
+    "receipt prints no invented sbd.solutions address",
+    !/support@sbd\.solutions/i.test(receiptHtml) && !/@sbd\.solutions\b/i.test(receiptHtml),
+    receiptHtml.match(/[^\s<]+@sbd\.solutions/gi)?.join(", ") || "none"
+  );
+  check(
+    "receipt prints the business contact address",
+    receiptHtml.includes("sbdiam.solutions@gmail.com"),
+    receiptHtml.match(/SBD Solutions · ([^<]+)/)?.[1] || "no contact line"
+  );
   const foreignVerify = await other.request(`/api/subscriptions/payments/${paymentId}/verify`, { method: "POST", body: "{}" });
   check("another customer cannot verify this payment", foreignVerify.status === 404, `HTTP ${foreignVerify.status}`);
 

@@ -69,8 +69,14 @@ const newUser = async (email) =>
 
 const alice = await newUser("alice@credit.test");
 const bob = await newUser("bob@credit.test");
+/* These accounts are paid so the credit rules can be exercised. The table
+   default is now an unpaid, closed period, so the paid state is explicit. */
 for (const user of [alice, bob]) {
-  await query("insert into subscriptions (user_id, plan_id) values ($1, 'starter')", [user.id]);
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, 'starter', 'active', true, now() + interval '30 days')`,
+    [user.id]
+  );
 }
 
 const sub = (user) => one("select * from subscriptions where user_id = $1", [user.id]);

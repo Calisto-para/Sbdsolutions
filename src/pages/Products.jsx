@@ -217,6 +217,7 @@ export default function Products() {
               Credits pay for AI usage; website visitors are unlimited on every plan. Repeated answers to the same
               visitor do not use a separate allowance. Prices in US Dollars.
             </p>
+            <p className="hm-note">Unused plan credits end with the plan. Purchased credits stay.</p>
             <div className="hm-actions">
               <Link className="hm-btn hm-btn--primary" to="/register">Get started {arrow}</Link>
               <Link className="hm-btn hm-btn--ghost" to="/pricing#chatbot">Compare plans</Link>

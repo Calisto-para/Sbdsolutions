@@ -1,7 +1,18 @@
-import { spawn } from "node:child_process";
-import bcrypt from "bcryptjs";
-import { execFileSync } from "node:child_process";
-import { one, query } from "../server/db.js";
+/* Own throwaway database, created and migrated here, so this suite never
+   depends on a database another suite left behind. The child process that
+   lapses the row inherits PGLITE_DIR, so it opens the same database. */
+process.env.PGLITE_DIR = process.env.PGLITE_DIR || `/tmp/sbd-expiry-security-${Date.now()}`;
+
+const { spawn } = await import("node:child_process");
+const bcrypt = (await import("bcryptjs")).default;
+const { execFileSync } = await import("node:child_process");
+const fs = (await import("node:fs")).default;
+const { one, query, closeDb } = await import("../server/db.js");
+
+const schema = fs.readFileSync("server/schema.sql", "utf8");
+for (const statement of schema.split(/;\s*\n/).map((part) => part.trim()).filter(Boolean)) {
+  await query(statement);
+}
 
 const base = "http://127.0.0.1:3114";
 const stamp = Date.now();
@@ -17,6 +28,8 @@ for (const [email, name, role] of [[adminEmail, "EX Admin", "admin"], [customerE
     [name, email, hash, role]
   );
 }
+
+await closeDb();
 
 let child;
 let failures = 0;

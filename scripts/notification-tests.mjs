@@ -1,6 +1,16 @@
-import { spawn } from "node:child_process";
-import bcrypt from "bcryptjs";
-import { one } from "../server/db.js";
+/* Own throwaway database, created and migrated here, so this suite never
+   depends on a database another suite left behind. */
+process.env.PGLITE_DIR = process.env.PGLITE_DIR || `/tmp/sbd-notifications-${Date.now()}`;
+
+const { spawn } = await import("node:child_process");
+const bcrypt = (await import("bcryptjs")).default;
+const fs = (await import("node:fs")).default;
+const { one, query, closeDb } = await import("../server/db.js");
+
+const schema = fs.readFileSync("server/schema.sql", "utf8");
+for (const statement of schema.split(/;\s*\n/).map((part) => part.trim()).filter(Boolean)) {
+  await query(statement);
+}
 
 const base = "http://127.0.0.1:3113";
 const stamp = Date.now();
@@ -9,13 +19,33 @@ const customerEmail = `nt-customer-${stamp}@example.com`;
 const password = "Str0ngPass!23";
 const hash = await bcrypt.hash(password, 10);
 for (const [email, name, role] of [[adminEmail, "NT Admin", "admin"], [customerEmail, "NT Customer", "client"]]) {
-  await one(
+  const row = await one(
     `insert into users (full_name, email, phone, country, password_hash, role, email_verified_at)
      values ($1, $2, '+2348000000000', 'Nigeria', $3, $4, now())
-     on conflict (email) do update set role = excluded.role, email_verified_at = now()`,
+     on conflict (email) do update set role = excluded.role, email_verified_at = now()
+     returning *`,
     [name, email, hash, role]
   );
+  /* Support is a paid service. This fixture needs a live paid plan, with a
+     verified payment behind it so the boot repair keeps it. */
+  if (role === "client") {
+    await one(
+      `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+       values ($1,'starter','active',true, now() + interval '30 days')
+       on conflict (user_id) do update
+         set plan_id = 'starter', status = 'active', ai_enabled = true,
+             current_period_end = now() + interval '30 days'`,
+      [row.id]
+    );
+    await query(
+      `insert into payments (user_id, plan_id, amount, currency, status, method, kind, reference, verified_at)
+       values ($1,'starter',15,'USD','paid','card','plan',$2,now())`,
+      [row.id, `nt-fixture-${stamp}`]
+    );
+  }
 }
+
+await closeDb();
 
 let child;
 /* The next test binds another port but shares the database file, so the
@@ -49,8 +79,13 @@ function session() {
 
 try {
   child = spawn("node", ["server/index.js"], { cwd: process.cwd(), env: { ...process.env, PORT: "3113" }, stdio: "ignore" });
-  for (let i = 0; i < 60; i++) {
-    try { await fetch(base + "/api/health"); break; } catch { await new Promise((r) => setTimeout(r, 500)); }
+  for (let i = 0; i < 120; i++) {
+    try {
+      const probe = await fetch(base + "/api/health");
+      const body = await probe.json();
+      if (body.dbReady) break;
+    } catch { /* not listening yet */ }
+    await new Promise((r) => setTimeout(r, 500));
   }
   const admin = session();
   const customer = session();

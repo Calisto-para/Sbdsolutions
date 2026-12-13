@@ -11,6 +11,7 @@ import {
   addTokenUsage,
   requireActiveAiAccount,
 } from "../plans.js";
+import { requireActiveAccount } from "../access.js";
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -312,7 +313,7 @@ router.post("/:id/knowledge/:itemId/ask", requireOwnerAuth, async (req, res, nex
   }
 });
 
-router.post("/:id/knowledge", requireOwnerAuth, async (req, res, next) => {
+router.post("/:id/knowledge", requireOwnerAuth, requireActiveAccount, async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });
@@ -336,7 +337,7 @@ router.post("/:id/knowledge", requireOwnerAuth, async (req, res, next) => {
   }
 });
 
-router.post("/:id/knowledge/pdf", requireOwnerAuth, upload.single("file"), async (req, res, next) => {
+router.post("/:id/knowledge/pdf", requireOwnerAuth, requireActiveAccount, upload.single("file"), async (req, res, next) => {
   try {
     const assistant = await ownedAssistant(req.user.id, req.params.id);
     if (!assistant) return res.status(404).json({ error: "Assistant not found." });

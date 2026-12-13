@@ -3,6 +3,7 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireOwnerAuth } from "../auth.js";
 import { activatePayment } from "../payments.js";
+import { notifyAdministrators } from "../notify.js";
 import {
   assistantLimitFor,
   creditBreakdown,
@@ -55,6 +56,9 @@ const featureList = (value) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
+const OFFER_END_SQL = `coalesce(o.term_ends_at, coalesce(o.activated_at, o.responded_at, o.created_at) + interval '30 days')`;
+const planIdForOffer = (offerId) => `custom-${String(offerId).replace(/-/g, "").slice(0, 12)}`;
+
 /* The customer's active custom agreement, if one is in force. This is derived
    from the subscription that a verified custom-offer payment provisioned, so
    an offer that has only been sent or accepted (but not paid) never appears as
@@ -105,6 +109,51 @@ async function activeCustomOffer(userId) {
       renewsAt:
         offer?.billing_period === "one-off" ? null : subscription.current_period_end,
       zeroCost: Boolean(offer?.zero_cost),
+    };
+  }
+
+  /* A recurring custom agreement that runs beside a paid standard plan. The
+     standard row stays the plan pointer, so the agreement is read from its own
+     offer row: its own term, credits and services. */
+  const liveAgreement = await one(
+    `select o.*, r.id as request_id, ${OFFER_END_SQL} as ends_at
+       from custom_offers o join custom_requests r on r.id = o.request_id
+      where r.user_id = $1 and o.status = 'paid' and o.billing_period <> 'one-off'
+        and o.ended_at is null and o.activated_at is not null
+        and ${OFFER_END_SQL} > now()
+      order by ends_at desc
+      limit 1`,
+    [userId]
+  );
+  if (liveAgreement && planIdForOffer(liveAgreement.id) !== plan?.id) {
+    const offerPlan = await one("select * from plans where id = $1", [planIdForOffer(liveAgreement.id)]);
+    const granted = Number(liveAgreement.credits_granted ?? liveAgreement.credits ?? 0);
+    const remaining = Number(liveAgreement.credits_remaining ?? granted);
+    return {
+      id: liveAgreement.id,
+      requestId: liveAgreement.request_id,
+      name: liveAgreement.name,
+      description: liveAgreement.description || "",
+      status: "active",
+      price: Number(liveAgreement.price),
+      currency: liveAgreement.currency || "USD",
+      billingPeriod: liveAgreement.billing_period || "monthly",
+      credits: granted,
+      creditAllowance: granted,
+      creditsUsed: Math.max(0, granted - remaining),
+      creditsRemaining: remaining,
+      purchasedCredits: Math.max(0, Number(subscription?.bonus_credits || 0)) - remaining,
+      customerLimit: liveAgreement.customer_limit == null ? offerPlan?.message_limit ?? 0 : Number(liveAgreement.customer_limit),
+      websiteLimit: liveAgreement.website_limit == null ? null : Number(liveAgreement.website_limit),
+      assistantLimit: liveAgreement.assistant_limit ?? liveAgreement.website_limit ?? null,
+      staffLimit: liveAgreement.staff_allowance == null ? null : Number(liveAgreement.staff_allowance),
+      includedFeatures: liveAgreement.included_features || "",
+      conditions: liveAgreement.conditions || "",
+      benefits: offerPlan?.features?.length ? offerPlan.features : featureList(liveAgreement.included_features),
+      activatedAt: liveAgreement.activated_at,
+      expiresAt: liveAgreement.ends_at,
+      renewsAt: liveAgreement.ends_at,
+      zeroCost: Boolean(liveAgreement.zero_cost),
     };
   }
 
@@ -251,6 +300,29 @@ router.post("/", async (req, res, next) => {
         input.budget, input.billingPreference,
       ]
     );
+    /* Tell the operator team at once. The request is already saved, and the
+       helper never throws, so a mail or push problem cannot fail it. */
+    await notifyAdministrators({
+      key: `custom-request:${created.id}`,
+      kind: "custom_request",
+      level: "info",
+      title: "New custom plan request",
+      body: `${req.user.full_name || req.user.email} asked for ${created.title}.`,
+      link: "/admin?tab=custom",
+      emailSubject: `New custom plan request — ${created.title}`,
+      emailText: [
+        `${req.user.full_name || "A customer"} (${req.user.email}) submitted a custom plan request.`,
+        "",
+        `Title: ${created.title}`,
+        `Kind: ${created.kind}`,
+        `Product: ${created.product || "General"}`,
+        `Budget: ${created.budget || "not stated"}`,
+        "Open the operations dashboard to review it and send an offer.",
+      ].join("\n"),
+      pushBody: "A customer sent a custom plan request.",
+      tag: `sbd-custom-request-${created.id}`,
+    });
+
     res.status(201).json({ request: { id: created.id, status: created.status } });
   } catch (error) {
     if (error?.name === "ZodError") {

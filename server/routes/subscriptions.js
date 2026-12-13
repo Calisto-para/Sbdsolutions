@@ -26,6 +26,7 @@ import {
   verifyOnlinePayment,
 } from "../payments.js";
 import { quoteInCurrency, publicRates } from "../fx.js";
+import { contactAddress } from "../mail-check.js";
 import { COUNTRIES, PAYMENT_CURRENCIES, currencyForCountry, findCountry, formatMoney } from "../../shared/currencies.js";
 import {
   SERVICE_WEBSITE_AI,
@@ -1133,7 +1134,8 @@ ${refund ? `<tr><td>Refund — ${esc(refund.reason || "operator refund")}</td><t
 <tr><td class="total">Total ${esc(status === "Refunded" ? "refunded" : "paid")}</td><td></td><td class="total">${money(refund ? Number(payment.amount) - Number(refund.amount) : payment.amount, payment.currency)}</td></tr>
 </table>
 <p class="muted">Status: ${esc(status)}${payment.verified_at ? ` · verified ${date(payment.verified_at)}` : ""}${payment.method ? ` · method ${esc(payment.method)}` : ""}</p>
-<div class="foot">SBD Solutions · support@sbd.solutions<br />
+<div class="foot">Unused plan credits end with the plan. Purchased credits stay.<br />
+SBD Solutions · ${esc(contactAddress())}<br />
 This receipt reflects the payment record held on your account. Refunds are processed by the original payment method.</div>
 </div></body></html>`;
     res.setHeader("content-type", "text/html; charset=utf-8");

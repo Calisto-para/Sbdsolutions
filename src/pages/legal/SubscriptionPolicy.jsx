@@ -34,7 +34,8 @@ export default function SubscriptionPolicy() {
           heading: "AI credits",
           paragraphs: [
             "Credits are the unit that pays for AI work. They are deducted from actual usage: the token counts of each request and reply are priced at the model's rates, the recorded OpenAI cost is converted at 1,000 credits per US$1, and that number is deducted. One message does not equal one credit — a short answer costs less than a long one that pulls in more context.",
-            "Plan credits reset each billing period. Purchased credits are tracked separately and do not expire or reset on renewal. When the available balance reaches zero, billable AI replies pause until the plan is renewed, upgraded or additional credits are purchased; conversations, configuration and billing records are not deleted.",
+            "Plan credits reset each billing period. Purchased credits are tracked separately and do not expire or reset on renewal. Unused plan credits end with the plan. Purchased credits stay. Credits already used are not returned when a plan ends.",
+            "When the available balance reaches zero, billable AI replies pause until the plan is renewed, upgraded or additional credits are purchased; conversations, configuration and billing records are not deleted.",
           ],
         },
         {

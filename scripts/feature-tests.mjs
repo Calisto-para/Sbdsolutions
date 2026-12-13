@@ -93,8 +93,14 @@ const newUser = (email, name) =>
 
 const alice = await newUser("alice@feature.test", "Alice");
 const bob = await newUser("bob@feature.test", "Bob");
+/* Fixture accounts are paid here; the table default is now an unpaid, closed
+   period, so the paid state is stated explicitly rather than assumed. */
 for (const user of [alice, bob]) {
-  await query("insert into subscriptions (user_id, plan_id) values ($1, 'starter')", [user.id]);
+  await query(
+    `insert into subscriptions (user_id, plan_id, status, ai_enabled, current_period_end)
+     values ($1, 'starter', 'active', true, now() + interval '30 days')`,
+    [user.id]
+  );
 }
 const assistant = await one(
   `insert into assistants (user_id, name, public_key) values ($1, 'Alice Bot', $2) returning *`,

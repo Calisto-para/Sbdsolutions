@@ -383,6 +383,16 @@ try {
   check("receipt shows the paid status", /Status:\s*paid/i.test(receiptHtml));
   check("receipt shows the plan", /Professional/i.test(receiptHtml));
   check("receipt shows the customer's own business", receiptHtml.includes("Paying Business"));
+  check(
+    "receipt prints no invented sbd.solutions address",
+    !/support@sbd\.solutions/i.test(receiptHtml) && !/@sbd\.solutions\b/i.test(receiptHtml),
+    receiptHtml.match(/[^\s<]+@sbd\.solutions/gi)?.join(", ") || "none"
+  );
+  check(
+    "receipt prints the business contact address",
+    receiptHtml.includes("sbdiam.solutions@gmail.com"),
+    receiptHtml.match(/SBD Solutions · ([^<]+)/)?.[1] || "no contact line"
+  );
   const foreignVerify = await other.request(`/api/subscriptions/payments/${paymentId}/verify`, { method: "POST", body: "{}" });
   check("another customer cannot verify this payment", foreignVerify.status === 404, `HTTP ${foreignVerify.status}`);
 

@@ -18,6 +18,7 @@ import NotificationSetup from "../../components/NotificationSetup";
 import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
 import Team from "./Team";
+import WhatsApp from "./WhatsApp";
 import StaffDashboard from "../staff/StaffDashboard";
 
 const SECTIONS = [
@@ -32,6 +33,7 @@ const SECTIONS = [
   { key: "team", label: "Support team", icon: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20a6 6 0 0 1 12 0M15 20a6 6 0 0 1 6-6" },
   { key: "notifications", label: "Notifications", icon: "M12 4a5 5 0 0 1 5 5v4l2 3H5l2-3V9a5 5 0 0 1 5-5Zm-2 15h4" },
   { key: "subscriptions", label: "Subscription", icon: "M4 7h16v10H4zM4 10h16M8 16h3" },
+  { key: "whatsapp", label: "WhatsApp", icon: "M21 12a8 8 0 0 1-12 7L4 21l1.6-4.4A8 8 0 1 1 21 12Z" },
   { key: "requests", label: "Custom requests", icon: "M4 7h16M4 12h10M4 17h7" },
   { key: "support", label: "Support", icon: "M12 3a8 8 0 0 1 8 8v5a3 3 0 0 1-3 3h-2M4 12a8 8 0 0 1 8-8M8 20H6a2 2 0 0 1-2-2v-3" },
   { key: "settings", label: "Account Settings", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8 0a8 8 0 0 1-.2 1.7l2 1.5-2 3.4-2.3-1a8 8 0 0 1-2.9 1.7L14 25h-4l-.6-2.7a8 8 0 0 1-2.9-1.7l-2.3 1-2-3.4 2-1.5A8 8 0 0 1 4 15c0-.6.1-1.2.2-1.7l-2-1.5 2-3.4 2.3 1a8 8 0 0 1 2.9-1.7L10 5h4l.6 2.7a8 8 0 0 1 2.9 1.7l2.3-1 2 3.4-2 1.5c.1.5.2 1.1.2 1.7Z" },
@@ -210,6 +212,7 @@ export default function Dashboard() {
           {tab === "team" ? <Team /> : null}
           {tab === "notifications" ? <Notifications onNavigate={go} /> : null}
           {tab === "subscriptions" ? <Subscriptions /> : null}
+          {tab === "whatsapp" ? <WhatsApp /> : null}
           {tab === "requests" ? <Requests user={user} /> : null}
           {tab === "support" ? <Support /> : null}
           {tab === "settings" ? <AccountSettings /> : null}

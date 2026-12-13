@@ -17,6 +17,7 @@ import AdminNotifications from "./AdminNotifications";
 import AdminIntegrations from "./AdminIntegrations";
 import AdminSubscriptions from "./AdminSubscriptions";
 import AdminMarketing from "./AdminMarketing";
+import AdminWhatsApp from "./AdminWhatsApp";
 
 const SECTIONS = [
   { key: "overview", label: "Overview" },
@@ -28,6 +29,7 @@ const SECTIONS = [
   { key: "subscriptions", label: "Subscriptions" },
   { key: "payments", label: "Payments" },
   { key: "integrations", label: "Integrations" },
+  { key: "whatsapp", label: "WhatsApp" },
   { key: "credits", label: "Credit packs" },
   { key: "projects", label: "Project enquiries" },
   { key: "custom", label: "Custom requests" },
@@ -135,6 +137,7 @@ export default function Admin() {
           {tab === "subscriptions" ? <AdminSubscriptions /> : null}
           {tab === "notifications" ? <AdminNotifications /> : null}
           {tab === "integrations" ? <AdminIntegrations /> : null}
+          {tab === "whatsapp" ? <AdminWhatsApp /> : null}
         </div>
       </div>
     </div>

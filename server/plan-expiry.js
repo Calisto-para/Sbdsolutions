@@ -1,6 +1,7 @@
 import { one, query } from "./db.js";
 import { provisionOneOffEngagementPlan } from "./payments.js";
 import { recordCreditTransaction } from "./plans.js";
+import { stopWhatsappChannel, stopWhatsappIfUnpaid } from "./whatsapp.js";
 
 /* Plan periods really end.
  *
@@ -39,6 +40,11 @@ export async function expireLapsedSubscriptions() {
           and coalesce((select p.custom from plans p where p.id = subscriptions.plan_id), false) = false
         returning user_id`
     );
+    /* The shared stop reaches WhatsApp too. One expiry sweep stops every
+       service, not only the website side. */
+    for (const row of lapsed) {
+      await stopWhatsappIfUnpaid(row.user_id, "The paid plan period ended.");
+    }
     if (lapsed.length > 0) {
       console.log(`[plans] ${lapsed.length} subscription(s) expired — the paid period has ended`);
     }
@@ -193,6 +199,7 @@ export async function endSubscriptionNow(userId) {
     /* The agreements are closed, so the grant expiry withdraws what is
        left of their grants immediately instead of waiting for the next pass. */
     const withdrawn = await expireOneOffEngagementCredits();
+    await stopWhatsappChannel(userId, "The plan was ended by the operator.");
     console.log(
       `[plans] access ended for ${userId}: ${ended.length} engagement(s) closed, ${withdrawn} grant(s) withdrawn`
     );

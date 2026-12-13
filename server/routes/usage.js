@@ -60,7 +60,9 @@ router.get("/", async (req, res, next) => {
 router.get("/upgrades", async (req, res, next) => {
   try {
     const overview = await usageOverview(req.user.id);
-    const plans = await query("select * from plans where custom = false order by sort_order asc");
+    const plans = await query(
+      "select * from plans where custom = false and channel_type = 'website' order by sort_order asc"
+    );
     const current = plans.find((plan) => plan.id === overview.plan?.id);
     const options = plans
       .filter((plan) => Number(plan.price) > Number(current?.price || 0))

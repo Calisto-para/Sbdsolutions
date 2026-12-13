@@ -925,3 +925,72 @@ alter table custom_offers add column if not exists ended_at timestamptz;
 alter table conversations add column if not exists purged_at timestamptz;
 create index if not exists conversations_retention_idx on conversations (status, resolved_at)
   where status = 'resolved' and purged_at is null;
+
+/* ---------- WhatsApp product (provider-free foundation) ------------------ */
+/* The WhatsApp plans are real plan rows, but they are a separate product from
+   the website plans. channel_type keeps the two from ever mixing: every
+   website list filters for 'website', and a subscription can only point at a
+   website plan. reply_limit and customer_limit are the only caps on WhatsApp:
+   these plans carry no SBD AI credit allowance. A NULL limit means no fixed
+   limit (Enterprise). */
+alter table plans add column if not exists channel_type text not null default 'website';
+alter table plans add column if not exists reply_limit integer;
+alter table plans add column if not exists customer_limit integer;
+
+insert into plans
+  (id, name, price, currency, assistant_limit, message_limit, token_limit, credit_limit,
+   features, sort_order, custom, billing_note, token_price_hidden, underlying_cost,
+   channel_type, reply_limit, customer_limit)
+values
+  ('whatsapp-basic', 'WhatsApp Basic', 10, 'USD', 0, 0, 0, null,
+   '["1,000 AI replies a month", "50 customers a month", "WhatsApp AI replies"]'::jsonb,
+   101, false, 'Billed monthly', true, null, 'whatsapp', 1000, 50),
+  ('whatsapp-starter', 'WhatsApp Starter', 42, 'USD', 0, 0, 0, null,
+   '["3,500 AI replies a month", "500 customers a month", "WhatsApp AI replies"]'::jsonb,
+   102, false, 'Billed monthly', true, null, 'whatsapp', 3500, 500),
+  ('whatsapp-professional', 'WhatsApp Professional', 82, 'USD', 0, 0, 0, null,
+   '["6,000 AI replies a month", "1,000 customers a month", "WhatsApp AI replies"]'::jsonb,
+   103, false, 'Billed monthly', true, null, 'whatsapp', 6000, 1000),
+  ('whatsapp-business', 'WhatsApp Business', 132, 'USD', 0, 0, 0, null,
+   '["11,000 AI replies a month", "2,000 customers a month", "WhatsApp AI replies"]'::jsonb,
+   104, false, 'Billed monthly', true, null, 'whatsapp', 11000, 2000),
+  ('whatsapp-enterprise', 'WhatsApp Enterprise', 0, 'USD', 0, 0, 0, null,
+   '["Replies by agreement", "Customers by agreement", "WhatsApp AI replies"]'::jsonb,
+   105, true, 'Monthly or agreed billing', false, null, 'whatsapp', null, null)
+on conflict (id) do update
+  set name = excluded.name,
+      price = excluded.price,
+      currency = excluded.currency,
+      features = excluded.features,
+      sort_order = excluded.sort_order,
+      custom = excluded.custom,
+      billing_note = excluded.billing_note,
+      channel_type = excluded.channel_type,
+      reply_limit = excluded.reply_limit,
+      customer_limit = excluded.customer_limit;
+
+/* One row per account that has WhatsApp switched on. The provider fields are
+   empty until the provider part is built; nothing calls a provider here.
+   `status` is the connected state. An automatic stop (plan end, expiry or an
+   operator deactivation) records its reason and sets restore_on_reactivate,
+   so reactivation brings back only a channel that was on, never one the
+   operator stopped on purpose. */
+create table if not exists whatsapp_channels (
+  user_id uuid primary key references users(id) on delete cascade,
+  channel_type text not null default 'whatsapp',
+  plan_id text not null references plans(id),
+  business_number text not null default '',
+  provider text not null default '',
+  provider_id text not null default '',
+  provider_token text not null default '',
+  status text not null default 'active',
+  stopped_reason text not null default '',
+  restore_on_reactivate boolean not null default false,
+  replies_used integer not null default 0,
+  customers_used integer not null default 0,
+  period_started_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists whatsapp_channels_plan_idx on whatsapp_channels (plan_id);
+create index if not exists whatsapp_channels_status_idx on whatsapp_channels (status);

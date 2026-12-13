@@ -11,6 +11,7 @@ import { complete, aiStatus } from "../ai.js";
 import { env } from "../env.js";
 import { activatePayment, paymentEntitlementMissing, paymentView, repairPaidPayment } from "../payments.js";
 import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
+import { restoreWhatsappChannel, stopWhatsappChannel } from "../whatsapp.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 
@@ -371,6 +372,14 @@ router.patch("/users/:id", async (req, res, next) => {
       [id, body.role ?? null, body.suspended ?? null, body.suspendedReason || ""]
     );
     if (!updated) return res.status(404).json({ error: "Not found." });
+
+    /* A manual deactivation is a full stop, and reactivation is the full
+       restore. The shared WhatsApp stop runs with both. */
+    if (body.suspended === true) {
+      await stopWhatsappChannel(id, "Account deactivated by the operator.");
+    } else if (body.suspended === false) {
+      await restoreWhatsappChannel(id);
+    }
 
     if (body.agentAllowance !== undefined) {
       await query(
@@ -1611,7 +1620,7 @@ router.get("/subscriptions", async (req, res, next) => {
         aiAccess,
         accessReason,
       })),
-      plans: (await query("select id, name, price, currency, custom, staff_limit from plans order by sort_order asc")).map((row) => ({
+      plans: (await query("select id, name, price, currency, custom, staff_limit from plans where channel_type = 'website' order by sort_order asc")).map((row) => ({
         id: row.id,
         name: row.name,
         price: Number(row.price),
@@ -1875,6 +1884,11 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
     const nextPlanId = body.planId || existing.plan_id;
     const plan = await one("select * from plans where id = $1", [nextPlanId]);
     if (!plan) return res.status(400).json({ error: "That plan does not exist." });
+    /* A website subscription can only point at a website plan. WhatsApp plans
+       are assigned on the WhatsApp screen. */
+    if (body.planId && plan.channel_type !== "website") {
+      return res.status(400).json({ error: "That is a WhatsApp plan. Assign it on the WhatsApp screen." });
+    }
 
     /* An administrator may only make an account paid when the money is on
        record, or when they explicitly grant it (complimentary, trial, manual)
@@ -1959,6 +1973,10 @@ router.patch("/subscriptions/:userId", async (req, res, next) => {
        The other service keeps its own independent state. */
     if (body.status === "active") {
       await unblockService(userId, body.service);
+      await restoreWhatsappChannel(userId);
+    }
+    if (body.status === "deactivated") {
+      await stopWhatsappChannel(userId, "Account deactivated by the operator.");
     }
 
     const access = await subscriptionEntitlement(userId, "website_ai");

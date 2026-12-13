@@ -126,7 +126,7 @@ router.get("/", requireOwnerAuth, async (req, res, next) => {
   try {
     const [summary, plans, payments] = await Promise.all([
       subscriptionSummary(req.user.id),
-      query("select * from plans where custom = false order by sort_order asc"),
+      query("select * from plans where custom = false and channel_type = 'website' order by sort_order asc"),
       paymentsFor(req.user.id),
     ]);
 
@@ -170,7 +170,9 @@ router.post("/", requireOwnerAuth, async (req, res, next) => {
       ? input.currency.toUpperCase()
       : currencyForCountry(country?.code);
     const plan = await one("select * from plans where id = $1", [planId]);
-    if (!plan) return res.status(404).json({ error: "That plan does not exist." });
+    if (!plan || plan.channel_type !== "website") {
+      return res.status(404).json({ error: "That plan does not exist." });
+    }
     if (plan.custom) {
       return res.status(400).json({
         error:
@@ -781,7 +783,9 @@ router.get("/upgrade-quote", requireOwnerAuth, async (req, res, next) => {
       currentPlan(req.user.id),
       one("select * from plans where id = $1", [planId]),
     ]);
-    if (!target) return res.status(404).json({ error: "That plan does not exist." });
+    if (!target || target.channel_type !== "website") {
+      return res.status(404).json({ error: "That plan does not exist." });
+    }
     if (target.custom) {
       return res.status(400).json({ error: "Enterprise is priced per agreement. Contact us to arrange an upgrade.", code: "CUSTOM_PLAN" });
     }
@@ -844,7 +848,9 @@ router.post("/upgrade", requireOwnerAuth, async (req, res, next) => {
       currentPlan(req.user.id),
       one("select * from plans where id = $1", [input.planId]),
     ]);
-    if (!target) return res.status(404).json({ error: "That plan does not exist." });
+    if (!target || target.channel_type !== "website") {
+      return res.status(404).json({ error: "That plan does not exist." });
+    }
     if (target.custom) {
       return res.status(400).json({ error: "Enterprise is priced per agreement. Contact us to arrange an upgrade.", code: "CUSTOM_PLAN" });
     }

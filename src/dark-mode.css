@@ -1123,11 +1123,6 @@
   color: #f2cd86;
 }
 
-:root[data-theme="dark"] .mock-rail-logo,
-:root[data-theme="dark"] .hm-rail-logo {
-  background: #f4f8ff;
-}
-
 :root[data-theme="dark"] .hm-product-icon--ink {
   background: #132a4a;
   color: #dfe9f8;

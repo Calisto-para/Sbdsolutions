@@ -765,6 +765,12 @@ export async function schedulerSnapshot() {
             min(next_sync_at) filter (where enabled = true and website_url <> '') as next_due_at
        from website_sync_settings`
   );
+  /* TEMPORARY diagnostic: schedule state per account, no id, address or URL. */
+  const accounts = await query(
+    `select enabled, interval_hours, next_sync_at, last_success_at, last_status, locked_at,
+            pages_discovered, left(last_error, 200) as last_error
+       from website_sync_settings where website_url <> '' order by next_sync_at asc`
+  );
   const lastScheduledRun = await one(
     `select status, started_at, finished_at, error from website_sync_runs
       where trigger = 'schedule' order by started_at desc limit 1`
@@ -780,6 +786,7 @@ export async function schedulerSnapshot() {
     dueAccounts: Number(counts?.due_accounts || 0),
     lockedAccounts: Number(counts?.locked_accounts || 0),
     pausedAccounts: Number(counts?.paused_accounts || 0),
+    accounts,
     nextDueAt: counts?.next_due_at || null,
     lastScheduledRun: lastScheduledRun
       ? {

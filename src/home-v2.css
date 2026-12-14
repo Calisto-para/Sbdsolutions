@@ -1603,6 +1603,41 @@
   text-align: right;
 }
 
+/* Plan rows: "What is included" opens inside the table, under its own plan.
+   The panel stays in the page flow (not floating like the project cards), so
+   the table wrapper's scroll cannot clip it and a phone gets full width. */
+.hm-table tbody tr.hm-plan-row th,
+.hm-table tbody tr.hm-plan-row td {
+  border-bottom: 0;
+}
+
+.hm-table tbody tr.hm-plan-includes td {
+  padding: 0 18px 14px;
+  border-bottom: 1px solid #edf2fa;
+}
+
+.hm-plan-includes .hm-project-scope {
+  margin: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hm-plan-includes .hm-project-scope-panel {
+  position: static;
+  margin: 10px 0 0;
+  max-height: 320px;
+  padding: 12px 14px;
+  background: #f7fafe;
+  box-shadow: none;
+}
+
+@media (min-width: 900px) {
+  .hm-plan-includes .hm-project-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px;
+  }
+}
+
 .hm-project-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1916,6 +1951,37 @@
 
   .hm-table-action::before {
     display: none;
+  }
+
+  /* The included-scope row joins the plan card above it, so each plan stays
+     one card on a phone instead of splitting into two. */
+  .hm-table tbody tr.hm-plan-row {
+    border-radius: 12px 12px 0 0;
+    border-bottom-color: transparent;
+  }
+
+  .hm-table tbody tr.hm-plan-includes {
+    margin-top: -10px;
+    padding: 0 14px 10px;
+    border-top: 0;
+    border-radius: 0 0 12px 12px;
+  }
+
+  .hm-table tbody tr.hm-plan-includes td {
+    display: block;
+    padding: 0;
+  }
+
+  .hm-table tbody tr.hm-plan-includes td::before {
+    display: none;
+  }
+
+  .hm-plan-includes .hm-project-scope summary {
+    min-height: 34px;
+  }
+
+  .hm-plan-includes .hm-project-scope-panel {
+    max-height: none;
   }
 }
 

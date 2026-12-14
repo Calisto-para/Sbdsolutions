@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
   SERVICES,
@@ -22,19 +22,126 @@ const arrow = (
   </svg>
 );
 
+/* The shared lines below describe what every plan does. The per-tier numbers
+   are the only part that changes, and each plan repeats them in its own list. */
+const CHATBOT_COMMON_INCLUDES = [
+  "Credits pay for AI answers and knowledge-base searches",
+  "Automatic knowledge sync from your website",
+  "Chat widget, conversation history and saved leads",
+  "Talk to a Human handover to your staff",
+  "Unlimited website visitors",
+  "Unused plan credits end with the plan; bought credits stay",
+  "AI replies pause at the limit until you upgrade or buy credits",
+];
+
 const CHATBOT_PLANS = [
-  { name: "Starter", price: "$15", credits: "3,000", websites: "1 website", staff: "5 staff" },
-  { name: "Professional", price: "$35", credits: "10,000", websites: "Up to 3 websites", staff: "10 staff", featured: true },
-  { name: "Business", price: "$65", credits: "25,000", websites: "Up to 10 websites", staff: "20 staff" },
-  { name: "Enterprise", price: "Custom", credits: "Custom", websites: "Custom", staff: "Custom" },
+  {
+    name: "Starter",
+    price: "$15",
+    credits: "3,000",
+    websites: "1 website",
+    staff: "5 staff",
+    includes: [
+      "3,000 AI credits each month",
+      "The assistant runs on 1 website",
+      "5 support staff seats",
+      ...CHATBOT_COMMON_INCLUDES,
+    ],
+  },
+  {
+    name: "Professional",
+    price: "$35",
+    credits: "10,000",
+    websites: "Up to 3 websites",
+    staff: "10 staff",
+    featured: true,
+    includes: [
+      "10,000 AI credits each month",
+      "The assistant runs on up to 3 websites",
+      "10 support staff seats",
+      "Priority support",
+      ...CHATBOT_COMMON_INCLUDES,
+    ],
+  },
+  {
+    name: "Business",
+    price: "$65",
+    credits: "25,000",
+    websites: "Up to 10 websites",
+    staff: "20 staff",
+    includes: [
+      "25,000 AI credits each month",
+      "The assistant runs on up to 10 websites",
+      "20 support staff seats",
+      "Priority support",
+      ...CHATBOT_COMMON_INCLUDES,
+    ],
+  },
+  {
+    name: "Enterprise",
+    price: "Custom",
+    credits: "Custom",
+    websites: "Custom",
+    staff: "Custom",
+    includes: [
+      "Credits, websites and staff seats agreed with you",
+      ...CHATBOT_COMMON_INCLUDES,
+      "Talk to us for a written offer",
+    ],
+  },
+];
+
+const WHATSAPP_COMMON_INCLUDES = [
+  "Each customer counts once, however many messages they send",
+  "WhatsApp messaging charges inside these limits are paid by SBD Solutions",
+  "No separate Meta messaging payment inside your plan",
+  "AI replies pause at the limit until you upgrade or agree a custom plan",
+  "Runs on the official WhatsApp Business platform",
+  "Early access: no WhatsApp subscription is billable today",
 ];
 
 const WHATSAPP_PLANS = [
-  { name: "Basic", price: "$10", customers: "50", replies: "1,000" },
-  { name: "Starter", price: "$42", customers: "500", replies: "3,500" },
-  { name: "Professional", price: "$82", customers: "1,000", replies: "6,000", featured: true },
-  { name: "Business", price: "$132", customers: "2,000", replies: "11,000" },
-  { name: "Enterprise", price: "Custom", customers: "Custom", replies: "Custom" },
+  {
+    name: "Basic",
+    price: "$10",
+    customers: "50",
+    replies: "1,000",
+    includes: ["1,000 AI replies each month", "50 unique customers each month", ...WHATSAPP_COMMON_INCLUDES],
+  },
+  {
+    name: "Starter",
+    price: "$42",
+    customers: "500",
+    replies: "3,500",
+    includes: ["3,500 AI replies each month", "500 unique customers each month", ...WHATSAPP_COMMON_INCLUDES],
+  },
+  {
+    name: "Professional",
+    price: "$82",
+    customers: "1,000",
+    replies: "6,000",
+    featured: true,
+    includes: ["6,000 AI replies each month", "1,000 unique customers each month", ...WHATSAPP_COMMON_INCLUDES],
+  },
+  {
+    name: "Business",
+    price: "$132",
+    customers: "2,000",
+    replies: "11,000",
+    includes: ["11,000 AI replies each month", "2,000 unique customers each month", ...WHATSAPP_COMMON_INCLUDES],
+  },
+  {
+    name: "Enterprise",
+    price: "Custom",
+    customers: "Custom",
+    replies: "Custom",
+    includes: [
+      "AI replies and unique customers agreed with you",
+      "Messaging charges inside the agreed limits are paid by SBD Solutions",
+      ...WHATSAPP_COMMON_INCLUDES.filter((item) => !item.includes("SBD Solutions") && !item.includes("Meta")),
+      "Talk to us for a written offer",
+    ],
+  },
 ];
 
 function ProjectPriceCard({ service }) {
@@ -179,23 +286,42 @@ export default function Pricing() {
               </thead>
               <tbody>
                 {CHATBOT_PLANS.map((plan) => (
-                  <tr key={plan.name} className={plan.featured ? "is-featured" : undefined}>
-                    <th scope="row">
-                      {plan.name}
-                      {plan.featured ? <span className="hm-table-tag">Popular</span> : null}
-                    </th>
-                    <td data-label="Monthly price">{plan.price}</td>
-                    <td data-label="AI credits / month">{plan.credits}</td>
-                    <td data-label="Website allowance">{plan.websites}</td>
-                    <td data-label="Support staff">{plan.staff}</td>
-                    <td className="hm-table-action">
-                      {plan.name === "Enterprise" ? (
-                        <Link className="hm-link" to="/start-a-project">Talk to us {arrow}</Link>
-                      ) : (
-                        <Link className="hm-link" to="/register">Get started {arrow}</Link>
-                      )}
-                    </td>
-                  </tr>
+                  <Fragment key={plan.name}>
+                    <tr className={plan.featured ? "hm-plan-row is-featured" : "hm-plan-row"}>
+                      <th scope="row">
+                        {plan.name}
+                        {plan.featured ? <span className="hm-table-tag">Popular</span> : null}
+                      </th>
+                      <td data-label="Monthly price">{plan.price}</td>
+                      <td data-label="AI credits / month">{plan.credits}</td>
+                      <td data-label="Website allowance">{plan.websites}</td>
+                      <td data-label="Support staff">{plan.staff}</td>
+                      <td className="hm-table-action">
+                        {plan.name === "Enterprise" ? (
+                          <Link className="hm-link" to="/start-a-project">Talk to us {arrow}</Link>
+                        ) : (
+                          <Link className="hm-link" to="/register">Get started {arrow}</Link>
+                        )}
+                      </td>
+                    </tr>
+                    <tr className={plan.featured ? "hm-plan-includes is-featured" : "hm-plan-includes"}>
+                      <td colSpan={6}>
+                        <details className="hm-project-scope">
+                          <summary>
+                            <span>What is included</span>
+                            <i aria-hidden="true" />
+                          </summary>
+                          <div className="hm-project-scope-panel">
+                            <ul className="hm-project-list">
+                              {plan.includes.map((item) => (
+                                <li key={item}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -250,15 +376,34 @@ export default function Pricing() {
               </thead>
               <tbody>
                 {WHATSAPP_PLANS.map((plan) => (
-                  <tr key={plan.name} className={plan.featured ? "is-featured" : undefined}>
-                    <th scope="row">
-                      {plan.name}
-                      {plan.featured ? <span className="hm-table-tag">Popular</span> : null}
-                    </th>
-                    <td data-label="Monthly price">{plan.price}</td>
-                    <td data-label="Unique customers / month">{plan.customers}</td>
-                    <td data-label="AI replies / month">{plan.replies}</td>
-                  </tr>
+                  <Fragment key={plan.name}>
+                    <tr className={plan.featured ? "hm-plan-row is-featured" : "hm-plan-row"}>
+                      <th scope="row">
+                        {plan.name}
+                        {plan.featured ? <span className="hm-table-tag">Popular</span> : null}
+                      </th>
+                      <td data-label="Monthly price">{plan.price}</td>
+                      <td data-label="Unique customers / month">{plan.customers}</td>
+                      <td data-label="AI replies / month">{plan.replies}</td>
+                    </tr>
+                    <tr className={plan.featured ? "hm-plan-includes is-featured" : "hm-plan-includes"}>
+                      <td colSpan={4}>
+                        <details className="hm-project-scope">
+                          <summary>
+                            <span>What is included</span>
+                            <i aria-hidden="true" />
+                          </summary>
+                          <div className="hm-project-scope-panel">
+                            <ul className="hm-project-list">
+                              {plan.includes.map((item) => (
+                                <li key={item}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

@@ -652,6 +652,11 @@ h4 {
   max-width: 74ch;
 }
 
+.legal-body section {
+  /* A contents link must not park the heading under the sticky header. */
+  scroll-margin-top: 100px;
+}
+
 .legal-body section + section {
   margin-top: 42px;
   padding-top: 36px;

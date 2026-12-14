@@ -771,6 +771,14 @@ export async function schedulerSnapshot() {
             pages_discovered, left(last_error, 200) as last_error
        from website_sync_settings where website_url <> '' order by next_sync_at asc`
   );
+  /* TEMPORARY diagnostic: the last runs of the enabled accounts. */
+  const recentRuns = await query(
+    `select r.trigger, r.status, r.started_at, r.finished_at, r.pages_updated, r.pages_indexed,
+            left(r.error, 160) as error
+       from website_sync_runs r
+       join website_sync_settings s on s.user_id = r.user_id and s.enabled = true
+      order by r.started_at desc limit 12`
+  );
   const lastScheduledRun = await one(
     `select status, started_at, finished_at, error from website_sync_runs
       where trigger = 'schedule' order by started_at desc limit 1`
@@ -787,6 +795,7 @@ export async function schedulerSnapshot() {
     lockedAccounts: Number(counts?.locked_accounts || 0),
     pausedAccounts: Number(counts?.paused_accounts || 0),
     accounts,
+    recentRuns,
     nextDueAt: counts?.next_due_at || null,
     lastScheduledRun: lastScheduledRun
       ? {

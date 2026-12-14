@@ -649,12 +649,12 @@ h4 {
 
 .legal-body {
   min-width: 0;
-  max-width: 76ch;
+  max-width: 74ch;
 }
 
 .legal-body section + section {
-  margin-top: 34px;
-  padding-top: 30px;
+  margin-top: 42px;
+  padding-top: 36px;
   border-top: 1px solid var(--brand-line);
 }
 
@@ -678,20 +678,45 @@ h4 {
 .legal-body p,
 .legal-body li,
 .legal-body dd {
-  font-size: 0.95rem;
-  line-height: 1.75;
+  font-size: 1rem;
+  line-height: 1.8;
   color: var(--brand-body);
 }
 
 .legal-body p + p {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .legal-body ul {
-  margin: 12px 0 0;
+  margin: 14px 0 0;
   padding-left: 20px;
   display: grid;
-  gap: 8px;
+  gap: 10px;
+}
+
+/* Numbered clauses: 3.1, 3.2, ... under section 3. */
+.legal-clauses {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+}
+
+.legal-clauses li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.legal-clauses li::before {
+  content: attr(data-number);
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  line-height: 1.9;
+  letter-spacing: 0.04em;
+  color: var(--brand-blue);
 }
 
 .legal-body a {
@@ -728,6 +753,37 @@ h4 {
   background: var(--brand-tint);
   border-radius: 0 10px 10px 0;
   font-size: 0.88rem;
+}
+
+.legal-related {
+  margin-top: 40px;
+  padding: 20px 22px;
+  border: 1px solid var(--brand-line);
+  border-radius: 16px;
+  background: var(--brand-tint);
+}
+
+.legal-related strong {
+  display: block;
+  margin-bottom: 10px;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--brand-navy);
+}
+
+.legal-related ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.legal-related a {
+  font-size: 0.92rem;
+  font-weight: 500;
 }
 
 .legal-back {
@@ -793,5 +849,18 @@ h4 {
   .legal-body h2 span {
     display: block;
     margin-bottom: 4px;
+  }
+
+  .legal-clauses li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .legal-clauses li::before {
+    line-height: 1.4;
+  }
+
+  .legal-related {
+    padding: 18px;
   }
 }

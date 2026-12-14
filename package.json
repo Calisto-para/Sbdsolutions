@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/build-spa.mjs && vite build --ssr prerender.jsx --outDir .prerender --emptyOutDir && node scripts/prerender.mjs",
     "test:theme": "node scripts/theme-tests.mjs",
+    "test:legal": "node scripts/legal-pages-check.mjs",
     "preview": "vite preview",
     "start": "node server/index.js",
     "api": "node server/index.js"

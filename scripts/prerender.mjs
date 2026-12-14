@@ -88,8 +88,44 @@ for (const route of PUBLIC_ROUTES) {
   rendered += 1;
 }
 
+/* Routes that moved. The old address must keep working for existing links,
+   bookmarks and search results, so it is published as a small redirect page.
+   The Node server also answers these paths with a 301 (server/index.js), so a
+   visitor never lands on a 404. */
+const REDIRECT_ROUTES = [
+  {
+    path: "/subscription-policy",
+    file: "subscription-policy.html",
+    to: "/billing-policy",
+    label: "Subscription, Billing, Refund and Cancellation Policy",
+  },
+];
+
+for (const redirect of REDIRECT_ROUTES) {
+  const target = `${SITE_URL}${redirect.to}`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>This page has moved | SBD Solutions</title>
+<meta name="robots" content="noindex, follow">
+<link rel="canonical" href="${escapeHtml(target)}">
+<meta http-equiv="refresh" content="0; url=${escapeHtml(redirect.to)}">
+<script>window.location.replace(${JSON.stringify(redirect.to)} + window.location.hash);</script>
+</head>
+<body>
+<p>This page has moved to <a href="${escapeHtml(redirect.to)}">${escapeHtml(redirect.label)}</a>.</p>
+</body>
+</html>
+`;
+  fs.writeFileSync(path.join(DIST, redirect.file), html);
+  fs.writeFileSync(path.join(ROOT, redirect.file), html);
+}
+
 /* The sitemap lists the canonical public routes only: legacy .html aliases
-   resolve to the same pages and must not be indexed twice. */
+   resolve to the same pages and must not be indexed twice. Redirect routes
+   are absent on purpose: their target carries the canonical address. */
 
 const sitemapEntries = PUBLIC_ROUTES.map(
   (route) =>

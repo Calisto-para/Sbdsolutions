@@ -293,6 +293,7 @@
 :root[data-theme="dark"] .nav-drop-panel,
 :root[data-theme="dark"] .legal-list div,
 :root[data-theme="dark"] .legal-toc,
+:root[data-theme="dark"] .legal-related,
 :root[data-theme="dark"] .legal-note,
 :root[data-theme="dark"] .note,
 :root[data-theme="dark"] .tag,

@@ -63,7 +63,7 @@ export default function Footer() {
           <Link to="/privacy-policy">Privacy Policy</Link>
           <Link to="/terms-of-service">Terms of Service</Link>
           <Link to="/cookie-policy">Cookie Policy</Link>
-          <Link to="/subscription-policy">Subscription, Billing, Refund &amp; Cancellation</Link>
+          <Link to="/billing-policy">Subscription, Billing, Refund &amp; Cancellation</Link>
           <Link to="/acceptable-use-policy">Acceptable Use</Link>
         </nav>
         <div className="footer-bottom">

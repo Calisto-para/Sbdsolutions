@@ -76,27 +76,27 @@ export const META = {
   "/privacy-policy": {
     title: "Privacy Policy | SBD Solutions",
     description:
-      "How SBD Solutions collects, uses, stores and shares account, business, conversation, billing and AI usage information.",
+      "What personal information SBD Solutions collects, why, how long it is kept, who it is shared with, and the rights you can exercise under Nigerian data protection law.",
   },
   "/terms-of-service": {
     title: "Terms of Service | SBD Solutions",
     description:
-      "The conditions that apply when you use the SBD Solutions website, create an account or subscribe to a product.",
+      "The full agreement for SBD Solutions services: accounts, plans, credits, payment, AI output, acceptable use, suspension, liability and Nigerian governing law.",
   },
   "/cookie-policy": {
     title: "Cookie Policy | SBD Solutions",
     description:
-      "The cookies and browser storage used by the SBD Solutions website and platform, and how to remove them.",
+      "Every cookie and browser storage entry the SBD Solutions website and platform set, what each one does, and how to remove it.",
   },
-  "/subscription-policy": {
+  "/billing-policy": {
     title: "Subscription, Billing, Refund and Cancellation Policy | SBD Solutions",
     description:
-      "How SBD Solutions plans are priced, paid, upgraded, cancelled and refunded, and what happens to your data at each step.",
+      "How SBD Solutions plans are priced, paid, renewed, upgraded, cancelled and refunded, how credits and plan limits work, and what happens when a plan ends.",
   },
   "/acceptable-use-policy": {
     title: "Acceptable Use Policy | SBD Solutions",
     description:
-      "What may and may not be done with the SBD Solutions platform, its AI assistants and its chat widget.",
+      "What may and may not be done with the SBD Solutions platform, its AI assistants, chat widget and WhatsApp service, and how a breach is handled.",
   },
   "/dashboard": {
     title: "My Dashboard | SBD Solutions",

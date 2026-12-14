@@ -325,6 +325,14 @@ app.use("/admin", (req, res, next) => {
   next();
 });
 
+/* The subscription policy merged into the billing policy. Old links, bookmarks
+   and search results keep working: this answers with a permanent redirect
+   instead of a 404, before the static files are consulted. */
+app.get(["/subscription-policy", "/subscription-policy.html"], (req, res) => {
+  res.set("Cache-Control", "no-cache");
+  res.redirect(301, "/billing-policy");
+});
+
 if (fs.existsSync(WEB_ROOT)) {
   app.use(
     express.static(WEB_ROOT, {

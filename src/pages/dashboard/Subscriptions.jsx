@@ -623,7 +623,7 @@ export default function Subscriptions() {
           <p className="panel-note">
             Paying for a plan means you accept our{" "}
             <Link to="/terms-of-service" target="_blank" rel="noopener">Terms of Service</Link> and{" "}
-            <Link to="/subscription-policy" target="_blank" rel="noopener">
+            <Link to="/billing-policy" target="_blank" rel="noopener">
               Subscription, Billing, Refund and Cancellation Policy
             </Link>
             . Nothing is charged automatically beyond the plan you confirm here.

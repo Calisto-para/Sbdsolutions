@@ -24,7 +24,7 @@ export const PUBLIC_ROUTES = [
   { path: "/privacy-policy", file: "privacy-policy.html" },
   { path: "/terms-of-service", file: "terms-of-service.html" },
   { path: "/cookie-policy", file: "cookie-policy.html" },
-  { path: "/subscription-policy", file: "subscription-policy.html" },
+  { path: "/billing-policy", file: "billing-policy.html" },
   { path: "/acceptable-use-policy", file: "acceptable-use-policy.html" },
 ];
 

@@ -4,75 +4,162 @@ export default function CookiePolicy() {
   return (
     <LegalPage
       title="Cookie Policy"
-      updated="1 December 2026"
-      intro="The cookies and browser storage this website and platform actually use, and how to remove them."
+      updated="12 December 2026"
+      intro="This policy lists the cookies and browser storage that the SBD Solutions website, the customer platform and the chat widget actually set, what each one does, how long it lasts and how to remove it. It does not describe cookies we do not use."
       summary={[
-        "One essential cookie keeps you signed in.",
-        "No advertising, tracking or third-party analytics cookies.",
-        "A small local preference remembers a dismissed install prompt.",
-        "The chat widget keeps conversation state in your browser while you chat.",
+        "One essential cookie keeps you signed in to the platform.",
+        "Browser storage remembers your light or dark theme choice, the install prompt and, in the chat widget, your current conversation.",
+        "We do not run advertising cookies, tracking pixels or third-party analytics.",
+        "You can remove everything from your browser settings, but blocking the session cookie stops you from staying signed in.",
       ]}
       sections={[
         {
-          id: "what-are-cookies",
-          heading: "What cookies and local storage are",
-          paragraphs: [
-            "A cookie is a small file a website stores in your browser. Local storage is a similar browser store that holds data without sending it with every request. Both are used to keep a site working between page loads.",
+          id: "scope",
+          heading: "Scope of this policy",
+          clauses: [
+            "This policy covers the SBD Solutions website, the customer platform behind the dashboard, the customer-facing widget that our customers install on their own websites, and our offline page.",
+            "It does not cover cookies set by another company's website or app, including a payment provider's checkout page. Those are covered by that company's own cookie notice.",
+            "It should be read with our Privacy Policy, which explains how we handle the personal information linked to these cookies.",
           ],
         },
         {
-          id: "cookies-we-use",
-          heading: "Cookies we set",
+          id: "what-they-are",
+          heading: "What cookies and similar storage are",
+          clauses: [
+            "A cookie is a small text file that a website stores in your browser. The browser sends it back to the same site on later requests, which is how a site remembers that you are signed in.",
+            "Local storage and session storage are browser stores that hold data without sending it with every request. Scripts on the page read them, which makes them suitable for preferences and for state that only the page needs.",
+            "A service worker is a script that runs in the background and can cache files so the site opens quickly. Its cache is a storage area in your browser, not a cookie.",
+            "Some cookies are strictly necessary: the site or the account cannot work without them. Others are preferences: they remember a choice you made. Advertising and analytics cookies are different again, and we do not use them.",
+          ],
+        },
+        {
+          id: "necessary",
+          heading: "Strictly necessary cookies",
+          paragraphs: ["These are required for the platform to work. They cannot be switched off without breaking sign-in."],
           list: [
             {
               term: "sbd_session",
               description:
-                "Essential. A signed session token that keeps you signed in to the platform for up to 7 days. It is HTTP-only, SameSite=Lax, marked Secure in production, and is removed when you sign out or it expires. It contains no password or payment information.",
+                "Set by the platform after you sign in. A signed session token that keeps you signed in for up to 7 days. It is HTTP-only, so page scripts cannot read it, uses SameSite=Lax, is marked Secure in production, and is removed when you sign out or when it expires. It does not contain your password, card details or payment information.",
             },
           ],
         },
         {
-          id: "browser-storage",
-          heading: "Browser storage we use",
+          id: "preferences",
+          heading: "Preference storage in your browser",
+          paragraphs: [
+            "These entries are stored in your browser only. They are not sent to us with every request, and they stay until you clear them or the code removes them.",
+          ],
           list: [
             {
-              term: "PWA install prompt preference",
+              term: "sbd:theme",
               description:
-                "A local timestamp records that you dismissed the install prompt, so it does not ask again for a while. It stays in your browser and is not sent to us.",
+                "Local storage. Remembers whether you chose the light or the dark theme, so the site opens in that theme on your next visit. If you never chose, the site follows your device setting and this entry stays empty.",
             },
             {
-              term: "Chat widget state",
+              term: "sbd:pwa:dismissed-at",
               description:
-                "The chat widget stores the current conversation identifier in your browser so a page refresh keeps the same conversation rather than starting a new one. It is local to the website you are visiting.",
+                "Local storage. Records when you dismissed the install prompt, so it does not ask again for about 45 days.",
             },
             {
-              term: "Service worker cache",
+              term: "sbd:pwa:installed",
               description:
-                "If you install the app or allow notifications, a service worker caches the app shell so it opens quickly offline. Clearing site data removes it.",
+                "Local storage. Remembers that the app was installed on this browser, so the install prompt is not shown again.",
             },
+            {
+              term: "sbd:push:token",
+              description:
+                "Local storage, and only if you enable notifications. Keeps the device token used to deliver a push notification to this browser, so a rotated token can be replaced instead of leaving a stale device.",
+            },
+            {
+              term: "sbd:push:setup-dismissed:<account>",
+              description:
+                "Local storage, and only in the dashboard. Records when you dismissed the notification set-up prompt for that account, so it stays quiet for about 7 days.",
+            },
+          ],
+        },
+        {
+          id: "widget",
+          heading: "Chat widget storage",
+          clauses: [
+            "Our chat widget runs on our customers' websites. To keep a conversation together, it stores a small amount of state in your browser for that website.",
+            "One entry holds a random visitor identifier so the same browser is counted as the same person and an open conversation can be reused. Another holds the identifier of the current conversation, so a page refresh does not start a new chat. A third holds a timestamp used to notice when the conversation changed in another tab.",
+            "These entries belong to the widget's key for that assistant and stay local to the website you are visiting. They do not identify you by name and do not contain your messages.",
+            "Older versions of the widget kept the open conversation in session storage. Where such an entry exists, the current widget reads it once so an open chat is not lost, and then stops using it.",
+            "Clearing site data for that website removes these entries. A new conversation starts on your next visit.",
+            "The widget keeps conversation state only. It does not create plan credits or AI replies, and it does not change a plan limit. Plan allowances come from the plan you bought. Unused plan credits end with the plan. Purchased credits stay.",
+          ],
+        },
+        {
+          id: "analytics",
+          heading: "Analytics and advertising",
+          clauses: [
+            "We do not run third-party analytics on this website, and we do not set advertising or tracking cookies. We do not embed social media pixels or advertising remarketing tags.",
+            "We do not build advertising profiles, and we do not sell information about your browsing to anyone.",
+            "We do keep ordinary server and application logs to keep the service secure, to measure usage against a plan and to investigate a fault. Those records are described in the Privacy Policy. They are not used for advertising.",
+            "If we ever add analytics, this policy and its date will be updated before the new cookie or script is used, and the change will be described plainly.",
           ],
         },
         {
           id: "third-parties",
-          heading: "Third-party cookies",
-          paragraphs: [
-            "We do not set advertising, tracking or third-party analytics cookies, and we do not embed social media pixels. Pages that hand you to a payment provider (Paystack or Flutterwave) open that provider's own checkout, where its own cookies and policy apply. Google Fonts is loaded from Google's servers to render the site's typefaces and does not set a marketing cookie here.",
-            "If this changes, this page and the date above will be updated before the new cookie is used.",
+          heading: "Third-party content and services",
+          clauses: [
+            "Fonts are loaded from Google's font service so the site uses its intended typefaces. That request goes to Google's servers, and Google's own policies apply to it. We do not use it to set a marketing cookie here.",
+            "When you pay, you are passed to the payment provider's own checkout. That page runs under the provider's domain and sets its own cookies, which its cookie notice explains.",
+            "If you install our app or allow notifications, a service worker caches the app shell so the site opens quickly and shows an offline page when the connection drops. Clearing site data removes the cache.",
+            "Your browser or device may set its own storage for its features, such as remembering a zoom level. We do not control that storage.",
           ],
         },
         {
           id: "managing",
-          heading: "Managing and removing cookies",
-          paragraphs: [
-            "You can block or delete cookies in your browser settings. Blocking the session cookie means you cannot stay signed in to the dashboard, so keep it enabled for the platform.",
-            "Signing out clears the session cookie. Clearing site data for this domain removes local preferences, widget state and any cached app files.",
+          heading: "Managing and removing cookies and storage",
+          clauses: [
+            "Every major browser lets you see, block and delete cookies and site data. The controls are usually under settings, privacy, or site data for a specific website.",
+            "Blocking the session cookie means you cannot stay signed in to the dashboard. You may still browse the public pages.",
+            "Signing out clears the session cookie. Clearing site data for this domain removes the theme choice, the install preference, any push token, widget state and cached app files.",
+            "Deleting the theme entry returns the site to your device setting. Deleting the install entries may make the install prompt appear again.",
+            "If you use a private or incognito window, storage is cleared when you close the window, so preferences are not remembered.",
           ],
         },
         {
-          id: "more",
-          heading: "More information",
-          paragraphs: [
-            "How we handle the information linked to these cookies is described in the Privacy Policy. Questions can go to sbdiam.solutions@gmail.com.",
+          id: "effect",
+          heading: "What happens if you block storage",
+          clauses: [
+            "Blocking strictly necessary storage prevents sign-in and prevents the dashboard from working. It does not stop you from reading our public pages.",
+            "Blocking preference storage does not stop the service. You may need to choose your theme again on each visit, and an install or notification prompt may repeat.",
+            "Blocking widget storage on a customer's website does not stop the assistant from answering. It may mean a page refresh starts a new conversation, and the same visitor may be counted more than once for that business's plan.",
+          ],
+        },
+        {
+          id: "choices",
+          heading: "Your choices",
+          clauses: [
+            "We do not show a cookie banner, because the entries we set are either strictly necessary or a preference you chose yourself. A banner would offer a choice we do not need to collect.",
+            "Where a choice exists, you make it directly: the theme switch in the header stores your light or dark choice, the install prompt can be dismissed, and notifications are only enabled from a button you press.",
+            "You can withdraw a choice by changing the setting again or by deleting the entry in your browser. Deleting the theme entry returns the site to your device setting rather than to a fixed theme.",
+            "Turning off notifications in your browser or device settings stops push delivery. The stored device token then becomes unusable, and a new one is registered only if you enable notifications again.",
+            "If you use a shared device, clearing site data when you finish is the surest way to remove a stored conversation and a theme choice.",
+          ],
+        },
+        {
+          id: "retention",
+          heading: "How long these entries last",
+          clauses: [
+            "The session cookie lasts up to 7 days from sign-in, or until you sign out, whichever comes first. A new sign-in replaces it with a fresh one.",
+            "The theme choice stays until you change it or clear your browser data. It has no fixed expiry because it is a preference, not a session.",
+            "The install prompt entries stay until the prompt is dismissed again, the app is installed, or you clear site data. The dismissal pauses the prompt for about 45 days.",
+            "The notification set-up prompt stays quiet for about 7 days per account, then may appear once more if notifications are still not enabled.",
+            "Widget state stays until the conversation is closed, the widget clears it, or you clear site data for the website you were visiting.",
+            "A cached app shell stays until the service worker updates it, or until you clear site data. It contains files needed to open the app, not your conversations.",
+          ],
+        },
+        {
+          id: "changes",
+          heading: "Changes to this policy",
+          clauses: [
+            "We update this policy when the cookies or storage we use change. The \"Last updated\" date at the top changes with each revision.",
+            "A material change is notified by email or in the app before it takes effect, where the change affects your choices.",
+            "The Privacy Policy explains how to ask us for information about the data linked to these entries, and how to make a request about it.",
           ],
         },
       ]}

@@ -17,7 +17,7 @@ import StartProject from "./pages/StartProject";
 import PrivacyPolicy from "./pages/legal/PrivacyPolicy";
 import TermsOfService from "./pages/legal/TermsOfService";
 import CookiePolicy from "./pages/legal/CookiePolicy";
-import SubscriptionPolicy from "./pages/legal/SubscriptionPolicy";
+import BillingPolicy from "./pages/legal/BillingPolicy";
 import AcceptableUsePolicy from "./pages/legal/AcceptableUsePolicy";
 import NotFound from "./pages/NotFound";
 import Register from "./pages/auth/Register";
@@ -58,7 +58,7 @@ const LEGACY = {
   "/privacy-policy.html": "/privacy-policy",
   "/terms-of-service.html": "/terms-of-service",
   "/cookie-policy.html": "/cookie-policy",
-  "/subscription-policy.html": "/subscription-policy",
+  "/subscription-policy.html": "/billing-policy",
   "/acceptable-use-policy.html": "/acceptable-use-policy",
 };
 
@@ -72,6 +72,10 @@ export default function App() {
         {Object.entries(LEGACY).map(([from, to]) => (
           <Route key={from} path={from} element={<Navigate to={to} replace />} />
         ))}
+
+        {/* The subscription policy merged into the billing policy. Old links
+            keep working and land on the merged page. */}
+        <Route path="subscription-policy" element={<Navigate to="/billing-policy" replace />} />
 
         <Route path="register" element={<Register />} />
         <Route path="login" element={<Login />} />
@@ -97,7 +101,7 @@ export default function App() {
           <Route path="privacy-policy" element={<PrivacyPolicy />} />
           <Route path="terms-of-service" element={<TermsOfService />} />
           <Route path="cookie-policy" element={<CookiePolicy />} />
-          <Route path="subscription-policy" element={<SubscriptionPolicy />} />
+          <Route path="billing-policy" element={<BillingPolicy />} />
           <Route path="acceptable-use-policy" element={<AcceptableUsePolicy />} />
           <Route path="*" element={<NotFound />} />
         </Route>

@@ -323,11 +323,12 @@ try {
   check("another business sees none of the first tenant's conversations", (foreignConversations.body?.conversations || []).length === 0, `${(foreignConversations.body?.conversations || []).length} conversations`);
 
   console.log("\n— legal pages —");
+  const policies = ["/privacy-policy", "/terms-of-service", "/cookie-policy", "/billing-policy", "/acceptable-use-policy"];
   const pages = [
     ["/privacy-policy", "Privacy Policy"],
     ["/terms-of-service", "Terms of Service"],
     ["/cookie-policy", "Cookie Policy"],
-    ["/subscription-policy", "Subscription, Billing, Refund and Cancellation Policy"],
+    ["/billing-policy", "Subscription, Billing, Refund and Cancellation Policy"],
     ["/acceptable-use-policy", "Acceptable Use Policy"],
   ];
   for (const [url, heading] of pages) {
@@ -335,10 +336,17 @@ try {
     const html = await response.text();
     check(`${url} is served`, response.status === 200, `HTTP ${response.status}`);
     check(`${url} renders its title`, html.includes(heading), heading);
-    check(`${url} links the other policies`, ["/privacy-policy", "/terms-of-service", "/cookie-policy", "/subscription-policy", "/acceptable-use-policy"].every((link) => html.includes(link)));
+    check(`${url} links the other policies`, policies.every((link) => html.includes(link)));
   }
+  const oldSubscription = await fetch(BASE + "/subscription-policy", { redirect: "manual" });
+  check(
+    "the old subscription policy URL redirects to the merged page",
+    [301, 302, 307, 308].includes(oldSubscription.status) &&
+      String(oldSubscription.headers.get("location") || "").endsWith("/billing-policy"),
+    `HTTP ${oldSubscription.status} → ${oldSubscription.headers.get("location")}`
+  );
   const promo = await fetch(BASE + "/").then((response) => response.text());
-  check("the footer of a public page links every policy", ["/privacy-policy", "/terms-of-service", "/cookie-policy", "/subscription-policy", "/acceptable-use-policy"].every((link) => promo.includes(link)));
+  check("the footer of a public page links every policy", policies.every((link) => promo.includes(link)));
   check("the company identity appears on the site", promo.includes("Technology Solutions Company") || promo.includes("SBD Solutions"));
 } catch (error) {
   failed += 1;

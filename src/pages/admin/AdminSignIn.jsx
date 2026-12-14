@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import Field from "../../components/auth/Field";
+import ThemeToggle from "../../components/ThemeToggle";
 
 /* Deliberately plain: the operator entry point does not advertise what it is. */
 export default function AdminSignIn() {
@@ -24,6 +25,7 @@ export default function AdminSignIn() {
 
   return (
     <div className="admin-gate">
+      <ThemeToggle className="theme-toggle theme-toggle--float" />
       <form className="admin-gate-card auth-form" onSubmit={submit}>
         <h1>Sign in</h1>
         <p className="panel-note">Use your SBD Solutions account.</p>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
+import ThemeToggle from "../../components/ThemeToggle";
 import NotFound from "../NotFound";
 import AdminSignIn from "./AdminSignIn";
 import AdminOverview from "./AdminOverview";
@@ -146,6 +147,7 @@ export default function Admin() {
             </span>
             <span className="dash-user-name">{user.fullName}</span>
           </div>
+          <ThemeToggle />
         </header>
 
         <div className="dash-body">

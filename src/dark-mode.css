@@ -1,0 +1,1318 @@
+/* ==========================================================================
+   SBD Solutions — dark theme
+   --------------------------------------------------------------------------
+   Every rule here is scoped to :root[data-theme="dark"], so the light site is
+   untouched: the same variables and literal colours still paint the light
+   pages exactly as before.
+
+   The palette is the site's own brand family, not a generic black:
+   navy #08182f page, #0e2138 surfaces, blue #7aa4ff accent text,
+   #2f6bff accent fill, light slate text. Green/amber/red status colours are
+   tinted versions of the light ones so status pills keep their meaning.
+   ========================================================================== */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Design tokens (styles.css) */
+  --ink: #eef4fd;
+  --ink-2: #dce8fa;
+  --ink-3: #c9d9ee;
+  --text: #dbe6f5;
+  --muted: #a3b6d1;
+  --muted-light: #8ba0bd;
+  --paper: #08182f;
+  --surface: #0e2138;
+  --line: #1e3a5c;
+  --line-strong: #2b4b74;
+  --accent: #7aa4ff;
+  --accent-dark: #4a7dff;
+  --accent-soft: #132a4a;
+  --violet: #a99bff;
+  --violet-soft: #1b1f45;
+  --cyan: #4fd3e6;
+  --cyan-soft: #0d2c3b;
+  --silver: #3d5b80;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 28px 64px rgba(0, 0, 0, 0.55);
+
+  /* Brand layer (brand-2026.css) */
+  --brand-blue: #7aa4ff;
+  --brand-blue-dark: #4a7dff;
+  --brand-navy: #eef4fd;
+  --brand-body: #b7c7dd;
+  --brand-line: #1e3a5c;
+  --brand-tint: #0c1e35;
+  --brand-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+}
+
+/* --------------------------------------------------------------------------
+   Base
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] body {
+  background: #08182f;
+  color: #dbe6f5;
+}
+
+:root[data-theme="dark"] ::selection {
+  background: #2f6bff;
+  color: #fff;
+}
+
+:root[data-theme="dark"] h1,
+:root[data-theme="dark"] h2,
+:root[data-theme="dark"] h3,
+:root[data-theme="dark"] h4 {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .lead,
+:root[data-theme="dark"] .section-head .lead,
+:root[data-theme="dark"] .pricing-intro,
+:root[data-theme="dark"] p {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] a {
+  color: #8fb4ff;
+}
+
+:root[data-theme="dark"] .text-link,
+:root[data-theme="dark"] .section-title span,
+:root[data-theme="dark"] .page-hero h1 span,
+:root[data-theme="dark"] .section-head h2 span,
+:root[data-theme="dark"] h2 span {
+  color: #8fb4ff;
+}
+
+/* --------------------------------------------------------------------------
+   Header and footer
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .site-header {
+  background: rgba(6, 20, 38, 0.92);
+  border-bottom-color: #1e3a5c;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme="dark"] .site-header .nav {
+  background: #0b1e36;
+  border-bottom-color: #1e3a5c;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="dark"] .nav a,
+:root[data-theme="dark"] .nav-account-button,
+:root[data-theme="dark"] .header-signin {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .nav a:hover,
+:root[data-theme="dark"] .nav-account-button:hover,
+:root[data-theme="dark"] .header-signin:hover,
+:root[data-theme="dark"] .nav a[aria-current="page"] {
+  color: #fff;
+  background: #12294a;
+}
+
+:root[data-theme="dark"] .nav a[aria-current="page"] {
+  color: #8fb4ff;
+  background: transparent;
+}
+
+:root[data-theme="dark"] .nav-account {
+  border-left-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .menu-toggle,
+:root[data-theme="dark"] .dash-burger,
+:root[data-theme="dark"] .dash-top .theme-toggle {
+  background: #0e2138;
+  border-color: #2b4b74;
+  color: #eaf2ff;
+}
+
+:root[data-theme="dark"] .theme-toggle:hover {
+  background: #132a4a;
+  border-color: #7aa4ff;
+  color: #bcd2ff;
+}
+
+:root[data-theme="dark"] .site-footer {
+  background: #061426;
+  color: #b7c7dd;
+}
+
+:root[data-theme="dark"] .site-footer a {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .site-footer a:hover {
+  color: #fff;
+}
+
+:root[data-theme="dark"] .site-footer h3,
+:root[data-theme="dark"] .footer-col h3,
+:root[data-theme="dark"] .footer-brand p {
+  color: #e6eefb;
+}
+
+/* --------------------------------------------------------------------------
+   Buttons
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .btn--primary,
+:root[data-theme="dark"] .nav-cta,
+:root[data-theme="dark"] .skip-link,
+:root[data-theme="dark"] .dash-nav button.is-active,
+:root[data-theme="dark"] .currency-switch-buttons button.is-active {
+  background: #2f6bff;
+  border-color: #2f6bff;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .btn--primary:hover,
+:root[data-theme="dark"] .nav-cta:hover {
+  background: #4a7dff;
+  border-color: #4a7dff;
+}
+
+:root[data-theme="dark"] .btn--ghost,
+:root[data-theme="dark"] .btn--ghost:hover,
+:root[data-theme="dark"] .btn--outline,
+:root[data-theme="dark"] .btn--light,
+:root[data-theme="dark"] .cta-ghost,
+:root[data-theme="dark"] .cta-ghost:hover,
+:root[data-theme="dark"] .platform-ghost,
+:root[data-theme="dark"] .platform-ghost:hover {
+  background: #122a47;
+  border-color: #2b4b74;
+  color: #e6eefb;
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .btn--ghost:hover,
+:root[data-theme="dark"] .btn--outline:hover,
+:root[data-theme="dark"] .btn--light:hover {
+  border-color: #7aa4ff;
+  color: #bcd2ff;
+}
+
+/* --------------------------------------------------------------------------
+   Hero, page hero and the dark marketing sections
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .hero {
+  background:
+    radial-gradient(58% 62% at 82% 4%, rgba(109, 92, 245, 0.22) 0%, rgba(109, 92, 245, 0) 62%),
+    radial-gradient(52% 58% at 12% 0%, rgba(20, 184, 204, 0.18) 0%, rgba(20, 184, 204, 0) 60%),
+    linear-gradient(180deg, #08182f 0%, #0a1d38 100%);
+  border-bottom-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .hero::before {
+  background-image: radial-gradient(rgba(122, 164, 255, 0.18) 1px, transparent 1px);
+}
+
+:root[data-theme="dark"] .hero h1,
+:root[data-theme="dark"] .hero .lead {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .hero .lead {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .hero h1 span {
+  background: linear-gradient(100deg, #7aa4ff 0%, #9fbcff 52%, #b3a6ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+:root[data-theme="dark"] .hero-chips {
+  border-top-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .hero-chips li,
+:root[data-theme="dark"] .hm-chips li,
+:root[data-theme="dark"] .hm-pill {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .section--dark,
+:root[data-theme="dark"] .feature {
+  background: #061426;
+}
+
+:root[data-theme="dark"] .section--surface,
+:root[data-theme="dark"] .section--tint,
+:root[data-theme="dark"] .hm-section--tint {
+  background: #0c1e35;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .cta-box {
+  background: linear-gradient(135deg, #0d2340 0%, #12304f 100%);
+  border-color: #22406a;
+}
+
+:root[data-theme="dark"] .eyebrow,
+:root[data-theme="dark"] .eyebrow--light {
+  background: #132a4a;
+  border-color: #24456e;
+  color: #9dbcff;
+}
+
+/* --------------------------------------------------------------------------
+   Marketing surfaces: cards, panels, pricing, FAQs, forms
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .card,
+:root[data-theme="dark"] .info-card,
+:root[data-theme="dark"] .channel,
+:root[data-theme="dark"] .audience,
+:root[data-theme="dark"] .service-block,
+:root[data-theme="dark"] .form-card,
+:root[data-theme="dark"] .price-card,
+:root[data-theme="dark"] .detail-panel,
+:root[data-theme="dark"] .faq,
+:root[data-theme="dark"] .faq details,
+:root[data-theme="dark"] .step,
+:root[data-theme="dark"] .process-list li,
+:root[data-theme="dark"] .price-panel,
+:root[data-theme="dark"] .price-panel--in,
+:root[data-theme="dark"] .price-panel--out,
+:root[data-theme="dark"] .price-strip,
+:root[data-theme="dark"] .process-rail,
+:root[data-theme="dark"] .highlight,
+:root[data-theme="dark"] .page-tag,
+:root[data-theme="dark"] .panel,
+:root[data-theme="dark"] .value-list div,
+:root[data-theme="dark"] .payment-example,
+:root[data-theme="dark"] .currency-switch,
+:root[data-theme="dark"] .nav-drop-panel,
+:root[data-theme="dark"] .legal-list div,
+:root[data-theme="dark"] .legal-toc,
+:root[data-theme="dark"] .legal-note,
+:root[data-theme="dark"] .note,
+:root[data-theme="dark"] .tag,
+:root[data-theme="dark"] .pillars,
+:root[data-theme="dark"] .pricing-disclaimer,
+:root[data-theme="dark"] .enquiry-price-note,
+:root[data-theme="dark"] .enquiry-summary,
+:root[data-theme="dark"] .payment-split,
+:root[data-theme="dark"] .mock-window,
+:root[data-theme="dark"] .mock-bar,
+:root[data-theme="dark"] .mock-rail,
+:root[data-theme="dark"] .mock-card,
+:root[data-theme="dark"] .mock-chat,
+:root[data-theme="dark"] .svc-card,
+:root[data-theme="dark"] .platform-list {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .price-row:hover,
+:root[data-theme="dark"] .card:hover,
+:root[data-theme="dark"] a.card:hover {
+  background: #122a47;
+}
+
+:root[data-theme="dark"] .mock-url,
+:root[data-theme="dark"] .mock-bubble,
+:root[data-theme="dark"] .highlight,
+:root[data-theme="dark"] .panel-foot,
+:root[data-theme="dark"] .price-panel .price-head {
+  background: #122a47;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .card-icon,
+:root[data-theme="dark"] .highlight-icon,
+:root[data-theme="dark"] .channel-icon,
+:root[data-theme="dark"] .process-number,
+:root[data-theme="dark"] .work-tag {
+  background: #132a4a;
+  color: #9dbcff;
+}
+
+:root[data-theme="dark"] .faq summary,
+:root[data-theme="dark"] .card h3,
+:root[data-theme="dark"] .info-card h3,
+:root[data-theme="dark"] .step h3,
+:root[data-theme="dark"] .audience-row h3,
+:root[data-theme="dark"] .service-block-head h2,
+:root[data-theme="dark"] .channel strong,
+:root[data-theme="dark"] .form-card h2,
+:root[data-theme="dark"] .detail-panel dt,
+:root[data-theme="dark"] .page-tag strong {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .card p,
+:root[data-theme="dark"] .info-card p,
+:root[data-theme="dark"] .step p,
+:root[data-theme="dark"] .audience-row p,
+:root[data-theme="dark"] .channel > div > span,
+:root[data-theme="dark"] .page-tag p,
+:root[data-theme="dark"] .form-note,
+:root[data-theme="dark"] .faq p,
+:root[data-theme="dark"] .note,
+:root[data-theme="dark"] .breadcrumb a {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .breadcrumb a:hover {
+  color: #e6eefb;
+}
+
+/* Forms ------------------------------------------------------------------- */
+:root[data-theme="dark"] .field input,
+:root[data-theme="dark"] .field select,
+:root[data-theme="dark"] .field textarea,
+:root[data-theme="dark"] .form-card select,
+:root[data-theme="dark"] .contact-form select,
+:root[data-theme="dark"] .project-form select,
+:root[data-theme="dark"] .form-card select option,
+:root[data-theme="dark"] .contact-form select option,
+:root[data-theme="dark"] .field select option,
+:root[data-theme="dark"] .dash-form input,
+:root[data-theme="dark"] .dash-form select,
+:root[data-theme="dark"] .dash-form textarea,
+:root[data-theme="dark"] .stack-form input,
+:root[data-theme="dark"] .stack-form select,
+:root[data-theme="dark"] .stack-form textarea,
+:root[data-theme="dark"] .dash-stack .form-grid > label input:not([type="checkbox"]):not([type="radio"]),
+:root[data-theme="dark"] .dash-stack .form-grid > label textarea,
+:root[data-theme="dark"] .dash-stack .req-form label input:not([type="checkbox"]):not([type="radio"]),
+:root[data-theme="dark"] .dash-stack .req-form label textarea,
+:root[data-theme="dark"] .chat-form input,
+:root[data-theme="dark"] .live-composer input,
+:root[data-theme="dark"] .live-search input,
+:root[data-theme="dark"] .admin-search input,
+:root[data-theme="dark"] .filters select,
+:root[data-theme="dark"] .admin-filters select,
+:root[data-theme="dark"] .admin-filters input,
+:root[data-theme="dark"] .support-grid input,
+:root[data-theme="dark"] .support-grid select,
+:root[data-theme="dark"] .pref-row input,
+:root[data-theme="dark"] .upload-box input[type="file"],
+:root[data-theme="dark"] .req-note textarea,
+:root[data-theme="dark"] .modal input,
+:root[data-theme="dark"] .modal select,
+:root[data-theme="dark"] .modal textarea,
+:root[data-theme="dark"] .checkout-summary .field input,
+:root[data-theme="dark"] .currency-switch select {
+  background: #0a1a30;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] ::placeholder {
+  color: #8497b2;
+}
+
+:root[data-theme="dark"] .field label,
+:root[data-theme="dark"] .form-card label,
+:root[data-theme="dark"] .dash-form label,
+:root[data-theme="dark"] .stack-form label,
+:root[data-theme="dark"] .support-grid label,
+:root[data-theme="dark"] .support-days legend {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .sbd-select__button {
+  background: #0a1a30;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .sbd-select__menu {
+  background: #0e2138;
+  border-color: #2b4b74;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="dark"] .sbd-select__option {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .sbd-select__option:hover,
+:root[data-theme="dark"] .sbd-select__option.is-active,
+:root[data-theme="dark"] .sbd-select__option[aria-selected="true"] {
+  background: #132a4a;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .color-field input[type="color"] {
+  background: #0a1a30;
+  border-color: #2b4b74;
+}
+
+/* Alerts ------------------------------------------------------------------ */
+:root[data-theme="dark"] .form-alert,
+:root[data-theme="dark"] .form-alert--info {
+  background: #10264a;
+  border-color: #24456e;
+  color: #c9dcff;
+}
+
+:root[data-theme="dark"] .form-alert--ok,
+:root[data-theme="dark"] .form-status--ok {
+  background: #0d2a21;
+  border-color: #1d5c44;
+  color: #96e7bd;
+}
+
+:root[data-theme="dark"] .form-alert--error,
+:root[data-theme="dark"] .form-status--error,
+:root[data-theme="dark"] .enquiry-warning,
+:root[data-theme="dark"] .field-error {
+  background: #2a1416;
+  border-color: #6b2c30;
+  color: #ffb4ae;
+}
+
+:root[data-theme="dark"] .dash-banner {
+  background: #2a2210;
+  border-color: #6b5726;
+  color: #f2cd86;
+}
+
+/* --------------------------------------------------------------------------
+   Homepage (.hm defines its own tokens on the element, so they are set here)
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .hm {
+  --hm-navy: #eef4fd;
+  --hm-ink: #e9f0fb;
+  --hm-body: #b7c7dd;
+  --hm-blue: #7aa4ff;
+  --hm-blue-dark: #4a7dff;
+  --hm-blue-soft: #132a4a;
+  --hm-line: #1e3a5c;
+  --hm-tint: #0c1e35;
+  --hm-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  background: #08182f;
+  color: #b7c7dd;
+}
+
+:root[data-theme="dark"] .page-hero {
+  background:
+    radial-gradient(760px 420px at 84% -12%, rgba(61, 108, 200, 0.3) 0%, rgba(61, 108, 200, 0) 64%),
+    linear-gradient(180deg, #081a32 0%, #0a1d38 100%);
+  border-bottom-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .page-hero::before {
+  background-image: radial-gradient(rgba(122, 164, 255, 0.16) 1px, transparent 1px);
+}
+
+:root[data-theme="dark"] .admin-gate,
+:root[data-theme="dark"] .auth-page {
+  background: linear-gradient(180deg, #081a32 0%, #0a1d38 100%);
+}
+
+:root[data-theme="dark"] .work-card,
+:root[data-theme="dark"] .req-card,
+:root[data-theme="dark"] .req-hero,
+:root[data-theme="dark"] .req-hero--admin,
+:root[data-theme="dark"] .credit-card,
+:root[data-theme="dark"] .onboard,
+:root[data-theme="dark"] .mock-chart,
+:root[data-theme="dark"] .mock-list span,
+:root[data-theme="dark"] .svc-icon,
+:root[data-theme="dark"] .hm-custom-offer {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .hero-visual::after {
+  background: linear-gradient(180deg, rgba(8, 24, 47, 0) 0%, #08182f 100%);
+}
+
+:root[data-theme="dark"] .hm-hero {
+  background:
+    radial-gradient(900px 480px at 82% -10%, rgba(61, 108, 200, 0.28) 0%, rgba(61, 108, 200, 0) 62%),
+    radial-gradient(700px 420px at 4% 8%, rgba(35, 78, 140, 0.32) 0%, rgba(35, 78, 140, 0) 60%),
+    linear-gradient(180deg, #081a32 0%, #0a1d38 100%);
+  border-bottom-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .hm-hero::before {
+  background-image: radial-gradient(rgba(122, 164, 255, 0.18) 1px, transparent 1px);
+}
+
+:root[data-theme="dark"] .hm-stage {
+  border-color: #1e3a5c;
+  color: #b7c7dd;
+}
+
+:root[data-theme="dark"] .hm-trust {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .hm-strip {
+  background: #0a1c33;
+  border-bottom-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .hm-strip-inner span {
+  color: #9fb2cc;
+}
+
+:root[data-theme="dark"] .hm-ai-note {
+  background: #0d2a21;
+  border-color: #1d5c44;
+  color: #96e7bd;
+}
+
+/* The problem cards paint a white gradient, so the flat surface rule above
+   cannot reach them. */
+:root[data-theme="dark"] .hm-problem {
+  background: linear-gradient(180deg, #0e2138 0%, #0b1d33 100%);
+  border-color: #1e3a5c;
+  color: #b7c7dd;
+}
+
+:root[data-theme="dark"] .hm-problem h3,
+:root[data-theme="dark"] .hm-problem strong {
+  color: #eef4fd;
+}
+
+/* A white button on the dark hero keeps its white face and needs dark text. */
+:root[data-theme="dark"] .hm-btn--light {
+  background: #f4f8ff;
+  border-color: #f4f8ff;
+  color: #08182f;
+}
+
+:root[data-theme="dark"] .hm-btn--light:hover {
+  background: #e6eefb;
+  border-color: #e6eefb;
+  color: #08182f;
+}
+
+:root[data-theme="dark"] .hm-window,
+:root[data-theme="dark"] .hm-panel,
+:root[data-theme="dark"] .hm-tile,
+:root[data-theme="dark"] .hm-float,
+:root[data-theme="dark"] .hm-product,
+:root[data-theme="dark"] .hm-service,
+:root[data-theme="dark"] .hm-step,
+:root[data-theme="dark"] .hm-work-card,
+:root[data-theme="dark"] .hm-why-card,
+:root[data-theme="dark"] .hm-faq-item,
+:root[data-theme="dark"] .hm-side-card,
+:root[data-theme="dark"] .hm-feature,
+:root[data-theme="dark"] .hm-panel-card,
+:root[data-theme="dark"] .hm-table-wrap,
+:root[data-theme="dark"] .hm-project-price,
+:root[data-theme="dark"] .hm-project-scope-panel,
+:root[data-theme="dark"] .hm-payment-example > div,
+:root[data-theme="dark"] .hm-included,
+:root[data-theme="dark"] .hm-strip,
+:root[data-theme="dark"] .hm-window-bar,
+:root[data-theme="dark"] .hm-rail-item,
+:root[data-theme="dark"] .hm-msg--ai,
+:root[data-theme="dark"] .hm-service-icon,
+:root[data-theme="dark"] .hm-why-icon {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .hm-table thead th,
+:root[data-theme="dark"] .hm-table tbody tr.is-featured {
+  background: #122a47;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .hm-table td,
+:root[data-theme="dark"] .hm-table th {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .hm-work-tag--soft,
+:root[data-theme="dark"] .hm-status--soon,
+:root[data-theme="dark"] .hm-status--live,
+:root[data-theme="dark"] .hm-work-tag {
+  background: #13332a;
+  border-color: #1d5c44;
+  color: #96e7bd;
+}
+
+:root[data-theme="dark"] .hm-note,
+:root[data-theme="dark"] .hm-panel-card--warn,
+:root[data-theme="dark"] .hm-side-card--soon,
+:root[data-theme="dark"] .hm-side-card--demo {
+  background: #2a2210;
+  border-color: #6b5726;
+  color: #f2cd86;
+}
+
+:root[data-theme="dark"] .hm-btn--primary {
+  background: #2f6bff;
+  border-color: #2f6bff;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .hm-btn--dark {
+  background: #122a47;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .hm-btn--ghost,
+:root[data-theme="dark"] .hm-included-icon {
+  background: #122a47;
+  border-color: #2b4b74;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .hm-trust,
+:root[data-theme="dark"] .hm-points li,
+:root[data-theme="dark"] .hm-service ul li,
+:root[data-theme="dark"] .hm-problem p,
+:root[data-theme="dark"] .hm-faq-item p,
+:root[data-theme="dark"] .hm-side-card p,
+:root[data-theme="dark"] .hm-feature p,
+:root[data-theme="dark"] .hm-project-summary,
+:root[data-theme="dark"] .hm-project-list li,
+:root[data-theme="dark"] .hm-custom-offer p,
+:root[data-theme="dark"] .hm-included p,
+:root[data-theme="dark"] .hm-msg--ai,
+:root[data-theme="dark"] .hm-cta p {
+  color: #a9bcd6;
+}
+
+/* --------------------------------------------------------------------------
+   Auth pages
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .auth-page {
+  background: linear-gradient(180deg, #08182f 0%, #0a1d38 100%);
+}
+
+:root[data-theme="dark"] .auth-card,
+:root[data-theme="dark"] .auth-form-card,
+:root[data-theme="dark"] .admin-gate-card {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+  box-shadow: 0 24px 60px -40px rgba(0, 0, 0, 0.8);
+}
+
+:root[data-theme="dark"] .auth-card h1,
+:root[data-theme="dark"] .admin-gate-card h1 {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .auth-intro,
+:root[data-theme="dark"] .auth-footer,
+:root[data-theme="dark"] .auth-legal {
+  color: #a9bcd6;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .auth-form input,
+:root[data-theme="dark"] .auth-form select {
+  background: #0a1a30;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .auth-link,
+:root[data-theme="dark"] .auth-footer a,
+:root[data-theme="dark"] .panel-link {
+  color: #9dbcff;
+}
+
+/* --------------------------------------------------------------------------
+   Dashboard, staff and admin shells
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .dash {
+  background: #071426;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .dash-side {
+  background: #0a1c33;
+  color: #b9c9df;
+  border-right-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .dash-brand,
+:root[data-theme="dark"] .dash-user-name,
+:root[data-theme="dark"] .dash-title,
+:root[data-theme="dark"] .panel-head h2,
+:root[data-theme="dark"] .panel-head h3,
+:root[data-theme="dark"] .stat-value,
+:root[data-theme="dark"] .usage-stat strong,
+:root[data-theme="dark"] .usage-page .panel-head h2,
+:root[data-theme="dark"] .live-shell h2,
+:root[data-theme="dark"] .modal-head h3,
+:root[data-theme="dark"] .modal-body h4,
+:root[data-theme="dark"] .modal-customer,
+:root[data-theme="dark"] .cancel-option-title,
+:root[data-theme="dark"] .sync-status strong,
+:root[data-theme="dark"] .sync-page-head strong,
+:root[data-theme="dark"] .live-queue-banner strong,
+:root[data-theme="dark"] .support-current strong,
+:root[data-theme="dark"] .support-toggle strong,
+:root[data-theme="dark"] .support-steps strong,
+:root[data-theme="dark"] .credit-amount,
+:root[data-theme="dark"] .pref-row strong,
+:root[data-theme="dark"] .device-list h3,
+:root[data-theme="dark"] .device-list li strong,
+:root[data-theme="dark"] .notification-body strong,
+:root[data-theme="dark"] .live-thread-top strong,
+:root[data-theme="dark"] .live-thread-who strong,
+:root[data-theme="dark"] .live-back,
+:root[data-theme="dark"] .live-empty h3,
+:root[data-theme="dark"] .kb-stats strong,
+:root[data-theme="dark"] .checkout-facts dd strong,
+:root[data-theme="dark"] .upgrade-facts dd,
+:root[data-theme="dark"] .activity-list strong {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .dash-sub,
+:root[data-theme="dark"] .panel-note,
+:root[data-theme="dark"] .stat-label,
+:root[data-theme="dark"] .activity-list span,
+:root[data-theme="dark"] .usage-stat-label,
+:root[data-theme="dark"] .usage-note,
+:root[data-theme="dark"] .upgrade-facts dt,
+:root[data-theme="dark"] .notification-body span,
+:root[data-theme="dark"] .live-thread-preview,
+:root[data-theme="dark"] .sync-status span,
+:root[data-theme="dark"] .sync-page-url,
+:root[data-theme="dark"] .sync-run-meta,
+:root[data-theme="dark"] .support-current span,
+:root[data-theme="dark"] .support-toggle small,
+:root[data-theme="dark"] .support-steps,
+:root[data-theme="dark"] .integration-card p,
+:root[data-theme="dark"] .modal-plan,
+:root[data-theme="dark"] .cancel-option-desc,
+:root[data-theme="dark"] .ticket-message-author,
+:root[data-theme="dark"] .live-queue-banner span,
+:root[data-theme="dark"] .live-takeover-prompt p {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .dash-top {
+  background: rgba(6, 20, 38, 0.92);
+  border-bottom-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .dash-nav button {
+  color: #b9c9df;
+}
+
+:root[data-theme="dark"] .dash-nav button:hover,
+:root[data-theme="dark"] .dash-side-link:hover {
+  background: #122a47;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .dash-nav button.is-active {
+  background: #2f6bff;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .dash-side-link {
+  color: #b9c9df;
+}
+
+:root[data-theme="dark"] .dash-nav-badge,
+:root[data-theme="dark"] .dash-avatar,
+:root[data-theme="dark"] .live-avatar {
+  background: #2f6bff;
+  color: #fff;
+}
+
+:root[data-theme="dark"] .dash-brand-tile {
+  background: #f4f8ff;
+}
+
+/* Panels, stats and cards -------------------------------------------------- */
+:root[data-theme="dark"] .stat-card,
+:root[data-theme="dark"] .assistant-card,
+:root[data-theme="dark"] .plan-card,
+:root[data-theme="dark"] .integration-card,
+:root[data-theme="dark"] .ticket-row,
+:root[data-theme="dark"] .usage-stat,
+:root[data-theme="dark"] .upgrade-card,
+:root[data-theme="dark"] .credit-card,
+:root[data-theme="dark"] .req-offer,
+:root[data-theme="dark"] .req-requirements-block,
+:root[data-theme="dark"] .req-note,
+:root[data-theme="dark"] .support-current > div,
+:root[data-theme="dark"] .sync-status > div,
+:root[data-theme="dark"] .sync-page,
+:root[data-theme="dark"] .sync-conflicts,
+:root[data-theme="dark"] .sync-pill,
+:root[data-theme="dark"] .document-qa,
+:root[data-theme="dark"] .document-answer,
+:root[data-theme="dark"] .lead-strip,
+:root[data-theme="dark"] .chat-panel,
+:root[data-theme="dark"] .chat-form,
+:root[data-theme="dark"] .chat-history,
+:root[data-theme="dark"] .chat-history button,
+:root[data-theme="dark"] .chat-preview,
+:root[data-theme="dark"] .chat-preview-panel,
+:root[data-theme="dark"] .chat-preview-msg,
+:root[data-theme="dark"] .kb-document-text,
+:root[data-theme="dark"] .kb-answer,
+:root[data-theme="dark"] .kb-source,
+:root[data-theme="dark"] .checkout-summary,
+:root[data-theme="dark"] .onboard-steps li,
+:root[data-theme="dark"] .device-list,
+:root[data-theme="dark"] .notification-main,
+:root[data-theme="dark"] .admin-allowance,
+:root[data-theme="dark"] .admin-gate-card,
+:root[data-theme="dark"] .upload-box,
+:root[data-theme="dark"] .settings-card {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .dash .panel,
+:root[data-theme="dark"] .dash .stat-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme="dark"] .panel-head,
+:root[data-theme="dark"] .table-wrap th,
+:root[data-theme="dark"] .admin-table th {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .form-alert,
+:root[data-theme="dark"] .empty,
+:root[data-theme="dark"] .live-empty,
+:root[data-theme="dark"] .dash-loading {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .empty,
+:root[data-theme="dark"] .live-empty,
+:root[data-theme="dark"] .dash-loading {
+  background: #0b1d33;
+  border-color: #1e3a5c;
+}
+
+/* Tables ------------------------------------------------------------------ */
+:root[data-theme="dark"] .table-wrap,
+:root[data-theme="dark"] .hm-table-wrap,
+:root[data-theme="dark"] .admin-table {
+  background: #0e2138;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .table-wrap table,
+:root[data-theme="dark"] .admin-table {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .table-wrap th,
+:root[data-theme="dark"] .admin-table th {
+  background: #102640;
+  color: #dbe6f5;
+}
+
+:root[data-theme="dark"] .table-wrap td,
+:root[data-theme="dark"] .admin-table td {
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .table-wrap tbody tr:hover,
+:root[data-theme="dark"] .admin-table tr.is-clickable:hover,
+:root[data-theme="dark"] .admin-table tr.is-selected,
+:root[data-theme="dark"] .ticket-row:hover,
+:root[data-theme="dark"] .ticket-row.is-active,
+:root[data-theme="dark"] .notification-main:hover,
+:root[data-theme="dark"] .live-threads button:hover,
+:root[data-theme="dark"] .live-filters button:hover,
+:root[data-theme="dark"] .conversation-list button:hover {
+  background: #122a47;
+}
+
+/* Status pills and badges -------------------------------------------------- */
+:root[data-theme="dark"] .badge,
+:root[data-theme="dark"] .admin-pill,
+:root[data-theme="dark"] .admin-pill--muted,
+:root[data-theme="dark"] .badge--category,
+:root[data-theme="dark"] .badge--unchanged,
+:root[data-theme="dark"] .badge--pending,
+:root[data-theme="dark"] .ticket-status,
+:root[data-theme="dark"] .req-status,
+:root[data-theme="dark"] .live-status,
+:root[data-theme="dark"] .sync-pill,
+:root[data-theme="dark"] .support-chip {
+  background: #17304f;
+  border-color: #2b4b74;
+  color: #c9d9ee;
+}
+
+:root[data-theme="dark"] .admin-pill,
+:root[data-theme="dark"] .badge--product,
+:root[data-theme="dark"] .badge--service,
+:root[data-theme="dark"] .badge--faq,
+:root[data-theme="dark"] .req-status--reviewing,
+:root[data-theme="dark"] .req-status--offer-sent,
+:root[data-theme="dark"] .req-status--sent,
+:root[data-theme="dark"] .sync-pill.is-running,
+:root[data-theme="dark"] .badge--updated,
+:root[data-theme="dark"] .ticket-status--open,
+:root[data-theme="dark"] .live-count {
+  background: #10264a;
+  border-color: #2b4b74;
+  color: #bcd2ff;
+}
+
+:root[data-theme="dark"] .badge--ok,
+:root[data-theme="dark"] .badge--document,
+:root[data-theme="dark"] .badge--indexed,
+:root[data-theme="dark"] .badge--faq,
+:root[data-theme="dark"] .admin-pill--admin,
+:root[data-theme="dark"] .req-status--approved,
+:root[data-theme="dark"] .req-status--paid,
+:root[data-theme="dark"] .sync-pill.is-succeeded,
+:root[data-theme="dark"] .ticket-status--resolved,
+:root[data-theme="dark"] .live-status--human_active,
+:root[data-theme="dark"] .live-dot--live,
+:root[data-theme="dark"] .integration-status.is-on,
+:root[data-theme="dark"] .kb-grounded.is-grounded {
+  background: #0d2a21;
+  border-color: #1d5c44;
+  color: #96e7bd;
+}
+
+:root[data-theme="dark"] .badge--failed,
+:root[data-theme="dark"] .sync-pill.is-failed,
+:root[data-theme="dark"] .sync-page.is-failed,
+:root[data-theme="dark"] .integration-status.is-off,
+:root[data-theme="dark"] .req-status--rejected,
+:root[data-theme="dark"] .req-status--declined,
+:root[data-theme="dark"] .req-status--expired,
+:root[data-theme="dark"] .live-count.is-expired,
+:root[data-theme="dark"] .kb-grounded.is-empty {
+  background: #2a1416;
+  border-color: #6b2c30;
+  color: #ffb4ae;
+}
+
+:root[data-theme="dark"] .usage-lock {
+  background: #2a2210;
+  border-color: #6b5726;
+  color: #f2cd86;
+}
+
+:root[data-theme="dark"] .usage-lock p {
+  color: #f2cd86;
+}
+
+:root[data-theme="dark"] .onboard {
+  background: linear-gradient(180deg, #0e2138 0%, #0b1d33 100%);
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .onboard-count {
+  background: #132a4a;
+  color: #bcd2ff;
+}
+
+:root[data-theme="dark"] .onboard-bar {
+  background: #1b3556;
+}
+
+:root[data-theme="dark"] .onboard-copy p,
+:root[data-theme="dark"] .onboard-steps li.is-done .onboard-copy strong {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .support-toggle {
+  background: #0e2138;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .req-step {
+  background: #0e2138;
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .req-field--key input {
+  background: #0a1a30 !important;
+  border-color: #3d628f !important;
+  color: #e6eefb !important;
+}
+
+/* Every field inside an account area, so a new form cannot arrive light. */
+:root[data-theme="dark"] .dash input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+:root[data-theme="dark"] .dash select,
+:root[data-theme="dark"] .dash textarea,
+:root[data-theme="dark"] .modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+:root[data-theme="dark"] .modal select,
+:root[data-theme="dark"] .modal textarea {
+  background: #0a1a30;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .admin-mail-state.is-bad {
+  background: #2a1416;
+  border-color: #6b2c30;
+  color: #ffb4ae;
+}
+
+:root[data-theme="dark"] .admin-mail-state.is-bad .admin-pill {
+  background: #4a1f21;
+  border-color: #6b2c30;
+  color: #ffc7c2;
+}
+
+:root[data-theme="dark"] .admin-mail-state.is-ok {
+  background: #0d2a21;
+  border-color: #1d5c44;
+  color: #96e7bd;
+}
+
+:root[data-theme="dark"] .admin-mail-state.is-ok .admin-pill {
+  background: #12402f;
+  border-color: #1d5c44;
+  color: #a6f0c8;
+}
+
+:root[data-theme="dark"] .usage-warning,
+:root[data-theme="dark"] .usage-warning--warning,
+:root[data-theme="dark"] .usage-note--critical,
+:root[data-theme="dark"] .sync-pill.is-pending {
+  background: #2a2210;
+  border-color: #6b5726;
+  color: #f2cd86;
+}
+
+/* Remaining status pills, avatars and small surfaces ---------------------- */
+:root[data-theme="dark"] .assistant-avatar,
+:root[data-theme="dark"] .live-assign,
+:root[data-theme="dark"] .req-pending,
+:root[data-theme="dark"] .req-status-actions,
+:root[data-theme="dark"] .req-status--awaiting-customer,
+:root[data-theme="dark"] .req-status--accepted,
+:root[data-theme="dark"] .badge--pricing,
+:root[data-theme="dark"] .badge--removed,
+:root[data-theme="dark"] .kb-price,
+:root[data-theme="dark"] .brand-tile {
+  background: #17304f;
+  border-color: #2b4b74;
+  color: #c9d9ee;
+}
+
+:root[data-theme="dark"] .live-avatar--human_requested,
+:root[data-theme="dark"] .live-status--human_requested,
+:root[data-theme="dark"] .ticket-status--pending,
+:root[data-theme="dark"] .usage-warning--critical,
+:root[data-theme="dark"] .hm-product--custom {
+  background: #2a2210;
+  border-color: #6b5726;
+  color: #f2cd86;
+}
+
+:root[data-theme="dark"] .mock-rail-logo,
+:root[data-theme="dark"] .hm-rail-logo {
+  background: #f4f8ff;
+}
+
+:root[data-theme="dark"] .hm-product-icon--ink {
+  background: #132a4a;
+  color: #dfe9f8;
+}
+
+/* Modals, dropdowns and menus ---------------------------------------------- */
+:root[data-theme="dark"] .modal,
+:root[data-theme="dark"] .pwa-modal__card,
+:root[data-theme="dark"] .staff-role-menu {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.6);
+}
+
+:root[data-theme="dark"] .modal-head,
+:root[data-theme="dark"] .modal-foot,
+:root[data-theme="dark"] .pwa-modal__head {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .modal-body,
+:root[data-theme="dark"] .modal-body ul,
+:root[data-theme="dark"] .ticket-message p {
+  color: #b7c7dd;
+}
+
+:root[data-theme="dark"] .modal-close {
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .modal-close:hover {
+  color: #fff;
+}
+
+:root[data-theme="dark"] .staff-role-trigger,
+:root[data-theme="dark"] .admin-status-select,
+:root[data-theme="dark"] .cancel-option {
+  background: #122a47;
+  border-color: #2b4b74;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .staff-role-option.is-active,
+:root[data-theme="dark"] .cancel-option:hover,
+:root[data-theme="dark"] .cancel-option.selected {
+  background: #17304f;
+}
+
+/* Notification centre ------------------------------------------------------ */
+:root[data-theme="dark"] .notification-list li {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .notification-list li.is-unread {
+  background: #10264a;
+}
+
+/* Unified inbox / live chat ------------------------------------------------ */
+:root[data-theme="dark"] .live-shell,
+:root[data-theme="dark"] .live-rail,
+:root[data-theme="dark"] .live-list,
+:root[data-theme="dark"] .live-thread,
+:root[data-theme="dark"] .live-transcript {
+  background: #0b1d33;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .live-threads button,
+:root[data-theme="dark"] .live-filters button,
+:root[data-theme="dark"] .live-composer,
+:root[data-theme="dark"] .live-msg--visitor p,
+:root[data-theme="dark"] .live-msg--ai p,
+:root[data-theme="dark"] .live-msg--system p,
+:root[data-theme="dark"] .live-visitor-strip,
+:root[data-theme="dark"] .live-takeover-prompt,
+:root[data-theme="dark"] .live-queue-banner,
+:root[data-theme="dark"] .live-queue-banner.is-missed {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+}
+
+:root[data-theme="dark"] .live-threads button.is-active,
+:root[data-theme="dark"] .live-filters button.is-active {
+  background: #17304f;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .live-msg--visitor p {
+  background: #1c3a63;
+  color: #e6eefb;
+}
+
+:root[data-theme="dark"] .live-msg--ai p {
+  background: #132a4a;
+  color: #dbe6f5;
+}
+
+:root[data-theme="dark"] .live-msg p,
+:root[data-theme="dark"] .live-msg-who,
+:root[data-theme="dark"] .live-msg-time {
+  color: #c3d3e7;
+}
+
+/* Chatbot preview keeps the customer's chosen accent colour; only its shell
+   changes. */
+:root[data-theme="dark"] .chat-preview,
+:root[data-theme="dark"] .chat-preview-panel,
+:root[data-theme="dark"] .chat-preview-msg {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] .chat-log,
+:root[data-theme="dark"] .chat-msg--assistant p {
+  background: #0b1d33;
+  color: #c3d3e7;
+  border-color: #1e3a5c;
+}
+
+/* --------------------------------------------------------------------------
+   PWA install banner, toast and sheet
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .pwa-banner,
+:root[data-theme="dark"] .pwa-modal__card {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="dark"] .pwa-banner__copy h2,
+:root[data-theme="dark"] .pwa-modal__head h2 {
+  color: #eef4fd;
+}
+
+:root[data-theme="dark"] .pwa-steps,
+:root[data-theme="dark"] .pwa-modal__head p,
+:root[data-theme="dark"] .pwa-banner__copy p {
+  color: #a9bcd6;
+}
+
+:root[data-theme="dark"] .pwa-modal__card img,
+:root[data-theme="dark"] .pwa-banner__icon {
+  background: #f4f8ff;
+  border-radius: 12px;
+}
+
+/* --------------------------------------------------------------------------
+   Images and blocks that must stay visible
+   -------------------------------------------------------------------------- */
+
+/* The header logo is dark type on a transparent background: give it a light
+   plate so it stays readable on the navy header. The white ("--light") logo
+   is already bright and gets no plate. */
+:root[data-theme="dark"] .brand-logo:not(.brand-logo--light) {
+  background: #f4f8ff;
+  border-radius: 8px;
+  padding: 3px 6px;
+  box-sizing: content-box;
+}
+
+:root[data-theme="dark"] img,
+:root[data-theme="dark"] video {
+  opacity: 1;
+}
+
+:root[data-theme="dark"] .hm-window img,
+:root[data-theme="dark"] .hero-mock img,
+:root[data-theme="dark"] .project-thumb img {
+  background: #0a1a30;
+}
+
+:root[data-theme="dark"] pre,
+:root[data-theme="dark"] code {
+  background: #0a1a30;
+  border-color: #2b4b74;
+  color: #dfe9f8;
+}
+
+:root[data-theme="dark"] hr {
+  border-color: #1e3a5c;
+}
+
+:root[data-theme="dark"] table {
+  border-color: #1e3a5c;
+}

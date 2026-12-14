@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
+import ThemeToggle from "../ThemeToggle";
 
 export default function AuthShell({ title, intro, children, footer }) {
   return (
     <section className="auth-page">
+      <ThemeToggle className="theme-toggle theme-toggle--float" />
       <div className="container auth-grid">
         <aside className="auth-aside">
           <Link className="brand brand--stacked" to="/" aria-label="SBD Solutions home">

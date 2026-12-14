@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import ThemeToggle from "./ThemeToggle";
 
 const NAV_LINKS = [
   { to: "/", label: "Home" },
@@ -96,6 +97,7 @@ export default function Header() {
           </div>
         </nav>
         <div className="header-actions">
+          <ThemeToggle />
           {signedIn ? (
             <>
               <button type="button" className="header-signin" onClick={signOut}>

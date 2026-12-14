@@ -198,6 +198,28 @@
     ".sbdw-details button{border:0;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer}",
     ".sbdw-status{font-size:12px;color:#b42318;padding:0 14px 8px}",
     ".sbdw-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}",
+    /* Dark theme. The visitor's stored choice sets data-theme on the host page,
+       so the chat follows the same palette as the site. */
+    "[data-theme=dark] .sbdw-panel{background:#0e2138;box-shadow:0 18px 48px rgba(0,0,0,.55)}",
+    "[data-theme=dark] .sbdw-tools,[data-theme=dark] .sbdw-form,[data-theme=dark] .sbdw-foot,[data-theme=dark] .sbdw-history,[data-theme=dark] .sbdw-details{background:#0e2138;border-color:#1e3a5c}",
+    "[data-theme=dark] .sbdw-tool{background:#122a47;border-color:#2b4b74;color:#9dbcff}",
+    "[data-theme=dark] .sbdw-tool:hover{background:#17304f}",
+    "[data-theme=dark] .sbdw-history-title,[data-theme=dark] .sbdw-history-item span,[data-theme=dark] .sbdw-foot,[data-theme=dark] .sbdw-note,[data-theme=dark] .sbdw-offline span,[data-theme=dark] .sbdw-wait p,[data-theme=dark] .sbdw-wait-label{color:#a9bcd6}",
+    "[data-theme=dark] .sbdw-history-item{background:#122a47;border-color:#2b4b74;color:#e6eefb}",
+    "[data-theme=dark] .sbdw-history-item:hover{background:#17304f;border-color:#3d628f}",
+    "[data-theme=dark] .sbdw-log{background:#0b1d33}",
+    "[data-theme=dark] .sbdw-msg--ai{background:#132a4a;color:#dbe6f5;border-color:#1e3a5c}",
+    "[data-theme=dark] .sbdw-msg--visitor{background:#2f6bff;color:#fff}",
+    "[data-theme=dark] .sbdw-msg--team{background:#1c3a63;color:#e6eefb}",
+    "[data-theme=dark] .sbdw-banner--team{background:#10264a;border-color:#2b4b74;color:#c9dcff}",
+    "[data-theme=dark] .sbdw-banner--resolved{background:#0d2a21;border-color:#1d5c44;color:#96e7bd}",
+    "[data-theme=dark] .sbdw-msg--system{background:#132a4a;border-color:#3d628f;color:#b7c7dd}",
+    "[data-theme=dark] .sbdw-offline,[data-theme=dark] .sbdw-wait{background:#102640;border-color:#1e3a5c}",
+    "[data-theme=dark] .sbdw-offline strong,[data-theme=dark] .sbdw-wait h4{color:#eef4fd}",
+    "[data-theme=dark] .sbdw-offline input,[data-theme=dark] .sbdw-offline textarea,[data-theme=dark] .sbdw-wait input,[data-theme=dark] .sbdw-wait textarea,[data-theme=dark] .sbdw-details input,[data-theme=dark] .sbdw-input{background:#0a1a30;border-color:#2b4b74;color:#e6eefb}",
+    "[data-theme=dark] .sbdw-input[disabled]{background:#0b1d33;color:#8ba0bd}",
+    "[data-theme=dark] .sbdw-retry{background:#2a1416;border-color:#6b2c30;color:#ffb4ae}",
+    "[data-theme=dark] .sbdw-count{color:#9dbcff}",
   ].join("");
 
   var root = el("div", "sbdw-root sbdw-root--right");

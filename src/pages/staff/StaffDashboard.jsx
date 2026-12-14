@@ -7,6 +7,7 @@ import StaffNotifications from "./StaffNotifications";
 import StaffOverview from "./StaffOverview";
 import StaffProfile from "./StaffProfile";
 import NotificationSetup from "../../components/NotificationSetup";
+import ThemeToggle from "../../components/ThemeToggle";
 
 /* Staff workspace.
  *
@@ -179,6 +180,7 @@ export default function StaffDashboard({ initialConversationId = "" }) {
             </span>
             <span className="dash-user-name">{user?.fullName}</span>
           </div>
+          <ThemeToggle />
         </header>
 
         {error ? (

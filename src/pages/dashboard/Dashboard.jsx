@@ -15,6 +15,7 @@ import AccountSettings from "./AccountSettings";
 import Usage from "./Usage";
 import LiveChat from "./LiveChat";
 import NotificationSetup from "../../components/NotificationSetup";
+import ThemeToggle from "../../components/ThemeToggle";
 import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
 import Team from "./Team";
@@ -178,6 +179,7 @@ export default function Dashboard() {
             </span>
             <span className="dash-user-name">{user.fullName}</span>
           </div>
+          <ThemeToggle />
         </header>
 
         {!user.emailVerified ? (

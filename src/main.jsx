@@ -9,6 +9,8 @@ import "./home-v2.css";
 import "./brand-2026.css";
 import "./dashboard-v3.css";
 import "./pwa.css";
+import "./theme-toggle.css";
+import "./dark-mode.css";
 import { registerMessagingWorker, startForegroundNotifications } from "./lib/push";
 
 /* The installable app and Firebase push share one service worker. It is always

@@ -915,6 +915,12 @@ export function startWebsiteSyncScheduler() {
   schedulerTimer.unref?.();
   const first = setTimeout(tick, 10 * 1000);
   first.unref?.();
+  /* TEMPORARY short-interval test: make every enabled schedule due in two
+     minutes so a real automatic run can be observed on the live site. */
+  void query(
+    "update website_sync_settings set next_sync_at = now() + interval '2 minutes' where enabled = true and website_url <> ''"
+  ).catch((error) => console.error(`[website-sync] temporary due-time test failed: ${error.message}`));
+
   startKeepAwake();
   console.log(
     "[website-sync] scheduler active — due websites are synced every minute, 24h interval per site" +

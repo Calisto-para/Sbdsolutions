@@ -54,10 +54,11 @@ async function tellCustomer({ userId, email, title, body, link, dedupeKey, kind 
   }
 }
 
-async function tellOperators({ key, title, body, link, emailSubject, emailText }) {
+async function tellOperators({ key, alertType, title, body, link, emailSubject, emailText }) {
   try {
     return await notifyAdministrators({
       key,
+      alertType: alertType || "plan_ended",
       kind: "plan_expiry",
       level: "warning",
       title,
@@ -114,6 +115,8 @@ export async function notifyEndingPlans() {
         body: `${row.email || row.user_id} — ${row.plan_name} ends on ${dateTimeLabel(ends)}.`,
         emailSubject: `Plan ends soon: ${row.email || row.user_id}`,
         emailText: `The plan for ${row.email || row.user_id} ends on ${dateTimeLabel(ends)}.`,
+        alertType: "plan_ending",
+        link: `/admin?tab=users&user=${row.user_id}`,
       });
     }
   } catch (error) {
@@ -164,6 +167,8 @@ export async function notifyExpiredPlans() {
         body: `${row.email || row.user_id} — ${row.plan_name} expired on ${dateTimeLabel(ends)}. All paid services are locked.`,
         emailSubject: `Account expired: ${row.email || row.user_id}`,
         emailText: `The plan for ${row.email || row.user_id} expired on ${dateTimeLabel(ends)}. AI, support and seats are locked.`,
+        alertType: "plan_ended",
+        link: `/admin?tab=users&user=${row.user_id}`,
       });
     }
   } catch (error) {
@@ -209,6 +214,8 @@ export async function notifyEndingAgreements() {
         body: `${row.email || row.user_id} — "${row.name}" ends on ${dateTimeLabel(ends)}.`,
         emailSubject: `Agreement ends soon: ${row.email || row.user_id}`,
         emailText: `The agreement "${row.name}" for ${row.email || row.user_id} ends on ${dateTimeLabel(ends)}.`,
+        alertType: "plan_ending",
+        link: `/admin?tab=users&user=${row.user_id}`,
       });
     }
   } catch (error) {
@@ -250,6 +257,8 @@ export async function notifyExpiredAgreements() {
         body: `${row.email || row.user_id} — "${row.name}" reached its agreed end. All paid services for it are locked.`,
         emailSubject: `Agreement expired: ${row.email || row.user_id}`,
         emailText: `The agreement "${row.name}" for ${row.email || row.user_id} reached its agreed end.`,
+        alertType: "plan_ended",
+        link: `/admin?tab=users&user=${row.user_id}`,
       });
     }
   } catch (error) {

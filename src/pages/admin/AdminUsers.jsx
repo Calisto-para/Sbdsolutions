@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import { shortDate } from "./AdminOverview";
 
 export default function AdminUsers() {
   const { user: me } = useAuth();
+  const [params] = useSearchParams();
   const [query, setQuery] = useState("");
   const [users, setUsers] = useState(null);
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState(null);
+  /* A plan-expiry alert links to ?user=<id> so the account opens directly. */
+  const [selected, setSelected] = useState(params.get("user") || null);
   const [detail, setDetail] = useState(null);
   const [detailError, setDetailError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -25,6 +28,11 @@ export default function AdminUsers() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    const linked = params.get("user");
+    if (linked) setSelected(linked);
+  }, [params]);
 
   useEffect(() => {
     if (!selected) return;

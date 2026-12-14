@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import ThemeToggle from "../../components/ThemeToggle";
@@ -40,7 +41,13 @@ const SECTIONS = [
    links here; non-admins see the ordinary "page does not exist" screen. */
 export default function Admin() {
   const { user, status, logout } = useAuth();
-  const [tab, setTab] = useState("overview");
+  const [params, setParams] = useSearchParams();
+  /* A notification link carries the screen in the URL, so clicking one opens
+     the payment, account or ticket it is about instead of the overview. */
+  const requestedTab = params.get("tab") || "overview";
+  const tab = SECTIONS.some((section) => section.key === requestedTab)
+    ? requestedTab
+    : "overview";
   const [menuOpen, setMenuOpen] = useState(false);
   const [unread, setUnread] = useState(0);
 
@@ -80,7 +87,7 @@ export default function Admin() {
   if (user.role !== "admin") return <NotFound />;
 
   const go = (next) => {
-    setTab(next);
+    setParams(next && next !== "overview" ? { tab: next } : {});
     setMenuOpen(false);
     window.scrollTo(0, 0);
   };

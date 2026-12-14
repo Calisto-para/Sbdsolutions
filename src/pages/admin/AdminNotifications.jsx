@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import NotificationSetup from "../../components/NotificationSetup";
+import AdminNotificationSettings from "./AdminNotificationSettings";
 
 const when = (value) => new Date(value).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
+/* A payment opens the review screen; an expiry or signup opens that account. */
+function openLabel(type) {
+  if (String(type).startsWith("payment")) return "Review";
+  if (type === "registration" || type === "sync_failed" || String(type).startsWith("plan")) return "Open account";
+  return "Open";
+}
+
 export default function AdminNotifications() {
+  const { user } = useAuth();
   const [items, setItems] = useState([]);
   const [unread, setUnread] = useState(0);
   const [filter, setFilter] = useState("all");
@@ -48,6 +59,9 @@ export default function AdminNotifications() {
 
   return (
     <div className="dash-stack">
+      <NotificationSetup userId={user?.id} />
+      <AdminNotificationSettings />
+
       <section className="panel">
         <div className="panel-head panel-head--row">
           <div>
@@ -78,7 +92,7 @@ export default function AdminNotifications() {
                   <strong>{item.title}</strong>
                   <span className="ticket-meta">{item.detail}</span>
                   <div className="notification-actions">
-                    <a className="hm-link" href={item.href}>Open</a>
+                    <a className="hm-link" href={item.href}>{openLabel(item.type)}</a>
                     {!item.read ? (
                       <button type="button" className="panel-link" onClick={() => markOne(item.key)}>Mark read</button>
                     ) : null}

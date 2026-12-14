@@ -21,6 +21,76 @@ export const NOTIFICATION_DEFAULTS = {
   usageWarnings: true,
 };
 
+/* Operator alerts have their own settings, one per admin account. Every alert
+   type and every channel starts on, so a new operator is never quiet by
+   accident. These settings only control operator alerts: customer
+   notifications keep using NOTIFICATION_DEFAULTS above. */
+export const ADMIN_ALERT_TYPES = {
+  payment_received: "New payment received",
+  payment_pending: "Payment waiting for manual verification",
+  custom_request: "New custom plan or one-off request",
+  support_request: "Customer asked for a human",
+  plan_ending: "Plan or agreement about to end",
+  plan_ended: "Plan or agreement ended, or an account was deactivated",
+  sync_failed: "Website sync failed",
+  signup: "New signup",
+};
+
+export const ADMIN_ALERT_CHANNELS = ["push", "inApp", "email"];
+
+export const ADMIN_NOTIFICATION_DEFAULTS = Object.fromEntries(
+  Object.keys(ADMIN_ALERT_TYPES).map((type) => [
+    type,
+    { push: true, inApp: true, email: true },
+  ])
+);
+
+/* Merge what is stored on the account with the all-on defaults, so a missing
+   key (or a row written before this feature existed) still receives alerts. */
+export function adminNotificationSettings(user) {
+  const stored = user?.preferences?.adminNotifications || {};
+  const merged = {};
+  for (const type of Object.keys(ADMIN_ALERT_TYPES)) {
+    merged[type] = { ...ADMIN_NOTIFICATION_DEFAULTS[type] };
+    for (const channel of ADMIN_ALERT_CHANNELS) {
+      if (typeof stored?.[type]?.[channel] === "boolean") {
+        merged[type][channel] = stored[type][channel];
+      }
+    }
+  }
+  return merged;
+}
+
+export async function saveAdminNotificationSettings(userId, patch) {
+  const user = await one("select preferences from users where id = $1", [userId]);
+  const current = user?.preferences || {};
+  const adminNotifications = adminNotificationSettings(user);
+  for (const type of Object.keys(ADMIN_ALERT_TYPES)) {
+    for (const channel of ADMIN_ALERT_CHANNELS) {
+      const value = patch?.[type]?.[channel];
+      if (typeof value === "boolean") adminNotifications[type][channel] = value;
+    }
+  }
+  const next = { ...current, adminNotifications };
+  await query("update users set preferences = $2, updated_at = now() where id = $1", [
+    userId,
+    JSON.stringify(next),
+  ]);
+  return adminNotifications;
+}
+
+/* Older admin sends name only a kind. Map it to the alert type the operator
+   can control. */
+export function adminAlertTypeForKind(kind) {
+  if (kind === "payment") return "payment_received";
+  if (kind === "custom_request" || kind === "project_enquiry") return "custom_request";
+  if (kind === "support_ticket") return "support_request";
+  if (kind === "plan_expiry") return "plan_ended";
+  if (kind === "sync_failed") return "sync_failed";
+  if (kind === "signup") return "signup";
+  return "";
+}
+
 export function notificationPreferences(user) {
   const stored = user?.preferences?.notifications || {};
   const merged = { ...NOTIFICATION_DEFAULTS };
@@ -97,6 +167,10 @@ export async function createNotification({
   /* A route that already sent its own, richer email sets this to false so the
      operator does not receive the same event twice. */
   sendEmail = true,
+  allowPush = true,
+  /* Operator alerts are governed by the admin's own alert settings, not by the
+     customer notification switches on the same account. */
+  useOwnerPreferences = true,
   forcePush = false,
   requireInteraction = false,
   /* These are user-visible alerts: high priority keeps Android from batching
@@ -117,10 +191,13 @@ export async function createNotification({
 
   const user = await one("select * from users where id = $1", [userId]);
   const prefs = notificationPreferences(user);
-  const notify = allowed(prefs, kind);
+  const notify = useOwnerPreferences ? allowed(prefs, kind) : true;
   /* Urgent support events try the phone even if the owner muted other kinds;
-     the master push switch is still respected. */
-  const deliverPush = notify || forcePush;
+     the master push switch is still respected. sendPush lets an operator alert
+     use the admin's own per-type setting instead. */
+  const deliverPush = allowPush && (notify || forcePush);
+  const emailAllowed = useOwnerPreferences ? notify && prefs.email : true;
+  const pushAllowed = useOwnerPreferences ? prefs.push : true;
 
   let emailStatus = "skipped";
   let pushStatus = "skipped";
@@ -134,7 +211,7 @@ export async function createNotification({
       : `${String(env.appUrl || "").replace(/\/$/, "")}${link}`
     : "";
 
-  if (notify && prefs.email && sendEmail) {
+  if (emailAllowed && sendEmail) {
     try {
       /* Payment confirmations must reach the paying customer's registered
          address. The support inbox is a different, business-level address and
@@ -161,7 +238,7 @@ export async function createNotification({
     }
   }
 
-  if (deliverPush && prefs.push) {
+  if (deliverPush && pushAllowed) {
     pushStatus = "sending";
     try {
       const devices = await query("select id, token from push_devices where user_id = $1", [userId]);
@@ -244,7 +321,7 @@ export async function createNotification({
         detail: String(error.message || "send failed").slice(0, 300),
       }).catch(() => {});
     }
-  } else if (deliverPush && !prefs.push) {
+  } else if (deliverPush && !pushAllowed) {
     pushStatus = "skipped";
   }
 
@@ -274,6 +351,7 @@ export async function createNotification({
 export async function notifyAdministrators({
   key,
   kind = "admin",
+  alertType = "",
   level = "info",
   title,
   body = "",
@@ -300,9 +378,21 @@ export async function notifyAdministrators({
 
   let alerts = 0;
   const emailed = new Set();
+  const type = alertType || adminAlertTypeForKind(kind);
+  /* If every admin has this type's email off, the direct ADMIN_EMAIL fallback
+     stays quiet too. With no admin account yet the fallback still works, so a
+     fresh install never loses its first alert. */
+  let anyEmail = true;
   try {
-    const admins = await query("select id, email from users where role = 'admin'");
+    const admins = await query(
+      "select id, email, preferences from users where role = 'admin'"
+    );
+    anyEmail = admins.length === 0;
     for (const admin of admins) {
+      const channels = type
+        ? adminNotificationSettings(admin)[type]
+        : { push: true, inApp: true, email: true };
+      if (channels.email) anyEmail = true;
       const address = String(admin.email || "").trim().toLowerCase();
       if (address) emailed.add(address);
       const result = await createNotification({
@@ -314,7 +404,9 @@ export async function notifyAdministrators({
         link,
         dedupeKey: `admin-event:${eventKey}`,
         emailTo: address,
-        sendEmail: email,
+        sendEmail: email && channels.email,
+        allowPush: channels.push,
+        useOwnerPreferences: false,
         emailSubject: emailSubject || title,
         emailText: emailText || body,
         pushBody,
@@ -332,7 +424,7 @@ export async function notifyAdministrators({
   /* ADMIN_EMAIL can be set before the operator account exists. Email those
      addresses directly so an alert is never lost while the account is being
      created. */
-  if (email) {
+  if (email && anyEmail) {
     const absoluteLink = /^https?:\/\//i.test(link)
       ? link
       : `${String(env.appUrl || "").replace(/\/$/, "")}${link}`;

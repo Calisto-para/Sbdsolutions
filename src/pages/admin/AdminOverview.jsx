@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import NotificationSetup from "../../components/NotificationSetup";
 import AdminEmail from "./AdminEmail";
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" });
@@ -7,6 +9,7 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "sh
 export const shortDate = (value) => (value ? dateFormat.format(new Date(value)) : "—");
 
 export default function AdminOverview() {
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
 
@@ -33,6 +36,7 @@ export default function AdminOverview() {
 
   return (
     <div className="dash-stack">
+      <NotificationSetup userId={user?.id} />
       <div className="stat-grid admin-stats">
         {stats.map((stat) => (
           <div className="stat-card" key={stat.label}>

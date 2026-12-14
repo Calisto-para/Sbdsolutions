@@ -4034,3 +4034,24 @@
   font-size: 0.74rem;
   color: var(--muted);
 }
+
+/* Admin alert settings: three channel checks on one row. */
+.admin-channel-checks {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 14px;
+}
+
+.admin-channel-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: inherit;
+}
+
+.admin-channel-check input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}

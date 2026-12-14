@@ -1,4 +1,5 @@
 import { query, one } from "./db.js";
+import { adminNotificationSettings } from "./notify.js";
 
 /* Operator-only reporting. Every figure comes from stored records; anything
    that is an estimate is labelled as one by the caller. Money is reported in
@@ -207,7 +208,8 @@ export function integrationStatus() {
 }
 
 export async function notificationFeed(adminId) {
-  const [users, payments, projects, tickets, customRequests, reads] = await Promise.all([
+  const [admin, users, payments, projects, tickets, customRequests, syncFailures, planNotices, reads] = await Promise.all([
+    one("select preferences from users where id = $1", [adminId]),
     query(
       `select id, full_name, email, created_at from users
         where role <> 'admin' order by created_at desc limit 15`
@@ -233,20 +235,52 @@ export async function notificationFeed(adminId) {
          from custom_requests r join users u on u.id = r.user_id
         order by r.created_at desc limit 15`
     ),
+    query(
+      `select w.user_id, w.finished_at, u.full_name, u.email
+         from website_sync_runs w join users u on u.id = w.user_id
+        where w.status = 'failed'
+        order by w.finished_at desc nulls last limit 10`
+    ),
+    /* Plan and agreement notices already recorded for this admin. They carry
+       the link to the account they are about. */
+    query(
+      `select id, title, body, link, created_at from notifications
+        where user_id = $1 and kind = 'plan_expiry'
+        order by created_at desc limit 15`,
+      [adminId]
+    ),
     query("select key from admin_notification_reads where user_id = $1", [adminId]),
   ]);
+
+  /* The in-app channel follows this admin's own settings. Push and email are
+     filtered where they are sent; here only the visible feed is filtered. */
+  const settings = adminNotificationSettings(admin);
+  const inAppOn = (type) => settings[type]?.inApp !== false;
+  const typeForFeed = {
+    registration: "signup",
+    payment_paid: "payment_received",
+    payment_failed: "payment_received",
+    payment_pending: "payment_pending",
+    custom_request: "custom_request",
+    project_enquiry: "custom_request",
+    support_ticket: "support_request",
+    sync_failed: "sync_failed",
+    plan_ending: "plan_ending",
+    plan_ended: "plan_ended",
+  };
 
   const read = new Set(reads.map((row) => row.key));
   const items = [];
 
   for (const row of users) {
+    if (!inAppOn("signup")) continue;
     items.push({
       key: `user:${row.id}`,
       type: "registration",
       title: "New customer registered",
       detail: `${row.full_name} · ${row.email}`,
       createdAt: row.created_at,
-      href: "/admin",
+      href: `/admin?tab=users&user=${row.id}`,
     });
   }
   for (const row of payments) {
@@ -290,9 +324,31 @@ export async function notificationFeed(adminId) {
       href: "/admin?tab=support",
     });
   }
+  for (const row of syncFailures) {
+    items.push({
+      key: `sync_failed:${row.user_id}:${row.finished_at}`,
+      type: "sync_failed",
+      title: "Website sync failed",
+      detail: `${row.email} — the last scheduled crawl did not finish.`,
+      createdAt: row.finished_at || new Date().toISOString(),
+      href: `/admin?tab=users&user=${row.user_id}`,
+    });
+  }
+  for (const row of planNotices) {
+    items.push({
+      key: `notice:${row.id}`,
+      type: /ends soon/i.test(row.title) ? "plan_ending" : "plan_ended",
+      title: row.title,
+      detail: row.body || "",
+      createdAt: row.created_at,
+      href: row.link || "/admin?tab=subscriptions",
+    });
+  }
 
   return items
+    .filter((item) => inAppOn(typeForFeed[item.type] || ""))
     .map((item) => ({ ...item, read: read.has(item.key) }))
+    .filter((item) => inAppOn(typeForFeed[item.type] || ""))
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .slice(0, 60);
 }

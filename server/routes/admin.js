@@ -3,7 +3,12 @@ import { z } from "zod";
 import { query, one } from "../db.js";
 import { requireAdmin, publicUser } from "../auth.js";
 import { logAudit } from "../audit.js";
-import { createNotification } from "../notify.js";
+import {
+  ADMIN_ALERT_TYPES,
+  adminNotificationSettings,
+  createNotification,
+  saveAdminNotificationSettings,
+} from "../notify.js";
 import { revenueReport, rangeFrom, notificationFeed, markNotificationsRead, integrationStatus } from "../reports.js";
 import { mailDiagnostics } from "../mail-check.js";
 import { sendTestEmail } from "../mail.js";
@@ -2745,6 +2750,43 @@ router.post("/notifications/read", async (req, res, next) => {
   try {
     const marked = await markNotificationsRead(req.user.id, req.body?.keys);
     res.json({ marked });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* This admin's own alert settings. They are stored on the account, so they
+   survive a reload and a deploy, and they never affect another admin or a
+   customer. */
+router.get("/notification-settings", async (req, res, next) => {
+  try {
+    res.json({
+      settings: adminNotificationSettings(req.user),
+      types: Object.entries(ADMIN_ALERT_TYPES).map(([key, label]) => ({ key, label })),
+      channels: [
+        { key: "push", label: "Push" },
+        { key: "inApp", label: "In-app" },
+        { key: "email", label: "Email" },
+      ],
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/notification-settings", async (req, res, next) => {
+  try {
+    const patch = z.record(z.string(), z.record(z.string(), z.boolean())).parse(req.body || {});
+    const settings = await saveAdminNotificationSettings(req.user.id, patch);
+    const now = new Date();
+    res.json({
+      settings,
+      savedAt: now.toISOString(),
+      message: `Notification settings saved at ${now.toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })}.`,
+    });
   } catch (error) {
     next(error);
   }

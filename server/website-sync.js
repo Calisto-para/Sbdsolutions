@@ -739,6 +739,55 @@ export async function claimDueAccounts(limit = 2) {
 let schedulerTimer = null;
 let schedulerStartedAt = 0;
 
+/* What the running process last did. /api/health reports it, so "the scheduler
+   says it is on" can be checked against "the scheduler actually ticked". */
+export const schedulerState = {
+  started: false,
+  startedAt: null,
+  lastTickAt: null,
+  lastTickDurationMs: 0,
+  lastTickClaimed: 0,
+  lastTickRan: [],
+  lastTickError: "",
+};
+
+/* The live schedule, read from the database: which accounts are on, how many
+   are due now and when the next one is due. Counts and times only, never a
+   customer id or address. */
+export async function schedulerSnapshot() {
+  const counts = await one(
+    `select count(*) filter (where enabled = true and website_url <> '')::int as enabled_accounts,
+            count(*) filter (
+              where enabled = true and website_url <> '' and coalesce(next_sync_at, now()) <= now()
+            )::int as due_accounts,
+            min(next_sync_at) filter (where enabled = true and website_url <> '') as next_due_at
+       from website_sync_settings`
+  );
+  const lastScheduledRun = await one(
+    `select status, started_at, finished_at, error from website_sync_runs
+      where trigger = 'schedule' order by started_at desc limit 1`
+  );
+  return {
+    started: schedulerState.started,
+    startedAt: schedulerState.startedAt,
+    lastTickAt: schedulerState.lastTickAt,
+    lastTickDurationMs: schedulerState.lastTickDurationMs,
+    lastTickClaimed: schedulerState.lastTickClaimed,
+    lastTickError: schedulerState.lastTickError,
+    enabledAccounts: Number(counts?.enabled_accounts || 0),
+    dueAccounts: Number(counts?.due_accounts || 0),
+    nextDueAt: counts?.next_due_at || null,
+    lastScheduledRun: lastScheduledRun
+      ? {
+          status: lastScheduledRun.status,
+          startedAt: lastScheduledRun.started_at,
+          finishedAt: lastScheduledRun.finished_at || null,
+          error: String(lastScheduledRun.error || "").slice(0, 300),
+        }
+      : null,
+  };
+}
+
 export function startWebsiteSyncScheduler() {
   if (!env.websiteSync.scheduler || schedulerTimer) return null;
   if (!env.websiteSync.autoStartUrl) {
@@ -746,18 +795,27 @@ export function startWebsiteSyncScheduler() {
        an owner in the dashboard), so the ticking scheduler still runs. */
   }
   schedulerStartedAt = Date.now();
+  schedulerState.started = true;
+  schedulerState.startedAt = new Date(schedulerStartedAt).toISOString();
   const tick = async () => {
-    if (!running.size) {
-      try {
-        const claimed = await claimDueAccounts(2);
-        for (const userId of claimed) {
-          runWebsiteSync(userId, { trigger: "schedule" }).catch((error) => {
-            console.error(`[website-sync] scheduled run for ${userId} failed: ${error.message}`);
-          });
-        }
-      } catch (error) {
-        console.error(`[website-sync] scheduler check failed: ${error.message}`);
+    const tickStarted = Date.now();
+    schedulerState.lastTickAt = new Date(tickStarted).toISOString();
+    try {
+      const claimed = await claimDueAccounts(2);
+      schedulerState.lastTickClaimed = claimed.length;
+      schedulerState.lastTickRan = claimed;
+      schedulerState.lastTickError = "";
+      for (const userId of claimed) {
+        runWebsiteSync(userId, { trigger: "schedule" }).catch((error) => {
+          console.error(`[website-sync] scheduled run for ${userId} failed: ${error.message}`);
+        });
       }
+    } catch (error) {
+      schedulerState.lastTickClaimed = 0;
+      schedulerState.lastTickError = String(error.message || error).slice(0, 300);
+      console.error(`[website-sync] scheduler check failed: ${error.message}`);
+    } finally {
+      schedulerState.lastTickDurationMs = Date.now() - tickStarted;
     }
   };
   schedulerTimer = setInterval(tick, 60 * 1000);

@@ -37,6 +37,8 @@ import { startRetentionSweeper } from "./retention.js";
 import crypto from "node:crypto";
 import {
   configureWebsiteSyncTarget,
+  schedulerSnapshot,
+  schedulerState,
   startWebsiteSyncScheduler,
   syncDueAccounts,
 } from "./website-sync.js";
@@ -130,9 +132,27 @@ app.get("/api/db-test", async (req, res) => {
   }
 });
 
-app.get("/api/health", (req, res) => {
+app.get("/api/health", async (req, res) => {
   /* Kicks off a background, read-only sender check; never blocks this probe. */
   const mail = emailHealthSnapshot();
+  /* The last scheduler tick and the next due account, read from the database.
+     A failing read never breaks the probe: Render restarts a service whose
+     health check fails. */
+  let schedulerHealth = { lastTickAt: schedulerState.lastTickAt };
+  if (dbState.ready) {
+    try {
+      schedulerHealth = await schedulerSnapshot();
+    } catch (error) {
+      schedulerHealth = {
+        started: schedulerState.started,
+        startedAt: schedulerState.startedAt,
+        lastTickAt: schedulerState.lastTickAt,
+        lastTickClaimed: schedulerState.lastTickClaimed,
+        lastTickError: schedulerState.lastTickError,
+        snapshotError: String(error.message || error).slice(0, 300),
+      };
+    }
+  }
   res.json({
     ...(mail ? { emailHealth: mail } : {}),
     ok: true,
@@ -197,10 +217,11 @@ app.get("/api/health", (req, res) => {
       manualDeactivation: true,
     },
     /* Website knowledge scheduler state and whether an explicit owning account
-       is configured. No address, no tenant data. */
+       is configured. Counts and times only — no address, no tenant data. */
     websiteSync: {
       scheduler: env.websiteSync.scheduler,
       targetAccountConfigured: Boolean(env.websiteSync.accountEmail),
+      ...schedulerHealth,
     },
     /* Webhook signing is configured per provider (booleans only). */
     paymentWebhooks: {

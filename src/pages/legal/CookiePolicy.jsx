@@ -154,6 +154,17 @@ export default function CookiePolicy() {
           ],
         },
         {
+          id: "law-and-contact",
+          heading: "The law and your questions",
+          clauses: [
+            "The information linked to these cookies is personal information where it can identify a person, such as a session that belongs to a signed-in account. Our handling of it is covered by the Privacy Policy and by Nigerian data protection law.",
+            "Because we set no advertising or analytics cookies, we do not ask you to consent to tracking. The session cookie is needed to perform the service you asked for, and preference storage records a choice you made yourself.",
+            "If you want to know what we hold about you, or want it corrected, exported or deleted, make a request under the Privacy Policy. A request about a conversation on a customer's website may need to go to that business first, because it decides why the conversation exists.",
+            "If you think we have handled your information badly, tell us at sbdiam.solutions@gmail.com so we can look at it. You may also complain to the Nigeria Data Protection Commission.",
+            "Questions about a specific cookie or storage entry are welcome. Tell us the browser, the page and the name of the entry if you can see it, and we will explain what it does.",
+          ],
+        },
+        {
           id: "changes",
           heading: "Changes to this policy",
           clauses: [

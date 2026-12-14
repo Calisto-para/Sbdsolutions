@@ -760,6 +760,8 @@ export async function schedulerSnapshot() {
             count(*) filter (
               where enabled = true and website_url <> '' and coalesce(next_sync_at, now()) <= now()
             )::int as due_accounts,
+            count(*) filter (where locked_at is not null and last_status = 'running')::int as locked_accounts,
+            count(*) filter (where enabled = false and website_url <> '')::int as paused_accounts,
             min(next_sync_at) filter (where enabled = true and website_url <> '') as next_due_at
        from website_sync_settings`
   );
@@ -776,6 +778,8 @@ export async function schedulerSnapshot() {
     lastTickError: schedulerState.lastTickError,
     enabledAccounts: Number(counts?.enabled_accounts || 0),
     dueAccounts: Number(counts?.due_accounts || 0),
+    lockedAccounts: Number(counts?.locked_accounts || 0),
+    pausedAccounts: Number(counts?.paused_accounts || 0),
     nextDueAt: counts?.next_due_at || null,
     lastScheduledRun: lastScheduledRun
       ? {

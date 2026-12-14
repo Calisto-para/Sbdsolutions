@@ -455,25 +455,39 @@ export async function detectPricingConflicts(userId, pages) {
 
 /* ---------- one synchronisation run ---------- */
 
-export async function runWebsiteSync(userId, { trigger = "manual", publish = () => {} } = {}) {
-  if (!(await accountHasPaidAccess(userId))) {
-    const error = new Error("Website synchronisation is paused because the account has no live plan or agreement.");
-    error.status = 403;
-    error.code = "SUBSCRIPTION_INACTIVE";
-    throw error;
+/* A scheduled run can fail before it ever reaches the crawl: no live plan, a
+   removed website address, a failed database write. The claim that got it here
+   must then be closed — the lock released, the failure recorded and the next
+   attempt moved forward — or the account is stuck: no run, no error on the
+   dashboard, and a due time that never advances. */
+async function recordFailedStart(userId, trigger, error) {
+  const message = String(error?.message || error).slice(0, 1000);
+  try {
+    await query(
+      `insert into website_sync_runs (user_id, trigger, status, started_at, finished_at, error)
+       values ($1, $2, 'failed', now(), now(), $3)`,
+      [userId, trigger, message]
+    );
+    await query(
+      `update website_sync_settings
+          set last_run_at = now(),
+              last_status = 'failed',
+              last_error = $2,
+              locked_at = null,
+              next_sync_at = now() + interval '1 hour',
+              updated_at = now()
+        where user_id = $1`,
+      [userId, message]
+    );
+  } catch (logError) {
+    console.error(`[website-sync] could not record a failed start for ${userId}: ${logError.message}`);
   }
-  const settings = await ensureSettings(userId);
-  if (!settings) {
-    const error = new Error("Website synchronisation is not set up for this account.");
-    error.status = 404;
-    throw error;
-  }
-  const url = websiteSyncUrl(settings);
-  if (!url) {
-    const error = new Error("Add the website address to synchronise first.");
-    error.status = 400;
-    throw error;
-  }
+}
+
+export async function runWebsiteSync(
+  userId,
+  { trigger = "manual", publish = () => {}, claimed = false } = {}
+) {
   if (running.has(userId)) {
     const error = new Error("A synchronisation is already running for this account.");
     error.status = 409;
@@ -482,6 +496,33 @@ export async function runWebsiteSync(userId, { trigger = "manual", publish = () 
   }
 
   running.add(userId);
+  let settings;
+  let url;
+  try {
+    if (!(await accountHasPaidAccess(userId))) {
+      const error = new Error("Website synchronisation is paused because the account has no live plan or agreement.");
+      error.status = 403;
+      error.code = "SUBSCRIPTION_INACTIVE";
+      throw error;
+    }
+    settings = await ensureSettings(userId);
+    if (!settings) {
+      const error = new Error("Website synchronisation is not set up for this account.");
+      error.status = 404;
+      throw error;
+    }
+    url = websiteSyncUrl(settings);
+    if (!url) {
+      const error = new Error("Add the website address to synchronise first.");
+      error.status = 400;
+      throw error;
+    }
+  } catch (error) {
+    running.delete(userId);
+    if (claimed) await recordFailedStart(userId, trigger, error);
+    throw error;
+  }
+
   publish({ status: "running" });
 
   const run = await one(
@@ -494,6 +535,18 @@ export async function runWebsiteSync(userId, { trigger = "manual", publish = () 
 
   try {
     const crawl = await crawlWebsite(url);
+    /* No readable page from a crawl is not a success. Reporting one would show
+       a green status and a moved "last successful sync" for a site that was
+       never read. The run fails, the reason is stored and the next attempt is
+       an hour away. */
+    if (crawl.pages.length === 0) {
+      const reason = crawl.notes.length
+        ? crawl.notes.join(" ")
+        : "No readable page was found on the website. Check the address and that the public pages serve HTML text.";
+      const error = new Error(`The website could not be read. ${reason}`.slice(0, 1000));
+      error.code = "NO_PAGES_READ";
+      throw error;
+    }
     summary.discovered = crawl.pages.length + crawl.failures.length;
     const siteOrigin = crawl.origin;
 
@@ -737,7 +790,10 @@ export async function claimDueAccounts(limit = 2) {
 }
 
 let schedulerTimer = null;
+let keepAwakeTimer = null;
 let schedulerStartedAt = 0;
+
+const KEEP_AWAKE_MS = 10 * 60 * 1000;
 
 /* What the running process last did. /api/health reports it, so "the scheduler
    says it is on" can be checked against "the scheduler actually ticked". */
@@ -747,9 +803,38 @@ export const schedulerState = {
   lastTickAt: null,
   lastTickDurationMs: 0,
   lastTickClaimed: 0,
-  lastTickRan: [],
   lastTickError: "",
+  lastKeepAwakeAt: null,
+  lastKeepAwakeOk: null,
 };
+
+/* A timer cannot fire in a process that the host has stopped. On a sleeping
+   instance the due time passes with nobody awake, so the crawl waits for the
+   next visitor — hours late, or a day later. A request to the service's own
+   public address every ten minutes keeps the process alive and its schedule
+   exact. It is skipped when the app has no public address (local tests). */
+function startKeepAwake() {
+  const base = String(env.appUrl || "").replace(/\/+$/, "");
+  if (!base || env.appUrlIsLocal) return;
+  const ping = async () => {
+    try {
+      const response = await fetch(`${base}/api/health`, {
+        signal: AbortSignal.timeout(20000),
+        headers: { "user-agent": "sbd-website-sync-keep-awake" },
+      });
+      schedulerState.lastKeepAwakeAt = new Date().toISOString();
+      schedulerState.lastKeepAwakeOk = response.ok;
+    } catch (error) {
+      schedulerState.lastKeepAwakeAt = new Date().toISOString();
+      schedulerState.lastKeepAwakeOk = false;
+      console.error(`[website-sync] keep-awake request failed: ${error.message}`);
+    }
+  };
+  keepAwakeTimer = setInterval(ping, KEEP_AWAKE_MS);
+  keepAwakeTimer.unref?.();
+  const first = setTimeout(ping, 60 * 1000);
+  first.unref?.();
+}
 
 /* The live schedule, read from the database: which accounts are on, how many
    are due now and when the next one is due. Counts and times only, never a
@@ -765,20 +850,6 @@ export async function schedulerSnapshot() {
             min(next_sync_at) filter (where enabled = true and website_url <> '') as next_due_at
        from website_sync_settings`
   );
-  /* TEMPORARY diagnostic: schedule state per account, no id, address or URL. */
-  const accounts = await query(
-    `select enabled, interval_hours, next_sync_at, last_success_at, last_status, locked_at,
-            pages_discovered, left(last_error, 200) as last_error
-       from website_sync_settings where website_url <> '' order by next_sync_at asc`
-  );
-  /* TEMPORARY diagnostic: the last runs of the enabled accounts. */
-  const recentRuns = await query(
-    `select r.trigger, r.status, r.started_at, r.finished_at, r.pages_updated, r.pages_indexed,
-            left(r.error, 160) as error
-       from website_sync_runs r
-       join website_sync_settings s on s.user_id = r.user_id and s.enabled = true
-      order by r.started_at desc limit 12`
-  );
   const lastScheduledRun = await one(
     `select status, started_at, finished_at, error from website_sync_runs
       where trigger = 'schedule' order by started_at desc limit 1`
@@ -790,12 +861,12 @@ export async function schedulerSnapshot() {
     lastTickDurationMs: schedulerState.lastTickDurationMs,
     lastTickClaimed: schedulerState.lastTickClaimed,
     lastTickError: schedulerState.lastTickError,
+    lastKeepAwakeAt: schedulerState.lastKeepAwakeAt,
+    lastKeepAwakeOk: schedulerState.lastKeepAwakeOk,
     enabledAccounts: Number(counts?.enabled_accounts || 0),
     dueAccounts: Number(counts?.due_accounts || 0),
     lockedAccounts: Number(counts?.locked_accounts || 0),
     pausedAccounts: Number(counts?.paused_accounts || 0),
-    accounts,
-    recentRuns,
     nextDueAt: counts?.next_due_at || null,
     lastScheduledRun: lastScheduledRun
       ? {
@@ -823,10 +894,12 @@ export function startWebsiteSyncScheduler() {
     try {
       const claimed = await claimDueAccounts(2);
       schedulerState.lastTickClaimed = claimed.length;
-      schedulerState.lastTickRan = claimed;
       schedulerState.lastTickError = "";
+      if (claimed.length) {
+        console.log(`[website-sync] scheduler tick ${schedulerState.lastTickAt} claimed ${claimed.length} due account(s)`);
+      }
       for (const userId of claimed) {
-        runWebsiteSync(userId, { trigger: "schedule" }).catch((error) => {
+        runWebsiteSync(userId, { trigger: "schedule", claimed: true }).catch((error) => {
           console.error(`[website-sync] scheduled run for ${userId} failed: ${error.message}`);
         });
       }
@@ -842,13 +915,19 @@ export function startWebsiteSyncScheduler() {
   schedulerTimer.unref?.();
   const first = setTimeout(tick, 10 * 1000);
   first.unref?.();
-  console.log("[website-sync] scheduler active — due websites are synced every minute, 24h interval per site");
+  startKeepAwake();
+  console.log(
+    "[website-sync] scheduler active — due websites are synced every minute, 24h interval per site" +
+      (keepAwakeTimer ? "; the service is kept awake every 10 minutes so the schedule can fire" : "")
+  );
   return schedulerTimer;
 }
 
 export function stopWebsiteSyncScheduler() {
   if (schedulerTimer) clearInterval(schedulerTimer);
   schedulerTimer = null;
+  if (keepAwakeTimer) clearInterval(keepAwakeTimer);
+  keepAwakeTimer = null;
 }
 
 /* Website knowledge belongs to the customer account that represents the
@@ -962,7 +1041,7 @@ export async function syncDueAccounts({ limit = 3, userId = "" } = {}) {
       results.push({ userId: claim, skipped: true, reason: "SUBSCRIPTION_INACTIVE" });
       continue;
     }
-    results.push(await runWebsiteSync(claim, { trigger: "schedule" }));
+    results.push(await runWebsiteSync(claim, { trigger: "schedule", claimed: true }));
   }
   return results;
 }

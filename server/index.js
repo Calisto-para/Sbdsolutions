@@ -149,6 +149,8 @@ app.get("/api/health", async (req, res) => {
         lastTickAt: schedulerState.lastTickAt,
         lastTickClaimed: schedulerState.lastTickClaimed,
         lastTickError: schedulerState.lastTickError,
+        lastKeepAwakeAt: schedulerState.lastKeepAwakeAt,
+        lastKeepAwakeOk: schedulerState.lastKeepAwakeOk,
         snapshotError: String(error.message || error).slice(0, 300),
       };
     }

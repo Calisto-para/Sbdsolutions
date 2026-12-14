@@ -77,10 +77,17 @@ export default function WebsiteSync({ setError, setNotice }) {
   const status = data?.settings?.status || "";
   const running = Boolean(data?.settings?.running) || status === "running";
   useEffect(() => {
-    if (!running) return undefined;
-    const timer = setInterval(load, 3000);
+    if (running) {
+      const timer = setInterval(load, 3000);
+      return () => clearInterval(timer);
+    }
+    /* A scheduled run can start and finish while this page is open — in a few
+       seconds. Without this, the timestamps stay at the values the page loaded
+       with and an automatic run looks like it never happened. */
+    if (!(data?.settings?.enabled && data?.settings?.websiteUrl)) return undefined;
+    const timer = setInterval(load, 30000);
     return () => clearInterval(timer);
-  }, [running, load]);
+  }, [running, load, data?.settings?.enabled, data?.settings?.websiteUrl]);
 
   const clearMessages = () => {
     setLocalError("");

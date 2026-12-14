@@ -139,12 +139,20 @@ try {
     "update website_sync_settings set website_url = $2 where user_id = $1",
     [brokenUser, "https://this-host-does-not-resolve.invalid"]
   );
-  const failingRun = await runWebsiteSync(brokenUser, { trigger: "schedule" }).then(
+  const failingRun = await runWebsiteSync(brokenUser, { trigger: "schedule", claimed: true }).then(
     () => null,
     (error) => error
   );
   const brokenRow = await settings(brokenUser);
-  check("a failed run is reported as failed", brokenRow.last_status === "failed" && Boolean(brokenRow.last_error), String(brokenRow.last_error).slice(0, 80));
+  const brokenRunRow = await one(
+    "select status, error from website_sync_runs where user_id = $1 order by started_at desc limit 1",
+    [brokenUser]
+  );
+  check(
+    "a failed run is reported as failed",
+    brokenRow.last_status === "failed" && Boolean(brokenRow.last_error) && brokenRunRow?.status === "failed",
+    `${String(brokenRow.last_error).slice(0, 60)} | run ${brokenRunRow?.status || "none"}`
+  );
   check(
     "a failed run still moves the next attempt forward",
     brokenRow.next_sync_at && new Date(brokenRow.next_sync_at).getTime() > Date.now() + 30 * 60 * 1000,
@@ -166,11 +174,20 @@ try {
      move the next attempt forward, or the account is stuck in "running". */
   const lapsedUser = await createAccount("lapsed", { paid: false });
   const before = await settings(lapsedUser);
-  const lapsedError = await runWebsiteSync(lapsedUser, { trigger: "schedule" }).then(
+  const lapsedError = await runWebsiteSync(lapsedUser, { trigger: "schedule", claimed: true }).then(
     () => null,
     (error) => error
   );
   const lapsedRow = await settings(lapsedUser);
+  const lapsedRun = await one(
+    "select status from website_sync_runs where user_id = $1 order by started_at desc limit 1",
+    [lapsedUser]
+  );
+  check(
+    "a run that cannot start is shown as failed on the dashboard",
+    lapsedRun?.status === "failed" && lapsedRow.last_status === "failed",
+    `run ${lapsedRun?.status || "none"}, settings ${lapsedRow.last_status}`
+  );
   check("a run that cannot start reports an error", Boolean(lapsedError), String(lapsedError?.message || "").slice(0, 80));
   check(
     "a run that cannot start releases its lock",

@@ -26,11 +26,6 @@
   line-height: 1;
 }
 
-.reviews-score-count {
-  font-size: 0.85rem;
-  color: var(--muted, #5a6b85);
-}
-
 .reviews-grid,
 .review-admin-list {
   display: grid;

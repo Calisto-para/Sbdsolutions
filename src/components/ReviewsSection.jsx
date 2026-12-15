@@ -38,9 +38,9 @@ export default function ReviewsSection({ data, showLink = false, heading = "What
           <span className="reviews-score-stars">
             <Stars value={Math.round(approved.average)} label={false} />
           </span>
-          <span className="reviews-score-count">
-            {approved.count} approved review{approved.count === 1 ? "" : "s"}
-          </span>
+          {/* The review count is hidden on purpose for now so visitors do not
+              see how few reviews there are. Show it again later by adding
+              back the reviews-score-count span with approved.count here. */}
         </div>
       </div>
 

@@ -34,6 +34,7 @@ export const ADMIN_ALERT_TYPES = {
   plan_ended: "Plan or agreement ended, or an account was deactivated",
   sync_failed: "Website sync failed",
   signup: "New signup",
+  review_submitted: "New customer review waiting for approval",
 };
 
 export const ADMIN_ALERT_CHANNELS = ["push", "inApp", "email"];

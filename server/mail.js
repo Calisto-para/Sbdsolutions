@@ -626,3 +626,30 @@ export async function sendNotificationEmail({ title, text, link, businessName },
 
   return send({ to, subject: title, text: textBody, html, link: link || "" });
 }
+
+/* The emailed link a project customer uses to write a review. It needs no
+   account and no sign-in, works once and expires in 30 days. */
+export async function sendReviewInviteEmail({ firstName, serviceName, link }, to) {
+  const subject = "How did your SBD Solutions project go?";
+  const text = [
+    `Hello ${firstName},`,
+    "",
+    `Thank you for choosing SBD Solutions for ${serviceName}. Your project is complete, and your honest review helps other businesses decide.`,
+    "",
+    "Write your review here:",
+    link,
+    "",
+    "You do not need an account or a password. The link works once and expires in 30 days.",
+    "Your review is checked by SBD Solutions before it appears on the website. We publish your first name, the service you bought, the month and your words only.",
+  ].join("\n");
+  const html = `
+    <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1220">
+      <p style="color:#5b6675;margin:0 0 4px;font-size:12px;letter-spacing:.04em;text-transform:uppercase">SBD Solutions</p>
+      <h2 style="color:#0b1f3f">How did your project go?</h2>
+      <p>Hello ${escapeHtml(firstName)},</p>
+      <p>Thank you for choosing SBD Solutions for ${escapeHtml(serviceName)}. Your project is complete, and your honest review helps other businesses decide.</p>
+      <p><a href="${escapeHtml(link)}" style="display:inline-block;background:#0b5cff;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:700">Write your review</a></p>
+      <p style="font-size:13px;color:#5b6675">You do not need an account or a password. The link works once and expires in 30 days. Your review is checked before it appears on the website, and only your first name, the service, the month and your words are published.</p>
+    </div>`;
+  return send({ to, subject, text, html, link });
+}

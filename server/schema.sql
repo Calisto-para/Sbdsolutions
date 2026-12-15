@@ -1009,3 +1009,47 @@ update custom_offers set ended_reason = 'operator'
 alter table conversations add column if not exists purged_at timestamptz;
 create index if not exists conversations_retention_idx on conversations (status, resolved_at)
   where status = 'resolved' and purged_at is null;
+
+/* ---------- Customer reviews ---------- */
+/* Only a real paying customer may hold a review: either a signed-in account
+   with a verified paid payment, or (for a project build) a project enquiry
+   that is paid and complete. Exactly one customer link is set per row, and the
+   unique indexes below enforce one review per customer in the database, not
+   only in the interface. A review stays pending until an operator approves it,
+   and editing sends it back to pending. */
+create table if not exists reviews (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references users(id) on delete cascade,
+  project_enquiry_id uuid references project_enquiries(id) on delete cascade,
+  customer_name text not null,
+  customer_email text not null default '',
+  service_label text not null default '',
+  stars integer not null check (stars between 1 and 5),
+  body text not null check (char_length(body) between 1 and 600),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'hidden')),
+  source text not null default 'dashboard' check (source in ('dashboard', 'email_link')),
+  reviewed_at timestamptz not null default now(),
+  approved_at timestamptz,
+  approved_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check ((user_id is not null) <> (project_enquiry_id is not null))
+);
+create unique index if not exists reviews_user_idx on reviews (user_id) where user_id is not null;
+create unique index if not exists reviews_project_idx on reviews (project_enquiry_id) where project_enquiry_id is not null;
+create index if not exists reviews_status_idx on reviews (status, reviewed_at desc);
+
+/* One emailed review link per project customer. The token is random and signed.
+   Only its hash is stored, it works once, and it expires. */
+create table if not exists review_invites (
+  id uuid primary key default gen_random_uuid(),
+  project_enquiry_id uuid not null references project_enquiries(id) on delete cascade,
+  token_hash text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  sent_to text not null default '',
+  sent_at timestamptz,
+  created_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists review_invites_project_idx on review_invites (project_enquiry_id, created_at desc);

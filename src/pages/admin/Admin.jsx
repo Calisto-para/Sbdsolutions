@@ -19,6 +19,7 @@ import AdminNotifications from "./AdminNotifications";
 import AdminIntegrations from "./AdminIntegrations";
 import AdminSubscriptions from "./AdminSubscriptions";
 import AdminMarketing from "./AdminMarketing";
+import AdminReviews from "./AdminReviews";
 
 const SECTIONS = [
   { key: "overview", label: "Overview" },
@@ -32,6 +33,7 @@ const SECTIONS = [
   { key: "integrations", label: "Integrations" },
   { key: "credits", label: "Credit packs" },
   { key: "projects", label: "Project enquiries" },
+  { key: "reviews", label: "Reviews" },
   { key: "custom", label: "Custom requests" },
   { key: "support", label: "Support tickets" },
   { key: "conversations", label: "Conversations" },
@@ -164,6 +166,7 @@ export default function Admin() {
           {tab === "payments" ? <AdminPayments /> : null}
           {tab === "credits" ? <AdminCreditPacks /> : null}
           {tab === "projects" ? <AdminProjects /> : null}
+          {tab === "reviews" ? <AdminReviews /> : null}
           {tab === "conversations" ? <AdminConversations /> : null}
           {tab === "custom" ? <AdminCustomRequests /> : null}
           {tab === "support" ? <AdminSupport /> : null}

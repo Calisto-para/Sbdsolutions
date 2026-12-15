@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { ReviewCard } from "./Reviews";
 
 const KIND_LABEL = { note: "Business info", faq: "FAQ", pricing: "Pricing", document: "Document" };
 
@@ -97,6 +98,8 @@ export default function Overview({ onNavigate }) {
           </div>
         </section>
       ) : null}
+
+      <ReviewCard onNavigate={onNavigate} />
 
       {setupDone < setupSteps.length ? (
         <section className="panel onboard" aria-labelledby="onboard-title">

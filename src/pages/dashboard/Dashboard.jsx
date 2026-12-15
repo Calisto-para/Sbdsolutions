@@ -20,6 +20,7 @@ import HumanSupport from "./HumanSupport";
 import Notifications from "./Notifications";
 import Team from "./Team";
 import StaffDashboard from "../staff/StaffDashboard";
+import Reviews from "./Reviews";
 
 const SECTIONS = [
   { key: "overview", label: "Dashboard Overview", icon: "M4 13h6V4H4v9Zm10 7h6v-9h-6v9ZM4 20h6v-4H4v4Zm10-13h6V4h-6v3Z" },
@@ -32,6 +33,7 @@ const SECTIONS = [
   { key: "human", label: "Human support", icon: "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm-8 20a8 8 0 0 1 16 0M19 6h3M20.5 4.5v3" },
   { key: "team", label: "Support team", icon: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20a6 6 0 0 1 12 0M15 20a6 6 0 0 1 6-6" },
   { key: "notifications", label: "Notifications", icon: "M12 4a5 5 0 0 1 5 5v4l2 3H5l2-3V9a5 5 0 0 1 5-5Zm-2 15h4" },
+  { key: "reviews", label: "Reviews", icon: "M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.3l6.1-.7L12 3Z" },
   { key: "subscriptions", label: "Subscription", icon: "M4 7h16v10H4zM4 10h16M8 16h3" },
   { key: "requests", label: "Custom requests", icon: "M4 7h16M4 12h10M4 17h7" },
   { key: "support", label: "Support", icon: "M12 3a8 8 0 0 1 8 8v5a3 3 0 0 1-3 3h-2M4 12a8 8 0 0 1 8-8M8 20H6a2 2 0 0 1-2-2v-3" },
@@ -211,6 +213,7 @@ export default function Dashboard() {
           {tab === "human" ? <HumanSupport /> : null}
           {tab === "team" ? <Team /> : null}
           {tab === "notifications" ? <Notifications onNavigate={go} /> : null}
+          {tab === "reviews" ? <Reviews onNavigate={go} /> : null}
           {tab === "subscriptions" ? <Subscriptions /> : null}
           {tab === "requests" ? <Requests user={user} /> : null}
           {tab === "support" ? <Support /> : null}

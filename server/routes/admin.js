@@ -19,6 +19,11 @@ import { creditBreakdown, subscriptionEntitlement } from "../plans.js";
 import { unblockService } from "../cancellation.js";
 import { findService, startingPrice } from "../../shared/project-services.js";
 import { deactivateAccount, reactivateAccount } from "../account-deactivation.js";
+import {
+  adminReviewList,
+  createProjectReviewInvite,
+  setReviewStatus,
+} from "../reviews.js";
 
 /* Operator area. Every route is admin-only and answers 404 to anyone else, so
    the area is invisible to clients. */
@@ -2816,6 +2821,52 @@ router.get("/audit", async (req, res, next) => {
 
 router.get("/integrations", (req, res) => {
   res.json({ integrations: integrationStatus() });
+});
+
+/* ---------- Customer reviews ---------- */
+/* Pending reviews come first, then published ones, each with the customer, the
+   plan or service, the stars, the text and when it arrived. */
+router.get("/reviews", async (req, res, next) => {
+  try {
+    res.json(await adminReviewList());
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/reviews/:id/approve", async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const review = await setReviewStatus(id, "approved", req.user.id);
+    await logAudit({ actorId: req.user.id, action: "review.approve", target: `review:${id}`, meta: { stars: review.stars } });
+    res.json({ review, message: "Review approved. It is now shown on the website." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/reviews/:id/hide", async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const review = await setReviewStatus(id, "hidden", req.user.id);
+    await logAudit({ actorId: req.user.id, action: "review.hide", target: `review:${id}`, meta: { stars: review.stars } });
+    res.json({ review, message: "Review hidden. It no longer shows on the website." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* One button on a paid, completed project: email the customer a single-use
+   review link. No account is created and no sign-in is asked for. */
+router.post("/projects/:id/review-invite", async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const result = await createProjectReviewInvite(id, req.user);
+    await logAudit({ actorId: req.user.id, action: "review.invite", target: `project:${id}`, meta: { delivered: result.delivered } });
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
 });
 
 export default router;

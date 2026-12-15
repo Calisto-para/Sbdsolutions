@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import ReviewsSection from "../components/ReviewsSection";
 
 const icon = (paths) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -535,6 +536,15 @@ export default function Home() {
               </Link>
             </article>
           </div>
+        </div>
+      </section>
+
+      {/* Reviews --------------------------------------------------------- */}
+      {/* Approved reviews only. With none approved this renders nothing, so
+          the home page never shows an empty review box. */}
+      <section className="hm-section">
+        <div className="container">
+          <ReviewsSection showLink />
         </div>
       </section>
 

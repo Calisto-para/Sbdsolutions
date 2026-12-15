@@ -1,7 +1,10 @@
 import { Link } from "react-router-dom";
+import { useApprovedReviews } from "../lib/reviews";
 
 export default function Footer() {
   const year = new Date().getFullYear();
+  /* The reviews page is only linked once something is approved and published. */
+  const reviews = useApprovedReviews();
 
   return (
     <footer className="site-footer">
@@ -25,6 +28,7 @@ export default function Footer() {
             <Link to="/projects">Projects</Link>
             <Link to="/pricing">Pricing</Link>
             <Link to="/who-we-help">Who We Help</Link>
+            {reviews?.count ? <Link to="/reviews">Customer Reviews</Link> : null}
             <Link to="/contact">Contact</Link>
           </div>
           <div className="footer-col">

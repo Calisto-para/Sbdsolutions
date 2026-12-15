@@ -19,6 +19,7 @@ export const PUBLIC_ROUTES = [
   { path: "/about", file: "about.html" },
   { path: "/who-we-help", file: "who-we-help.html" },
   { path: "/projects", file: "projects.html" },
+  { path: "/reviews", file: "reviews.html" },
   { path: "/contact", file: "contact.html" },
   { path: "/start-a-project", file: "start-a-project.html" },
   { path: "/privacy-policy", file: "privacy-policy.html" },

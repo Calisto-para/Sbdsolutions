@@ -38,6 +38,11 @@ export const META = {
     description:
       "SBD Solutions works with businesses, startups, organisations and online businesses looking to improve operations through automation and intelligent software.",
   },
+  "/reviews": {
+    title: "Customer Reviews | SBD Solutions",
+    description:
+      "Read approved reviews from paying SBD Solutions customers, showing their first name, the plan or service they bought, the month and their own words.",
+  },
   "/contact": {
     title: "Contact | SBD Solutions",
     description:

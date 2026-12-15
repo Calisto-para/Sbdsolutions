@@ -12,6 +12,8 @@ import Products from "./pages/Products";
 import Projects from "./pages/Projects";
 import About from "./pages/About";
 import Clients from "./pages/Clients";
+import Reviews from "./pages/Reviews";
+import WriteReview from "./pages/WriteReview";
 import Contact from "./pages/Contact";
 import StartProject from "./pages/StartProject";
 import PrivacyPolicy from "./pages/legal/PrivacyPolicy";
@@ -96,6 +98,9 @@ export default function App() {
           <Route path="projects" element={<Projects />} />
           <Route path="about" element={<About />} />
           <Route path="who-we-help" element={<Clients />} />
+          <Route path="reviews" element={<Reviews />} />
+          {/* The emailed project review link. No sign-in: the token is the credential. */}
+          <Route path="review/:token" element={<WriteReview />} />
           <Route path="contact" element={<Contact />} />
           <Route path="start-a-project" element={<StartProject />} />
           <Route path="privacy-policy" element={<PrivacyPolicy />} />

@@ -42,6 +42,9 @@ export default function AdminProjects() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteError, setInviteError] = useState("");
 
   const load = (nextFilter = filter, search = query) => {
     setError("");
@@ -122,6 +125,23 @@ export default function AdminProjects() {
       setError(err.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  /* One button: email a single-use review link to a paid, completed project
+     customer. No account is created and no sign-in is asked for. */
+  async function sendReviewLink() {
+    setInviteBusy(true);
+    setInviteNote("");
+    setInviteError("");
+    try {
+      const result = await api(`/admin/projects/${project.id}/review-invite`, { method: "POST" });
+      setInviteNote(result.message);
+      if (!result.delivered && result.emailError) setInviteError(result.emailError);
+    } catch (err) {
+      setInviteError(err.message);
+    } finally {
+      setInviteBusy(false);
     }
   }
 
@@ -239,6 +259,26 @@ export default function AdminProjects() {
               Notification email failed: {project.notificationError}
             </div>
           ) : null}
+
+          <div className="dash-actions">
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={
+                inviteBusy || project.paymentStatus !== "Paid" || project.status !== "Completed"
+              }
+              onClick={sendReviewLink}
+            >
+              {inviteBusy ? "Sending…" : "Email review link"}
+            </button>
+            <span className="admin-stat-note">
+              {project.paymentStatus === "Paid" && project.status === "Completed"
+                ? "Sends one review link by email. It works once and expires in 30 days."
+                : "Set the payment status to Paid and the enquiry status to Completed to enable this."}
+            </span>
+          </div>
+          {inviteNote ? <div className="form-alert form-alert--ok">{inviteNote}</div> : null}
+          {inviteError ? <div className="form-alert form-alert--error">{inviteError}</div> : null}
 
           <div className="project-admin-grid">
             <div className="project-detail">

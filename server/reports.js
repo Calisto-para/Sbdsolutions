@@ -208,7 +208,7 @@ export function integrationStatus() {
 }
 
 export async function notificationFeed(adminId) {
-  const [admin, users, payments, projects, tickets, customRequests, syncFailures, planNotices, reads] = await Promise.all([
+  const [admin, users, payments, projects, tickets, customRequests, syncFailures, planNotices, pendingReviews, reads] = await Promise.all([
     one("select preferences from users where id = $1", [adminId]),
     query(
       `select id, full_name, email, created_at from users
@@ -249,6 +249,13 @@ export async function notificationFeed(adminId) {
         order by created_at desc limit 15`,
       [adminId]
     ),
+    /* Reviews waiting for the owner's approval: this is the only place an
+       unapproved review appears, and it is the operator's own feed. */
+    query(
+      `select id, customer_name, service_label, stars, reviewed_at
+         from reviews where status = 'pending'
+        order by reviewed_at desc limit 20`
+    ),
     query("select key from admin_notification_reads where user_id = $1", [adminId]),
   ]);
 
@@ -267,6 +274,7 @@ export async function notificationFeed(adminId) {
     sync_failed: "sync_failed",
     plan_ending: "plan_ending",
     plan_ended: "plan_ended",
+    review_submitted: "review_submitted",
   };
 
   const read = new Set(reads.map((row) => row.key));
@@ -332,6 +340,16 @@ export async function notificationFeed(adminId) {
       detail: `${row.email} — the last scheduled crawl did not finish.`,
       createdAt: row.finished_at || new Date().toISOString(),
       href: `/admin?tab=users&user=${row.user_id}`,
+    });
+  }
+  for (const row of pendingReviews) {
+    items.push({
+      key: `review:${row.id}`,
+      type: "review_submitted",
+      title: "New customer review waiting for approval",
+      detail: `${String(row.customer_name || "").split(/\s+/)[0]} · ${row.service_label} · ${row.stars}/5 stars`,
+      createdAt: row.reviewed_at,
+      href: "/admin?tab=reviews",
     });
   }
   for (const row of planNotices) {

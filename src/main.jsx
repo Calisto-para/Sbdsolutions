@@ -10,6 +10,7 @@ import "./brand-2026.css";
 import "./dashboard-v3.css";
 import "./pwa.css";
 import "./theme-toggle.css";
+import "./reviews.css";
 import "./dark-mode.css";
 import { registerMessagingWorker, startForegroundNotifications } from "./lib/push";
 

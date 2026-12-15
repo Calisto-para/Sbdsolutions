@@ -36,6 +36,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://sbdaisolutions.onrender.com/reviews</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://sbdaisolutions.onrender.com/contact</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>

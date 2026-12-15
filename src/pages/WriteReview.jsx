@@ -53,40 +53,55 @@ export default function WriteReview() {
   };
 
   return (
-    <section className="section">
-      <div className="container review-page">
-        <p className="hm-eyebrow">Your review</p>
+    <div className="hm">
+      <section className="hm-hero">
+        <div className="container">
+          <div className="hm-hero-copy">
+            <span className="hm-pill">
+              <span className="hm-pill-dot" /> Your review
+            </span>
 
-        {!state && !error ? <p>Opening your review link…</p> : null}
+            {!state && !error ? <p className="hm-lead">Opening your review link…</p> : null}
 
-        {error && !state ? (
-          <>
-            <h1>This link cannot be used.</h1>
-            <p>{error}</p>
-            <p>
-              Ask SBD Solutions to send a new review link. <Link to="/contact">Contact us</Link>.
-            </p>
-          </>
-        ) : null}
+            {error && !state ? (
+              <>
+                <h1>This link cannot be used.</h1>
+                <p className="hm-lead">{error}</p>
+                <p className="hm-lead">
+                  Ask SBD Solutions to send a new review link.{" "}
+                  <Link className="hm-link" to="/contact">Contact us</Link>.
+                </p>
+              </>
+            ) : null}
 
-        {state ? (
-          <>
-            <h1>{done ? "Thank you" : `Review your ${state.serviceLabel}`}</h1>
-            <p className="hm-head-lead">
-              Hello {state.firstName}. Write a few honest words about the work. Your review is read by SBD
-              Solutions before it appears on the website. Only your first name, the service, the month and
-              your words are shown.
-            </p>
+            {state ? (
+              <>
+                <h1>{done ? "Thank you" : `Review your ${state.serviceLabel}`}</h1>
+                <p className="hm-lead">
+                  Hello {state.firstName}. Write a few honest words about the work. Your review is read by SBD
+                  Solutions before it appears on the website. Only your first name, the service, the month and
+                  your words are shown.
+                </p>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </section>
 
+      {state ? (
+        <section className="hm-section">
+          <div className="container">
             {done ? (
-              <div className="panel">
+              <div className="form-card form-card--wide">
                 <h2>Your review was sent for approval.</h2>
                 <p>Nothing else is needed from you. You can close this page.</p>
               </div>
             ) : !state.ok ? (
-              <div className="form-alert form-alert--error">{state.message || "This link cannot be used."}</div>
+              <div className="form-card form-card--wide">
+                <div className="form-alert form-alert--error">{state.message || "This link cannot be used."}</div>
+              </div>
             ) : (
-              <form className="review-form panel" onSubmit={submit}>
+              <form className="review-form form-card form-card--wide" onSubmit={submit}>
                 <fieldset className="review-stars-field">
                   <legend>How many stars?</legend>
                   <div className="review-stars-input" role="radiogroup" aria-label="Star rating from 1 to 5">
@@ -107,9 +122,10 @@ export default function WriteReview() {
                   <p className="review-char-count">{stars ? `${stars} of 5 stars` : "No stars chosen yet"}</p>
                 </fieldset>
 
-                <label className="review-field">
-                  Your review
+                <div className="field">
+                  <label htmlFor="review-text">Your review</label>
                   <textarea
+                    id="review-text"
                     rows={6}
                     value={text}
                     maxLength={LIMIT}
@@ -117,21 +133,21 @@ export default function WriteReview() {
                     placeholder="What did we build, and how did it go?"
                     required
                   />
-                </label>
-                <p className="review-char-count">
-                  {text.length} of {LIMIT} characters
-                </p>
+                  <p className="review-char-count">
+                    {text.length} of {LIMIT} characters
+                  </p>
+                </div>
 
                 {error ? <div className="form-alert form-alert--error">{error}</div> : null}
 
-                <button className="btn btn--primary" type="submit" disabled={busy}>
+                <button className="hm-btn hm-btn--primary" type="submit" disabled={busy}>
                   {busy ? "Sending…" : "Send my review"}
                 </button>
               </form>
             )}
-          </>
-        ) : null}
-      </div>
-    </section>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }

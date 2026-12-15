@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "../../lib/api";
 
 const LIMIT = 600;
@@ -16,6 +16,7 @@ function ReviewForm({ initial, onSaved, onCancel }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const textId = useId();
 
   const submit = async (event) => {
     event.preventDefault();
@@ -62,9 +63,10 @@ function ReviewForm({ initial, onSaved, onCancel }) {
         <p className="review-char-count">{stars ? `${stars} of 5 stars` : "No stars chosen yet"}</p>
       </fieldset>
 
-      <label className="review-field">
-        Your review
+      <div className="field">
+        <label htmlFor={textId}>Your review</label>
         <textarea
+          id={textId}
           rows={5}
           value={text}
           maxLength={LIMIT}
@@ -72,10 +74,10 @@ function ReviewForm({ initial, onSaved, onCancel }) {
           placeholder="What did you buy, and how did it go?"
           required
         />
-      </label>
-      <p className="review-char-count">
-        {text.length} of {LIMIT} characters
-      </p>
+        <p className="review-char-count">
+          {text.length} of {LIMIT} characters
+        </p>
+      </div>
 
       {error ? <div className="form-alert form-alert--error">{error}</div> : null}
       {notice ? <div className="form-alert form-alert--ok">{notice}</div> : null}

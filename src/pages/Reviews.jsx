@@ -38,24 +38,30 @@ export default function Reviews() {
       : null;
 
   return (
-    <div>
-      <section className="section">
+    <div className="hm">
+      <section className="hm-hero">
         <div className="container">
-          <p className="hm-eyebrow">Customer reviews</p>
-          <h1>Reviews from paying customers.</h1>
-          <p className="hm-head-lead">
-            Every review on this page comes from a customer who paid SBD Solutions and wrote the review
-            themselves. We publish the first name, the plan or service, the month and the words only. No
-            email address, phone number or other private detail is shown, and nothing is written or
-            changed for a customer.
-          </p>
+          <div className="hm-hero-copy">
+            <span className="hm-pill">
+              <span className="hm-pill-dot" /> Customer reviews
+            </span>
+            <h1>Reviews from paying customers.</h1>
+            <p className="hm-lead">
+              Every review on this page comes from a customer who paid SBD Solutions and wrote the review
+              themselves. We publish the first name, the plan or service, the month and the words only. No
+              email address, phone number or other private detail is shown, and nothing is written or
+              changed for a customer.
+            </p>
+          </div>
+        </div>
+      </section>
 
+      <section className="hm-section">
+        <div className="container">
           {hasReviews ? (
-            <div className="reviews-page-body">
-              <ReviewsSection data={data} heading="All approved reviews" />
-            </div>
+            <ReviewsSection data={data} heading="All approved reviews" />
           ) : (
-            <div className="review-empty">
+            <div className="hm-panel-card review-info">
               <h2>No reviews are published yet.</h2>
               <p>
                 Reviews appear here after a paying customer writes one and SBD Solutions approves it. We
@@ -66,18 +72,24 @@ export default function Reviews() {
         </div>
       </section>
 
-      <section className="section section--surface">
+      <section className="hm-section hm-section--tint">
         <div className="container">
-          <h2>How a review gets here</h2>
-          <p>
-            A customer with a paid plan writes a review in their dashboard. A customer who bought a
-            project receives a private link by email once the project is paid and complete. The link
-            works once and expires after 30 days, and the customer does not need an account.
-          </p>
-          <p>
-            Each customer may hold one review. They can edit it later, and an edit goes back to approval.
-            SBD Solutions reads every review by hand, and can hide a published review if it must.
-          </p>
+          <div className="hm-head">
+            <div>
+              <h2>How a review gets here</h2>
+            </div>
+          </div>
+          <div className="hm-panel-card review-info">
+            <p>
+              A customer with a paid plan writes a review in their dashboard. A customer who bought a
+              project receives a private link by email once the project is paid and complete. The link
+              works once and expires after 30 days, and the customer does not need an account.
+            </p>
+            <p>
+              Each customer may hold one review. They can edit it later, and an edit goes back to approval.
+              SBD Solutions reads every review by hand, and can hide a published review if it must.
+            </p>
+          </div>
         </div>
       </section>
 

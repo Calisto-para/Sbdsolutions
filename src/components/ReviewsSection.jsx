@@ -28,7 +28,7 @@ export default function ReviewsSection({ data, showLink = false, heading = "What
 
   return (
     <div className="reviews">
-      <div className="reviews-head">
+      <div className="hm-head">
         <div>
           <p className="hm-eyebrow">Customer reviews</p>
           <h2>{heading}</h2>

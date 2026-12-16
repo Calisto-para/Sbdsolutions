@@ -1,0 +1,92 @@
+/* Cookie consent banner. Fixed to the viewport so it never changes page
+   layout. The footer and chat widget sit above it in the stacking order, and
+   narrow screens lift it above the chat bubble. */
+.cookie-consent {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(680px, calc(100vw - 24px));
+  padding: 12px 14px 12px 18px;
+  border: 1px solid var(--brand-line, #e3eaf6);
+  border-radius: 16px;
+  background: #fff;
+  color: var(--brand-body, #465a76);
+  box-shadow: var(--brand-shadow, 0 18px 44px rgba(11, 30, 60, 0.09));
+  font-size: 0.88rem;
+  line-height: 1.5;
+  transform: translateX(-50%);
+  transition: bottom 0.2s var(--ease);
+  animation: cookie-consent-in 0.2s var(--ease);
+}
+
+@keyframes cookie-consent-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.cookie-consent__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.cookie-consent__link {
+  color: var(--brand-blue, #1a56f0);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cookie-consent__link:hover {
+  color: var(--brand-blue-dark, #0d3fc9);
+}
+
+.cookie-consent__accept {
+  flex: none;
+  min-height: 44px;
+}
+
+.cookie-consent :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 860px) {
+  .cookie-consent {
+    bottom: 86px;
+    width: calc(100vw - 24px);
+    padding: 12px 14px;
+    gap: 10px;
+  }
+}
+
+/* When the install prompt is also on screen, lift the cookie banner above it
+   so both stay fully visible and neither covers the other. */
+@media (min-width: 561px) {
+  body:has(.pwa-banner) .cookie-consent {
+    bottom: 180px;
+  }
+}
+
+@media (max-width: 560px) {
+  body:has(.pwa-banner) .cookie-consent {
+    bottom: 228px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cookie-consent {
+    transition: none;
+    animation: none;
+  }
+}

@@ -4,11 +4,11 @@ export default function CookiePolicy() {
   return (
     <LegalPage
       title="Cookie Policy"
-      updated="12 December 2026"
+      updated="16 December 2026"
       intro="This policy lists the cookies and browser storage that the SBD Solutions website, the customer platform and the chat widget actually set, what each one does, how long it lasts and how to remove it. It does not describe cookies we do not use."
       summary={[
         "One essential cookie keeps you signed in to the platform.",
-        "Browser storage remembers your light or dark theme choice, the install prompt and, in the chat widget, your current conversation.",
+        "Browser storage remembers your light or dark theme choice, the install prompt, your cookie banner choice and, in the chat widget, your current conversation.",
         "We do not run advertising cookies, tracking pixels or third-party analytics.",
         "You can remove everything from your browser settings, but blocking the session cookie stops you from staying signed in.",
       ]}
@@ -55,6 +55,11 @@ export default function CookiePolicy() {
               term: "sbd:theme",
               description:
                 "Local storage. Remembers whether you chose the light or the dark theme, so the site opens in that theme on your next visit. If you never chose, the site follows your device setting and this entry stays empty.",
+            },
+            {
+              term: "sbd:cookie-consent:v1",
+              description:
+                "Local storage. Records that you accepted the cookie banner, so the banner does not appear again on this browser. It contains no tracking identifier.",
             },
             {
               term: "sbd:pwa:dismissed-at",
@@ -116,8 +121,8 @@ export default function CookiePolicy() {
           clauses: [
             "Every major browser lets you see, block and delete cookies and site data. The controls are usually under settings, privacy, or site data for a specific website.",
             "Blocking the session cookie means you cannot stay signed in to the dashboard. You may still browse the public pages.",
-            "Signing out clears the session cookie. Clearing site data for this domain removes the theme choice, the install preference, any push token, widget state and cached app files.",
-            "Deleting the theme entry returns the site to your device setting. Deleting the install entries may make the install prompt appear again.",
+            "Signing out clears the session cookie. Clearing site data for this domain removes the theme choice, the install preference, your cookie banner choice, any push token, widget state and cached app files.",
+            "Deleting the theme entry returns the site to your device setting. Deleting the install entries may make the install prompt appear again. Deleting the cookie banner entry makes the banner appear again.",
             "If you use a private or incognito window, storage is cleared when you close the window, so preferences are not remembered.",
           ],
         },
@@ -126,7 +131,7 @@ export default function CookiePolicy() {
           heading: "What happens if you block storage",
           clauses: [
             "Blocking strictly necessary storage prevents sign-in and prevents the dashboard from working. It does not stop you from reading our public pages.",
-            "Blocking preference storage does not stop the service. You may need to choose your theme again on each visit, and an install or notification prompt may repeat.",
+            "Blocking preference storage does not stop the service. You may need to choose your theme again on each visit, an install or notification prompt may repeat, and the cookie banner may appear again.",
             "Blocking widget storage on a customer's website does not stop the assistant from answering. It may mean a page refresh starts a new conversation, and the same visitor may be counted more than once for that business's plan.",
           ],
         },
@@ -134,7 +139,7 @@ export default function CookiePolicy() {
           id: "choices",
           heading: "Your choices",
           clauses: [
-            "We do not show a cookie banner, because the entries we set are either strictly necessary or a preference you chose yourself. A banner would offer a choice we do not need to collect.",
+            "We show a small cookie banner on your first visit. It explains that we use only essential cookies and lets you accept that notice. Accepting stores your choice in this browser so the banner does not appear again. It does not switch on any optional cookie, because we set none.",
             "Where a choice exists, you make it directly: the theme switch in the header stores your light or dark choice, the install prompt can be dismissed, and notifications are only enabled from a button you press.",
             "You can withdraw a choice by changing the setting again or by deleting the entry in your browser. Deleting the theme entry returns the site to your device setting rather than to a fixed theme.",
             "Turning off notifications in your browser or device settings stops push delivery. The stored device token then becomes unusable, and a new one is registered only if you enable notifications again.",
@@ -147,6 +152,7 @@ export default function CookiePolicy() {
           clauses: [
             "The session cookie lasts up to 7 days from sign-in, or until you sign out, whichever comes first. A new sign-in replaces it with a fresh one.",
             "The theme choice stays until you change it or clear your browser data. It has no fixed expiry because it is a preference, not a session.",
+            "The cookie banner choice stays until you clear site data. It has no fixed expiry because it only records that you accepted the notice.",
             "The install prompt entries stay until the prompt is dismissed again, the app is installed, or you clear site data. The dismissal pauses the prompt for about 45 days.",
             "The notification set-up prompt stays quiet for about 7 days per account, then may appear once more if notifications are still not enabled.",
             "Widget state stays until the conversation is closed, the widget clears it, or you clear site data for the website you were visiting.",

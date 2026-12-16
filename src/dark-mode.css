@@ -1246,6 +1246,28 @@
 }
 
 /* --------------------------------------------------------------------------
+   Cookie consent banner
+   -------------------------------------------------------------------------- */
+:root[data-theme="dark"] .cookie-consent {
+  background: #0e2138;
+  border-color: #1e3a5c;
+  color: #c3d3e7;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="dark"] .cookie-consent__link {
+  color: #8fb4ff;
+}
+
+:root[data-theme="dark"] .cookie-consent__link:hover {
+  color: #bcd2ff;
+}
+
+:root[data-theme="dark"] .cookie-consent :focus-visible {
+  outline-color: #7aa4ff;
+}
+
+/* --------------------------------------------------------------------------
    PWA install banner, toast and sheet
    -------------------------------------------------------------------------- */
 :root[data-theme="dark"] .pwa-banner,

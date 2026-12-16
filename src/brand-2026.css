@@ -297,7 +297,20 @@ h4 {
 }
 
 /* Footer ----------------------------------------------------------------- */
+/* Stacking order: the cookie banner sits above the install prompt, the footer
+   sits above the cookie banner so its links stay clickable, and the sticky
+   header and skip link stay above the footer. */
+.site-header {
+  z-index: 1270;
+}
+
+.skip-link {
+  z-index: 1280;
+}
+
 .site-footer {
+  position: relative;
+  z-index: 1260;
   background: linear-gradient(180deg, #08182f 0%, #0a1f3c 100%);
 }
 

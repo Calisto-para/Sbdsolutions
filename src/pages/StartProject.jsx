@@ -87,6 +87,7 @@ export default function StartProject() {
         <div className="cta-actions">
           <a className="btn btn--primary" href="https://wa.me/2349063924288" target="_blank" rel="noopener">Chat on WhatsApp</a>
           <a className="btn btn--ghost" href="mailto:sbdiam.solutions@gmail.com">Send an email</a>
+          <a className="btn btn--ghost" href="tel:+18044850567">Call us: +1 (804) 485-0567</a>
         </div>
       </div>
     </div>

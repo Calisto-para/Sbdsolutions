@@ -151,6 +151,11 @@
   color: #fff;
 }
 
+:root[data-theme="dark"] .footer-col .contact-note,
+:root[data-theme="dark"] .contact-hours {
+  color: #a9bcd6;
+}
+
 :root[data-theme="dark"] .site-footer h3,
 :root[data-theme="dark"] .footer-col h3,
 :root[data-theme="dark"] .footer-brand p {

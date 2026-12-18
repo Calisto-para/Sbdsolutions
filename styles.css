@@ -2271,6 +2271,21 @@ a.card:hover .card-arrow::after {
   color: #7fb2ff;
 }
 
+.footer-col .contact-note {
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #5b6b82;
+}
+
+.contact-hours {
+  margin-top: 16px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
 .footer-bottom {
   margin-top: 26px;
   padding-top: 20px;

@@ -624,6 +624,9 @@ export default function Home() {
               >
                 {ICONS.whatsapp} WhatsApp
               </a>
+              <a className="hm-btn hm-btn--outline-light" href="tel:+18044850567">
+                {ICONS.phone} Call us: +1 (804) 485-0567
+              </a>
             </div>
           </div>
         </div>
